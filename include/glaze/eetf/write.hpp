@@ -2,12 +2,13 @@
 
 #include "defs.hpp"
 #include "ei.hpp"
+#include "opts.hpp"
+
 #include "glaze/core/buffer_traits.hpp"
 #include "glaze/core/chrono.hpp"
 #include "glaze/core/reflect.hpp"
 #include "glaze/core/write.hpp"
 #include "glaze/util/variant.hpp"
-#include "opts.hpp"
 
 namespace glz
 {
@@ -230,7 +231,13 @@ namespace glz
                encode_tuple_header(2, ctx, b, ix);
             }
             serialize<EETF>::op<Opts>(k, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
             serialize<EETF>::op<Opts>(v, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
             if constexpr (is_output_streaming<B>) {
                flush_buffer(b, ix);
             }
@@ -277,12 +284,19 @@ namespace glz
          }();
 
          for_each<N>([&]<size_t I>() {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+
             if constexpr (Opts.layout == eetf::proplist_layout) {
                encode_tuple_header(2, ctx, b, ix);
             }
 
             static constexpr sv key = reflect<T>::keys[I];
             serialize<EETF>::op<Opts>(key, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
 
             decltype(auto) member = [&]() -> decltype(auto) {
                if constexpr (reflectable<T>) {
