@@ -1,13 +1,13 @@
 #pragma once
 
+#include "ei.hpp"
+#include "opts.hpp"
+#include "types.hpp"
+
 #include <glaze/core/chrono.hpp>
 #include <glaze/core/context.hpp>
 #include <glaze/core/read.hpp>
 #include <glaze/core/reflect.hpp>
-
-#include "ei.hpp"
-#include "opts.hpp"
-#include "types.hpp"
 
 namespace glz
 {
@@ -101,10 +101,7 @@ namespace glz
          requires(not check_no_header(Opts))
       GLZ_ALWAYS_INLINE static void op(T&& value, Ctx&& ctx, It0&& it, It1&& end) noexcept
       {
-         const auto version = decode_version(ctx, it);
-         // This version number is not in public headers - use as magic number
-         if (version != eetf_magic_version) {
-            ctx.error = error_code::version_mismatch;
+         if (!decode_version(ctx, it, end)) {
             return;
          }
 
@@ -114,7 +111,7 @@ namespace glz
          }
 
          parse<Opts.format>::template op<no_header_on<Opts>()>(std::forward<T>(value), std::forward<Ctx>(ctx),
-                                                               std::forward<It0>(it), end);
+                                                               std::forward<It0>(it), std::forward<It1>(end));
       }
 
       template <auto Opts, class T, is_context Ctx, class It0, class It1>
@@ -136,7 +133,7 @@ namespace glz
          }
          else {
             from<EETF, std::remove_cvref_t<T>>::template op<Opts>(std::forward<T>(value), std::forward<Ctx>(ctx),
-                                                                  std::forward<It0>(it), end);
+                                                                  std::forward<It0>(it), std::forward<It1>(end));
          }
       }
    };
