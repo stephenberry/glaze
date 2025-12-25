@@ -30,16 +30,50 @@ namespace glz
 
    namespace detail
    {
+      struct BigEndian
+      {};
+      struct LittleEndian
+      {};
+
+      template <class V, is_context Ctx, typename Endian = BigEndian>
+         requires std::is_integral_v<V>
+      V read(Ctx&& ctx, auto&& it, auto&& end)
+      {
+         if (it + sizeof(V) > end) {
+            ctx.error = error_code::seek_failure;
+            return {};
+         }
+
+         V v{};
+         if constexpr (std::is_same_v<Endian, LittleEndian>) {
+            std::memcpy(&v, it, sizeof(V));
+         } else {
+            const auto view = std::views::counted(reinterpret_cast<const uint8_t*>(it), sizeof(V));
+            std::copy(std::ranges::rbegin(view), std::ranges::rend(view), &v);
+         }
+
+         return v;
+      }
+
+      template <class V, is_context Ctx, typename Endian = BigEndian>
+         requires std::is_integral_v<V>
+      V reada(Ctx&& ctx, auto&& it, auto&& end)
+      {
+         auto v = read<V, Ctx, Endian>(ctx, it, end);
+         std::advance(it, sizeof(V));
+         return v;
+      }
+
       template <class F, is_context Ctx, class It0, class It1>
-      GLZ_ALWAYS_INLINE void decode_impl(F&& func, Ctx&& ctx, It0&& it, It1&& end) noexcept
+      GLZ_ALWAYS_INLINE void decode_impl(F&& func, Ctx&& ctx, It0&& it, It1&& end)
       {
          int index{};
-         if (func(reinterpret_cast<const char*>(it), &index) < 0) [[unlikely]] {
+         if (func(it, &index) < 0) [[unlikely]] {
             ctx.error = error_code::parse_number_failure;
             return;
          }
 
-         if (check_invalid_offset(ctx, it, end, index)) return;
+         CHECK_OFFSET(index);
          std::advance(it, index);
       }
 
@@ -52,12 +86,6 @@ namespace glz
 
          return static_cast<int>(ix);
       }
-
-
-      struct BigEndian
-      {};
-      struct LittleEndian
-      {};
 
       template <typename Endian = LittleEndian>
       GLZ_ALWAYS_INLINE void write_type(auto&& value, auto&& /* ctx */, auto&& b, auto&& ix)
@@ -149,32 +177,97 @@ namespace glz
 
    } // namespace detail
 
-   template <class It>
-   [[nodiscard]] GLZ_ALWAYS_INLINE int decode_version(is_context auto&& ctx, It&& it) noexcept
+   template <class It0, class It1>
+   GLZ_ALWAYS_INLINE eetf_tag get_type(size_t& s, is_context auto&& ctx, It0&& it, It1&& end)
    {
-      int index{};
-      int version{};
-      if (ei_decode_version(reinterpret_cast<const char*>(it), &index, &version) < 0) [[unlikely]] {
-         ctx.error = error_code::syntax_error;
-         return -1;
+      eetf_tag type = static_cast<eetf_tag>(detail::read<uint8_t>(ctx, it, end));
+      if (bool(ctx.error)) {
+         return {};
       }
 
-      std::advance(it, index);
-      return version;
-   }
+      auto next = it + 1;
+      switch (type) {
+      case SMALL_ATOM:
+      case SMALL_ATOM_UTF8:
+         type = ATOM_UTF8;
+         [[fallthrough]];
+      case SMALL_TUPLE:
+         s = detail::read<uint8_t>(ctx, next, end);
+         break;
 
-   template <class It>
-   GLZ_ALWAYS_INLINE int get_type(is_context auto&& ctx, It&& it) noexcept
-   {
-      int type{};
-      int size{};
-      int index{};
-      if (ei_get_type(reinterpret_cast<const char*>(it), &index, &type, &size) < 0) {
-         ctx.error = error_code::syntax_error;
-         return -1;
+      case ATOM_UTF8:
+         type = ATOM;
+         [[fallthrough]];
+      case ATOM:
+      case STRING:
+         s = detail::read<uint16_t>(ctx, next, end);
+         break;
+
+      case FLOAT:
+      case FLOAT_NEW:
+         type = FLOAT;
+         break;
+
+      case LARGE_TUPLE:
+      case LIST:
+      case MAP:
+      case BINARY:
+      case BIT_BINARY:
+         s = detail::read<uint32_t>(ctx, next, end);
+         break;
+
+      case SMALL_BIG:
+         s = detail::read<uint8_t>(ctx, next, end);
+         break;
+
+      case LARGE_BIG:
+         s = detail::read<uint32_t>(ctx, next, end);
+         break;
+
+      case NEW_PID:
+         type = PID;
+         break;
+      case V4_PORT:
+      case NEW_PORT:
+         type = PORT;
+         break;
+      case NEWER_REFERENCE:
+         type = NEW_REFERENCE;
+         break;
+
+      case INTEGER:
+      case SMALL_INTEGER:
+      case NEW_REFERENCE:
+      case PORT:
+      case PID:
+      case NIL:
+      case EXPORT:
+      case REFERENCE:
+      case NEW_FUN:
+      case FUN:
+         break;
+      }
+
+      if (bool(ctx.error)) {
+         return {};
       }
 
       return type;
+   }
+
+   template <class It0, class It1>
+   [[nodiscard]] GLZ_ALWAYS_INLINE bool decode_version(is_context auto&& ctx, It0&& it, It1&& end)
+   {
+      const uint8_t v = detail::reada<uint8_t>(ctx, it, end);
+      if (bool(ctx.error)) [[unlikely]] {
+         return false;
+      }
+
+      if (v != version_magic) [[unlikely]] {
+         ctx.error = error_code::version_mismatch;
+         return false;
+      }
+      return true;
    }
 
    template <class It0, class It1>
@@ -198,11 +291,11 @@ namespace glz
       // reference, so static_cast<T>(v) forms a reference cast that fails to compile when the
       // scratch type (long / long long) is a distinct type of the same width as V -- e.g. on
       // platforms where int64_t is long long while long is also 64-bit (macOS/LLP64-style).
-      if constexpr (std::floating_point<std::remove_cvref_t<T>>) {
+      if constexpr (std::floating_point<V>) {
          double v;
          detail::decode_impl([&](const char* buf, int* index) { return ei_decode_double(buf, index, &v); },
                              std::forward<Args>(args)...);
-         value = static_cast<std::remove_cvref_t<T>>(v);
+         value = static_cast<V>(v);
       }
       else {
          if constexpr (sizeof(V) > sizeof(long)) {
@@ -239,11 +332,9 @@ namespace glz
    template <class It0, class It1>
    GLZ_ALWAYS_INLINE void decode_token(auto&& value, is_context auto&& ctx, It0&& it, It1&& end)
    {
-      int index{};
-      int type{};
-      int sz{};
-      if (ei_get_type(reinterpret_cast<const char*>(it), &index, &type, &sz) < 0) [[unlikely]] {
-         ctx.error = error_code::syntax_error;
+      size_t sz;
+      const auto type = get_type(sz, ctx, it, end);
+      if (bool(ctx.error)) {
          return;
       }
 
