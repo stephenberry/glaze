@@ -44,9 +44,11 @@ namespace glz
          V v{};
          if constexpr (std::is_same_v<Endian, LittleEndian>) {
             std::memcpy(&v, it, sizeof(V));
-         } else {
+         }
+         else {
+            const auto dst = std::views::counted(reinterpret_cast<std::uint8_t*>(&v), sizeof(V));
             const auto view = std::views::counted(reinterpret_cast<const uint8_t*>(it), sizeof(V));
-            std::copy(std::ranges::rbegin(view), std::ranges::rend(view), &v);
+            std::copy(std::ranges::rbegin(view), std::ranges::rend(view), std::ranges::begin(dst));
          }
 
          return v;
@@ -361,7 +363,7 @@ namespace glz
    }
 
    template <class It0, class It1>
-   GLZ_ALWAYS_INLINE void decode_token(auto&& value, is_context auto&& ctx, It0&& it, It1&& end)
+   GLZ_ALWAYS_INLINE void decode_token(resizable auto&& value, is_context auto&& ctx, It0&& it, It1&& end)
    {
       size_t sz;
       const auto type = get_typea(sz, ctx, it, end);
@@ -369,8 +371,7 @@ namespace glz
          return;
       }
 
-      if (check_invalid_offset(ctx, it, end, sz)) return;
-
+///// TODO CHECK WITH NEW GET_TYPE
       // ei_get_type reports sz as the on-wire token length without the terminating NUL, while
       // ei_decode_atom/ei_decode_string write the token plus a NUL. Sizing a buffer to exactly
       // sz would let that NUL be written one byte past the end (heap overflow on attacker-
@@ -380,6 +381,9 @@ namespace glz
          // size ei itself uses for atom names; ei_decode_atom caps its own write at MAXATOMLEN and
          // errors rather than overrunning) and copy out the real length, so we neither overrun nor
          // leave trailing bytes.
+
+        if (check_invalid_offset(ctx, it, end, sz)) return;
+
          const s = std::min(max_utf8_atom_len, sz);
          char buffer[max_utf8_atom_len];
          std::char_traits<char>::copy(buffer, it, s);
@@ -388,8 +392,9 @@ namespace glz
          std::char_traits<char>::copy(value.data(), buffer, len);
       }
       if else (eetf::is_string(type)) {
-         value.resize(sz);
-         std::char_traits<char>::copy(value.data(), it, sz);
+         if (check_invalid_offset(ctx, it, end, sz + 1)) return;
+         value.resize(sz + 1);
+         std::char_traits<char>::copy(value.data(), it, sz + 1);
       }
       else {
          const auto offset = sz * sizeof(uint16_t);
