@@ -39,10 +39,7 @@ namespace glz
          requires std::is_integral_v<V>
       V read(is_context auto&& ctx, auto&& it, auto&& end)
       {
-         if (it + sizeof(V) > end) {
-            ctx.error = error_code::seek_failure;
-            return {};
-         }
+         if (check_invalid_offset(ctx, it, end, sizeof(V))) return {};
 
          V v{};
          if constexpr (std::is_same_v<Endian, LittleEndian>) {
@@ -60,6 +57,10 @@ namespace glz
       V reada(auto&& ctx, auto&& it, auto&& end)
       {
          auto v = read<V, Endian>(ctx, it, end);
+         if (bool(ctx.error)) {
+            return {};
+         }
+
          std::advance(it, sizeof(V));
          return v;
       }
@@ -175,84 +176,114 @@ namespace glz
          }
       }
 
+      struct type_extract
+      {
+         type_extract(is_context auto&& ctx, auto&& it, auto&& end) : sz{0}, off_{sizeof(uint8_t)}
+         {
+            type = static_cast<eetf_tag>(read<uint8_t>(ctx, it, end));
+            if (bool(ctx.error)) {
+               return;
+            }
+
+            auto next = it + off_;
+            switch (type) {
+            case SMALL_ATOM:
+            case SMALL_ATOM_UTF8:
+               type = ATOM_UTF8;
+               [[fallthrough]];
+            case SMALL_TUPLE:
+               sz = read<uint8_t>(ctx, next, end);
+               off_ += sizeof(uint8_t);
+               break;
+
+            case ATOM_UTF8:
+               type = ATOM;
+               [[fallthrough]];
+            case ATOM:
+            case STRING:
+               sz = read<uint16_t, detail::BigEndian>(ctx, next, end);
+               off_ += sizeof(uint16_t);
+               break;
+
+            case FLOAT:
+            case FLOAT_NEW:
+               type = FLOAT;
+               break;
+
+            case LARGE_TUPLE:
+            case LIST:
+            case MAP:
+            case BINARY:
+            case BIT_BINARY:
+               sz = read<uint32_t, detail::BigEndian>(ctx, next, end);
+               off_ += sizeof(uint32_t);
+               break;
+
+            case SMALL_BIG:
+               sz = read<uint8_t, detail::BigEndian>(ctx, next, end);
+               off_ += sizeof(uint8_t);
+               break;
+
+            case LARGE_BIG:
+               sz = read<uint32_t, detail::BigEndian>(ctx, next, end);
+               off_ += sizeof(uint32_t);
+               break;
+
+            case NEW_PID:
+               type = PID;
+               break;
+            case V4_PORT:
+            case NEW_PORT:
+               type = PORT;
+               break;
+            case NEWER_REFERENCE:
+               type = NEW_REFERENCE;
+               break;
+
+            case INTEGER:
+            case SMALL_INTEGER:
+            case NEW_REFERENCE:
+            case PORT:
+            case PID:
+            case NIL:
+            case EXPORT:
+            case REFERENCE:
+            case NEW_FUN:
+            case FUN:
+               break;
+            }
+         }
+
+         void advance(is_context auto&& ctx, auto&& it, auto&& end)
+         {
+            CHECK_OFFSET(off_);
+            std::advance(it, off_);
+         }
+
+         size_t sz;
+         eetf_tag type;
+
+        private:
+         ptrdiff_t off_;
+      };
+
    } // namespace detail
 
    template <class It0, class It1>
    GLZ_ALWAYS_INLINE eetf_tag get_type(size_t& s, is_context auto&& ctx, It0&& it, It1&& end)
    {
-      eetf_tag type = static_cast<eetf_tag>(detail::read<uint8_t>(ctx, it, end));
-      if (bool(ctx.error)) {
-         return {};
-      }
+      detail::type_extract tw(ctx, it, end);
+      s = tw.sz;
+      return tw.type;
+   }
 
-      auto next = it + 1;
-      switch (type) {
-      case SMALL_ATOM:
-      case SMALL_ATOM_UTF8:
-         type = ATOM_UTF8;
-         [[fallthrough]];
-      case SMALL_TUPLE:
-         s = detail::read<uint8_t>(ctx, next, end);
-         break;
-
-      case ATOM_UTF8:
-         type = ATOM;
-         [[fallthrough]];
-      case ATOM:
-      case STRING:
-         s = detail::read<uint16_t, detail::BigEndian>(ctx, next, end);
-         break;
-
-      case FLOAT:
-      case FLOAT_NEW:
-         type = FLOAT;
-         break;
-
-      case LARGE_TUPLE:
-      case LIST:
-      case MAP:
-      case BINARY:
-      case BIT_BINARY:
-         s = detail::read<uint32_t, detail::BigEndian>(ctx, next, end);
-         break;
-
-      case SMALL_BIG:
-         s = detail::read<uint8_t, detail::BigEndian>(ctx, next, end);
-         break;
-
-      case LARGE_BIG:
-         s = detail::read<uint32_t, detail::BigEndian>(ctx, next, end);
-         break;
-
-      case NEW_PID:
-         type = PID;
-         break;
-      case V4_PORT:
-      case NEW_PORT:
-         type = PORT;
-         break;
-      case NEWER_REFERENCE:
-         type = NEW_REFERENCE;
-         break;
-
-      case INTEGER:
-      case SMALL_INTEGER:
-      case NEW_REFERENCE:
-      case PORT:
-      case PID:
-      case NIL:
-      case EXPORT:
-      case REFERENCE:
-      case NEW_FUN:
-      case FUN:
-         break;
-      }
-
-      if (bool(ctx.error)) {
-         return {};
-      }
-
-      return type;
+   template <class It0, class It1>
+   GLZ_ALWAYS_INLINE eetf_tag get_typea(size_t& s, is_context auto&& ctx, It0&& it, It1&& end)
+   {
+      detail::type_extract tw(ctx, it, end);
+      s = tw.sz;
+      tw.advance(ctx, it, end);
+      return tw.type;
    }
 
    template <class It0, class It1>
@@ -333,7 +364,7 @@ namespace glz
    GLZ_ALWAYS_INLINE void decode_token(auto&& value, is_context auto&& ctx, It0&& it, It1&& end)
    {
       size_t sz;
-      const auto type = get_type(sz, ctx, it, end);
+      const auto type = get_typea(sz, ctx, it, end);
       if (bool(ctx.error)) {
          return;
       }
@@ -345,31 +376,40 @@ namespace glz
       // sz would let that NUL be written one byte past the end (heap overflow on attacker-
       // controlled atoms/strings), so each branch must reserve room for the terminator.
       if (eetf::is_atom(type)) {
-         // ei_decode_atom writes the Latin-1 name + a NUL; for a UTF-8 atom the decoded length is
-         // <= sz, and the NUL is never counted in sz. Decode into a bounded scratch buffer (the
+         // Decode into a bounded scratch buffer (the
          // size ei itself uses for atom names; ei_decode_atom caps its own write at MAXATOMLEN and
          // errors rather than overrunning) and copy out the real length, so we neither overrun nor
          // leave trailing bytes.
+         const s = std::min(max_utf8_atom_len, sz);
          char buffer[max_utf8_atom_len];
-         detail::decode_impl([&](const char* buf, int* index) { return ei_decode_atom(buf, index, buffer); }, ctx, it,
-                             end);
-         if (bool(ctx.error)) [[unlikely]] {
-            return;
-         }
+         std::char_traits<char>::copy(buffer, it, s);
          const std::size_t len = std::char_traits<char>::length(buffer);
          value.resize(len);
          std::char_traits<char>::copy(value.data(), buffer, len);
       }
+      if else (eetf::is_string(type)) {
+         value.resize(sz);
+         std::char_traits<char>::copy(value.data(), it, sz);
+      }
       else {
-         // ei_decode_string writes sz bytes + a NUL; an Erlang string may contain embedded NULs,
-         // so its length is sz, not strlen. Size to sz + 1 for the NUL, then trim it off.
-         value.resize(static_cast<std::size_t>(sz) + 1);
-         detail::decode_impl([&](const char* buf, int* index) { return ei_decode_string(buf, index, value.data()); },
-                             ctx, it, end);
-         if (bool(ctx.error)) [[unlikely]] {
+         const auto offset = sz * sizeof(uint16_t);
+         if (check_invalid_offset(ctx, it, end, offset)) return;
+         const auto only_small_int = [](const uint16_t& pair) -> bool {
+            return static_cast<eetf_tag>(*(reinterpret_cast<const uint8_t*>(&pair) + 0)) == eetf_tag::SMALL_INTEGER;
+         };
+
+         const auto extract = [](const uint16_t& pair) -> char {
+            return *(reinterpret_cast<const uint8_t*>(&pair) + 1);
+         };
+         auto view = std::views::counted(reinterpret_cast<const uint16_t*>(it), sz) |
+                     std::views::filter(only_small_int) | std::views::transform(extract);
+         std::copy(std::ranges::begin(view), std::ranges::end(view), value.data());
+         if (sz != value.size()) {
+            ctx.error = error_code::parse_error;
             return;
          }
-         value.resize(static_cast<std::size_t>(sz));
+
+         std::advance(it, offset);
       }
    }
 
@@ -481,12 +521,12 @@ namespace glz
 
       if (eetf::is_binary(type)) {
          decode_binary<Opts>(std::forward<T>(value), static_cast<std::size_t>(sz), std::forward<Ctx>(ctx),
-                             std::forward<It0>(it), end);
+                             std::forward<It0>(it), std::forward<It1>(end));
       }
       else if (eetf::is_list(type)) {
          if (eetf::is_string(type)) {
             std::string buff;
-            decode_token(buff, std::forward<Ctx>(ctx), std::forward<It0>(it), end);
+            decode_token(buff, std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
             // A failed decode leaves buff at sz + 1 bytes (decode_token's room for the NUL), one more
             // than the sz elements value is given below, so it must not be copied out.
             if (bool(ctx.error)) [[unlikely]] {
