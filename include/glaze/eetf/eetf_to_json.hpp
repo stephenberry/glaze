@@ -340,8 +340,7 @@ namespace glz
          if (it == end) [[unlikely]] {
             return {0, error_code::no_read_input};
          }
-         const auto version = decode_version(ctx, it);
-         if (eetf_magic_version != version) {
+         if (!decode_version(ctx, it, end)) {
             return {0, error_code::version_mismatch};
          }
       }

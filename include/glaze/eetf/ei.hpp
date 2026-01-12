@@ -2,13 +2,13 @@
 
 #include <ei.h>
 
+#include "defs.hpp"
+#include "types.hpp"
+
 #include <glaze/concepts/container_concepts.hpp>
 #include <glaze/core/common.hpp>
 #include <glaze/core/context.hpp>
 #include <ranges>
-
-#include "defs.hpp"
-#include "types.hpp"
 
 namespace glz
 {
@@ -71,23 +71,23 @@ namespace glz
       GLZ_ALWAYS_INLINE void decode_impl(F&& func, Ctx&& ctx, It0&& it, It1&& end)
       {
          int index{};
-         if (func(it, &index) < 0) [[unlikely]] {
+         if (func(reinterpret_cast<const char*>(it), &index) < 0) [[unlikely]] {
             ctx.error = error_code::parse_number_failure;
             return;
          }
 
-         CHECK_OFFSET(index);
+         if (check_invalid_offset(ctx, it, end, index)) return;
          std::advance(it, index);
       }
 
       template <output_buffer B, class IX>
-      [[nodiscard]] GLZ_ALWAYS_INLINE int resize_buffer(B&& b, IX&& ix, int index)
+      [[nodiscard]] GLZ_ALWAYS_INLINE std::size_t resize_buffer(B&& b, IX&& ix, std::size_t index)
       {
-         if (b.size() < static_cast<std::size_t>(index)) {
-            b.resize((std::max)(b.size() * 2, static_cast<std::size_t>(index)));
+         if (b.size() < ix + index) {
+            b.resize((std::max)(b.size() * 2, ix + index));
          }
 
-         return static_cast<int>(ix);
+         return ix;
       }
 
       template <typename Endian = LittleEndian>
@@ -95,7 +95,7 @@ namespace glz
       {
          using V = std::decay_t<decltype(value)>;
          constexpr auto n = sizeof(V);
-         resize_buffer(n, b, ix);
+         ix = resize_buffer(b, ix, n);
 
          constexpr auto is_volatile = std::is_volatile_v<std::remove_reference_t<decltype(value)>>;
          if constexpr (std::is_same_v<Endian, LittleEndian>) {
@@ -124,7 +124,7 @@ namespace glz
       GLZ_ALWAYS_INLINE void write_buffer(contiguous auto&& buffer, auto&& /* ctx */, auto&& b, auto&& ix)
       {
          const size_t n = buffer.size();
-         resize_buffer(n, b, ix);
+         ix = resize_buffer(b, ix, n);
 
          std::memcpy(&b[ix], buffer.data(), n);
          ix += n;
@@ -258,7 +258,7 @@ namespace glz
 
          void advance(is_context auto&& ctx, auto&& it, auto&& end)
          {
-            CHECK_OFFSET(off_);
+            if (check_invalid_offset(ctx, it, end, off_)) return;
             std::advance(it, off_);
          }
 
@@ -269,22 +269,88 @@ namespace glz
          ptrdiff_t off_;
       };
 
+      template <has_size V, class It0, class It1>
+      GLZ_ALWAYS_INLINE void mem_copy(glz::eetf_tag type, std::size_t sz, V&& value, is_context auto&& ctx, It0&& it, It1&& end)
+      {
+         using Dst = std::remove_cvref_t<V>;
+         if (eetf::is_atom(type)) {
+            // Decode into a bounded scratch buffer (the
+            // size ei itself uses for atom names; ei_decode_atom caps its own write at MAXATOMLEN and
+            // errors rather than overrunning) and copy out the real length, so we neither overrun nor
+            // leave trailing bytes.
+
+            if (check_invalid_offset(ctx, it, end, sz)) return;
+
+            const auto s = std::min<std::size_t>(max_utf8_atom_len - 1, sz);
+            char buffer[max_utf8_atom_len]{0};
+            std::char_traits<char>::copy(buffer, it, s);
+            const std::size_t len = std::char_traits<char>::length(buffer);
+            if (value.size() < len) {
+               if constexpr (resizable<Dst>) {
+                  value.resize(len);
+               }
+               else {
+                  ctx.error = error_code::constraint_violated;
+                  return;
+               }
+            }
+            std::char_traits<char>::copy(value.data(), buffer, len);
+            std::advance(it, len);
+         }
+         else if (eetf::is_string(type)) {
+            if (check_invalid_offset(ctx, it, end, sz)) return;
+
+            if (value.size() < sz) {
+               if constexpr (resizable<Dst>) {
+                  value.resize(sz);
+                  std::char_traits<char>::copy(value.data(), it, sz);
+                  std::advance(it, sz);
+               }
+               else {
+                  ctx.error = error_code::constraint_violated;
+                  return;
+               }
+            }
+         }
+         else {
+            const auto offset = sz * sizeof(uint16_t);
+            if (check_invalid_offset(ctx, it, end, offset)) return;
+            const auto filter_small_int = [](const uint16_t& pair) -> bool {
+               return static_cast<eetf_tag>(*(reinterpret_cast<const uint8_t*>(&pair) + 0)) == eetf_tag::SMALL_INTEGER;
+            };
+
+            const auto extract = [](const uint16_t& pair) -> char {
+               return *(reinterpret_cast<const uint8_t*>(&pair) + 1);
+            };
+            auto view = std::views::counted(reinterpret_cast<const uint16_t*>(it), sz) |
+                        std::views::filter(filter_small_int) | std::views::transform(extract);
+            if (value.size() < sz) {
+               if constexpr (has_reserve<Dst>) {
+                  value.reserve(sz);
+                  std::copy(std::ranges::begin(view), std::ranges::end(view), std::back_inserter(value));
+                  if (sz != value.size()) {
+                     ctx.error = error_code::parse_error;
+                     return;
+                  }
+
+                  std::advance(it, offset);
+               }
+               else {
+                  ctx.error = error_code::constraint_violated;
+                  return;
+               }
+            }
+         }
+      }
+
    } // namespace detail
 
    template <class It0, class It1>
-   GLZ_ALWAYS_INLINE eetf_tag get_type(size_t& s, is_context auto&& ctx, It0&& it, It1&& end)
+   GLZ_ALWAYS_INLINE eetf_tag get_type(size_t& s, is_context auto&& ctx, It0&& it, It1&& end, bool advance = false)
    {
       detail::type_extract tw(ctx, it, end);
       s = tw.sz;
-      return tw.type;
-   }
-
-   template <class It0, class It1>
-   GLZ_ALWAYS_INLINE eetf_tag get_typea(size_t& s, is_context auto&& ctx, It0&& it, It1&& end)
-   {
-      detail::type_extract tw(ctx, it, end);
-      s = tw.sz;
-      tw.advance(ctx, it, end);
+      if (advance) tw.advance(ctx, it, end);
       return tw.type;
    }
 
@@ -296,7 +362,7 @@ namespace glz
          return false;
       }
 
-      if (v != version_magic) [[unlikely]] {
+      if (v != eetf_magic_version) [[unlikely]] {
          ctx.error = error_code::version_mismatch;
          return false;
       }
@@ -362,94 +428,16 @@ namespace glz
       }
    }
 
-   template <class It0, class It1>
-   GLZ_ALWAYS_INLINE void decode_token(resizable auto&& value, is_context auto&& ctx, It0&& it, It1&& end)
+   template <has_size V, is_context Ctx, class It0, class It1>
+   GLZ_ALWAYS_INLINE void decode_token(V&& value, Ctx&& ctx, It0&& it, It1&& end)
    {
       size_t sz;
-      const auto type = get_typea(sz, ctx, it, end);
+      const auto type = get_type(sz, ctx, it, end, true);
       if (bool(ctx.error)) {
          return;
       }
 
-      using Dst = std::remove_cvref_t<V>;
-///// TODO CHECK WITH NEW GET_TYPE
-      // ei_get_type reports sz as the on-wire token length without the terminating NUL, while
-      // ei_decode_atom/ei_decode_string write the token plus a NUL. Sizing a buffer to exactly
-      // sz would let that NUL be written one byte past the end (heap overflow on attacker-
-      // controlled atoms/strings), so each branch must reserve room for the terminator.
-      if (eetf::is_atom(type)) {
-         // Decode into a bounded scratch buffer (the
-         // size ei itself uses for atom names; ei_decode_atom caps its own write at MAXATOMLEN and
-         // errors rather than overrunning) and copy out the real length, so we neither overrun nor
-         // leave trailing bytes.
-
-        if (check_invalid_offset(ctx, it, end, sz)) return;
-
-         const s = std::min(max_utf8_atom_len, sz);
-         char buffer[max_utf8_atom_len];
-         std::char_traits<char>::copy(buffer, it, s);
-         const std::size_t len = std::char_traits<char>::length(buffer);
-         if (value.size() < len) {
-            if constexpr (resizable<Dst>) {
-               value.resize(len);
-            }
-            else {
-               ctx.error = error_code::constraint_violated;
-               return;
-            }
-         }
-         std::char_traits<char>::copy(value.data(), buffer, len);
-// CHECK
-         std::advance(it, len);
-      }
-      if else (eetf::is_string(type)) {
-         const auto len = sz + 1;
-         if (check_invalid_offset(ctx, it, end, len)) return;
-
-         if (value.size() < len) {
-            if constexpr (resizable<Dst>) {
-               value.resize(len);
-               std::char_traits<char>::copy(value.data(), it, len);
-// CHECK
-               std::advance(it, len);
-            }
-            else {
-               ctx.error = error_code::constraint_violated;
-               return;
-            }
-         }
-
-         value.resize(sz + 1);
-      }
-      else {
-         const auto offset = sz * sizeof(uint16_t);
-         if (check_invalid_offset(ctx, it, end, offset)) return;
-         const auto filter_small_int = [](const uint16_t& pair) -> bool {
-            return static_cast<eetf_tag>(*(reinterpret_cast<const uint8_t*>(&pair) + 0)) == eetf_tag::SMALL_INTEGER;
-         };
-
-         const auto extract = [](const uint16_t& pair) -> char {
-            return *(reinterpret_cast<const uint8_t*>(&pair) + 1);
-         };
-         auto view = std::views::counted(reinterpret_cast<const uint16_t*>(it), sz) |
-                     std::views::filter(filter_small_int) | std::views::transform(extract);
-         if (value.size() < sz) {
-            if constexpr (has_reserve<Dst>) {
-              value.reserve(sz);
-              std::copy(std::ranges::begin(view), std::ranges::end(view), std::back_inserter(value));
-              if (sz != value.size()) {
-                ctx.error = error_code::parse_error;
-                return;
-              }
-
-              std::advance(it, offset);
-            }
-            else {
-               ctx.error = error_code::constraint_violated;
-               return;
-            }
-         }
-      }
+      detail::mem_copy(type, sz, std::forward<V>(value), std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
    }
 
    template <class It0, class It1>
@@ -555,17 +543,20 @@ namespace glz
          value[idx] = std::move(v);
       }
 
-      // TODO handle elang list endings
+      // handle elang list endings
+      // TODO get flag from decode header?
+      const auto t = get_type(arity, ctx, it, end);
+      if (t == eetf_tag::NIL) {
+         skip_term(ctx, it, end);
+      }
    }
 
    template <auto Opts, class T, is_context Ctx, class It0, class It1>
    GLZ_ALWAYS_INLINE void decode_sequence(T&& value, Ctx&& ctx, It0&& it, It1&& end)
    {
-      int index{};
-      int type{};
-      int sz{};
-      if (ei_get_type(reinterpret_cast<const char*>(it), &index, &type, &sz) < 0) [[unlikely]] {
-         ctx.error = error_code::syntax_error;
+      std::size_t sz{};
+      const auto type = get_type(sz, ctx, it, end);
+      if (bool(ctx.error)) {
          return;
       }
 
@@ -576,9 +567,8 @@ namespace glz
       else if (eetf::is_list(type)) {
          if (eetf::is_string(type)) {
             std::string buff;
-            decode_token(buff, std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
-            // A failed decode leaves buff at sz + 1 bytes (decode_token's room for the NUL), one more
-            // than the sz elements value is given below, so it must not be copied out.
+            decode_token(buff, std::forward<Ctx>(ctx), std::forward<It0>(it),
+                             std::forward<It1>(end));
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
@@ -635,7 +625,7 @@ namespace glz
    template <class... Args>
    GLZ_ALWAYS_INLINE void encode_version(Args&&... args)
    {
-      detail::write_type(version_magic, std::forward<Args>(args)...);
+      detail::write_type(static_cast<std::uint8_t>(eetf_magic_version), std::forward<Args>(args)...);
    }
 
    template <class... Args>
