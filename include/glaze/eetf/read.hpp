@@ -68,7 +68,8 @@ namespace glz
       static auto make_term_iterator(Ctx&& ctx, It0&& it, It1&& end)
       {
          using fi = field_iterator<Ctx, It0, It1>;
-         const auto tag = get_type(ctx, it);
+         std::size_t sz;
+         const auto tag = get_type(sz, ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return fi(ctx.error, ctx);
          }
