@@ -1169,8 +1169,13 @@ namespace glz
                   visit<N>(
                      [&]<size_t I>() {
                         if (I == member_idx) {
+                           // A column meta<U>::skip excludes from parsing is consumed, not read into the
+                           // member. Without headers the columns are positional and every member is read.
                            decltype(auto) member = [&]() -> decltype(auto) {
-                              if constexpr (reflectable<U>) {
+                              if constexpr (check_use_headers(Opts) && skipped_by_meta<U, I, operation::parse>) {
+                                 return skip{};
+                              }
+                              else if constexpr (reflectable<U>) {
                                  return get_member(struct_value, get<I>(to_tie(struct_value)));
                               }
                               else {
@@ -1374,8 +1379,12 @@ namespace glz
                if (index < N && reflect<T>::keys[index] == key) [[likely]] {
                   visit<N>(
                      [&]<size_t I>() {
+                        // A row meta<T>::skip excludes from parsing is consumed, not read into the member
                         decltype(auto) member = [&]() -> decltype(auto) {
-                           if constexpr (reflectable<T>) {
+                           if constexpr (skipped_by_meta<T, I, operation::parse>) {
+                              return skip{};
+                           }
+                           else if constexpr (reflectable<T>) {
                               return get_member(value, get<I>(to_tie(value)));
                            }
                            else {
@@ -1508,8 +1517,13 @@ namespace glz
                      if (index < N && reflect<T>::keys[index] == key) [[likely]] {
                         visit<N>(
                            [&]<size_t I>() {
+                              // A column meta<T>::skip excludes from parsing is consumed, not read into
+                              // the member
                               decltype(auto) member = [&]() -> decltype(auto) {
-                                 if constexpr (reflectable<T>) {
+                                 if constexpr (skipped_by_meta<T, I, operation::parse>) {
+                                    return skip{};
+                                 }
+                                 else if constexpr (reflectable<T>) {
                                     return get_member(value, get<I>(to_tie(value)));
                                  }
                                  else {
