@@ -3211,4 +3211,25 @@ suite jsonb_self_constraint_tests = [] {
    };
 };
 
+suite char_container_tests = [] {
+   "std::array<char, N> round trips"_test = [] {
+      std::array<char, 8> src{'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'};
+      std::string buf;
+      expect(not glz::write_jsonb(src, buf));
+      std::array<char, 8> dst{};
+      expect(not glz::read_jsonb(dst, buf));
+      expect(dst == src);
+   };
+
+   "std::vector<char> round trips"_test = [] {
+      // The quote forces the escaped TEXTRAW representation.
+      std::vector<char> src{'x', '"', 'y'};
+      std::string buf;
+      expect(not glz::write_jsonb(src, buf));
+      std::vector<char> dst{};
+      expect(not glz::read_jsonb(dst, buf));
+      expect(dst == src);
+   };
+};
+
 int main() { return 0; }

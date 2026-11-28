@@ -4111,6 +4111,15 @@ suite cbor_byte_and_char_array_tests = [] {
       expect(dst == src);
    };
 
+   "cbor std::vector<char> round trips"_test = [] {
+      std::vector<char> src{'t', 'e', 'x', 't'};
+      std::string buffer{};
+      expect(not glz::write_cbor(src, buffer));
+      std::vector<char> dst{};
+      expect(not glz::read_cbor(dst, buffer));
+      expect(dst == src);
+   };
+
    "cbor std::array<char, N> zero-fills and rejects oversize"_test = [] {
       std::string short_src = "abc";
       std::string buffer{};
