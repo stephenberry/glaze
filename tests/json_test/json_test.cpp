@@ -5667,6 +5667,27 @@ suite ndjson_test = [] {
       expect(not glz::read_ndjson<>(v, json));
       expect(v.size() == 0);
    };
+
+   "empty json lines string_view input"_test = [] {
+      // A default constructed std::string_view has a null data(), so there is no '\0' to read
+      // at the end of the input. It must read as no records, like an empty std::string.
+      std::vector<int> v{1, 2, 3};
+      expect(not glz::read_ndjson(v, std::string_view{}));
+      expect(v.empty());
+
+      std::array<int, 2> a{7, 8};
+      expect(not glz::read_ndjson(a, std::string_view{}));
+      expect(a == std::array<int, 2>{7, 8});
+
+      std::tuple<int, std::string> t{5, "x"};
+      expect(not glz::read_ndjson(t, std::string_view{}));
+      expect(std::get<0>(t) == 5);
+      expect(std::get<1>(t) == "x");
+
+      const auto result = glz::read_ndjson<std::vector<int>>(std::string_view{});
+      expect(result.has_value());
+      expect(result.has_value() && result->empty());
+   };
 };
 
 suite std_function_handling = [] {
