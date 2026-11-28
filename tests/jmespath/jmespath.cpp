@@ -170,9 +170,45 @@ suite jmespath_slice_tests = [] {
       expect(slice[4] == 4);
    };
 
+   "slice does not self-move the first element"_test = [] {
+      std::vector<std::string> data{"a", "b", "c", "d", "e"};
+      std::string buffer{};
+      expect(not glz::write_json(data, buffer));
+
+      std::vector<std::string> slice{};
+      expect(not glz::read_jmespath("[::2]", slice, buffer));
+      expect(slice == (std::vector<std::string>{"a", "c", "e"}));
+
+      std::vector<std::string> zero_start{};
+      expect(not glz::read_jmespath("[0::2]", zero_start, buffer));
+      expect(zero_start == (std::vector<std::string>{"a", "c", "e"}));
+   };
+
+   "a step larger than the range stops at the end"_test = [] {
+      std::vector<std::string> data{"a", "b"};
+      std::string buffer{};
+      expect(not glz::write_json(data, buffer));
+
+      std::vector<std::string> slice{};
+      expect(not glz::read_jmespath("[1::2147483647]", slice, buffer));
+      expect(slice == (std::vector<std::string>{"b"}));
+   };
+
+   "trailing junk in an index is rejected"_test = [] {
+      std::vector<std::string> data{"a", "b"};
+      std::string buffer{};
+      expect(not glz::write_json(data, buffer));
+
+      for (const char* expression : {"[0abc]", "[1x]", "[1:2x]"}) {
+         std::vector<std::string> slice{};
+         expect(glz::read_jmespath(glz::jmespath_expression{expression}, slice, buffer).ec ==
+                glz::error_code::syntax_error)
+            << expression;
+      }
+   };
+
    "slice negative step start past end"_test = [] {
       // [start:end:-1] with start >= size clamped the start index to size and read
-      // value[size] (one past the end) on the first move. The reversed read also
       // aliased the in-place compaction, so even an in-bounds start returned garbage.
       std::vector<int> data{1, 2, 3, 4, 5};
       std::string buffer{};

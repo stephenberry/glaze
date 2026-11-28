@@ -17484,6 +17484,32 @@ suite buffer_without_member_empty = [] {
    };
 };
 
+suite json_pointer_validation_tests = [] {
+   "pointers without a leading slash are rejected"_test = [] {
+      std::string doc = R"({"0":42,"action":[1]})";
+      expect(glz::get_view_json("0", doc).error().ec == glz::error_code::invalid_json_pointer);
+      expect(glz::get_view_json("action", doc).error().ec == glz::error_code::invalid_json_pointer);
+
+      std::string number = "42";
+      expect(glz::write_at("0", "99", number).ec == glz::error_code::invalid_json_pointer);
+      expect(number == "42");
+   };
+
+   "bad escapes are rejected"_test = [] {
+      std::string doc = R"({"a":1,"a~2b":2,"b":3})";
+      expect(glz::get_view_json("/a~2b", doc).error().ec == glz::error_code::invalid_json_pointer);
+      expect(glz::get_view_json("/b~", doc).error().ec == glz::error_code::invalid_json_pointer);
+
+      std::string out = doc;
+      expect(glz::write_at("/a~2b", "0", out).ec == glz::error_code::invalid_json_pointer);
+      expect(out == doc);
+
+      // The valid escapes still resolve.
+      expect(glz::get_view_json("/a~1b", std::string{R"({"a/b":7})"}).has_value());
+      expect(glz::get_view_json("/a~0b", std::string{R"({"a~b":8})"}).has_value());
+   };
+};
+
 suite json_reader_strictness_tests = [] {
    "skip_value rejects a leading delimiter"_test = [] {
       struct lax_struct
