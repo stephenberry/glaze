@@ -3232,4 +3232,15 @@ suite char_container_tests = [] {
    };
 };
 
+suite jsonb_long_double_tests = [] {
+   "long double round trips at full precision"_test = [] {
+      const long double source = 1.0L / 3.0L;
+      std::string buffer{};
+      expect(not glz::write_jsonb(source, buffer));
+      long double out{};
+      expect(not glz::read_jsonb(out, buffer));
+      expect(out == source);
+   };
+};
+
 int main() { return 0; }

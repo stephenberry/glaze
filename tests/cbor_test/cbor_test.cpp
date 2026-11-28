@@ -10,6 +10,7 @@
 #include <deque>
 #include <expected>
 #include <filesystem>
+#include <limits>
 #include <list>
 #include <map>
 #include <random>
@@ -5630,6 +5631,76 @@ suite cbor_self_constraint_tests = [] {
       expect(not glz::read_cbor(out, buffer));
       expect(out.id == 7);
       expect(out.login.password == ok.login.password);
+   };
+};
+
+struct cbor_skip_if_struct
+{
+   std::string name{};
+   int age{};
+   std::string city{};
+};
+
+template <>
+struct glz::meta<cbor_skip_if_struct>
+{
+   using T = cbor_skip_if_struct;
+   static constexpr auto value = glz::object("name", &T::name, "age", &T::age, "city", &T::city);
+
+   template <class V>
+   static constexpr bool skip_if(V&& value, std::string_view key, const glz::meta_context&)
+   {
+      using D = std::decay_t<V>;
+      if constexpr (std::same_as<D, int>) {
+         return key == "age" && value == 0;
+      }
+      else {
+         return false;
+      }
+   }
+};
+
+suite cbor_audit_tests = [] {
+   "skip_if is applied to CBOR objects"_test = [] {
+      const cbor_skip_if_struct value{.name = "Alice", .age = 0, .city = "NYC"};
+
+      std::string json{};
+      expect(not glz::write_json(value, json));
+      expect(json == R"({"name":"Alice","city":"NYC"})") << json;
+
+      std::string buffer{};
+      expect(not glz::write_cbor(value, buffer));
+      // Two entries, so the map header is 0xA2 rather than 0xA3.
+      expect(!buffer.empty() && static_cast<uint8_t>(buffer[0]) == 0xA2);
+
+      cbor_skip_if_struct out{.age = -1};
+      expect(not glz::read_cbor(out, buffer));
+      expect(out.name == "Alice");
+      expect(out.age == -1);
+      expect(out.city == "NYC");
+   };
+
+   "long double round trips when double can carry it"_test = [] {
+      const long double source = 0.5L;
+      std::string buffer{};
+      expect(not glz::write_cbor(source, buffer));
+      long double out{};
+      expect(not glz::read_cbor(out, buffer));
+      expect(out == source);
+   };
+
+   "long double values double cannot carry are rejected"_test = [] {
+      const long double third = 1.0L / 3.0L;
+      if (static_cast<long double>(static_cast<double>(third)) != third) {
+         std::string buffer{};
+         expect(glz::write_cbor(third, buffer).ec == glz::error_code::feature_not_supported);
+      }
+
+      const long double largest = std::numeric_limits<long double>::max();
+      if (largest > static_cast<long double>(std::numeric_limits<double>::max())) {
+         std::string buffer{};
+         expect(glz::write_cbor(largest, buffer).ec == glz::error_code::feature_not_supported);
+      }
    };
 };
 

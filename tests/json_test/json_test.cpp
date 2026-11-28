@@ -8558,6 +8558,27 @@ suite json_logging = [] {
          << s;
    };
 
+   "obj non-string keys"_test = [] {
+      std::string s{};
+
+      expect(not glz::write_json(glz::obj{1, 2}, s));
+      expect(s == R"({"1":2})") << s;
+      expect(not glz::validate_json(s));
+
+      expect(not glz::write_json(glz::obj{1, "x"}, s));
+      expect(s == R"({"1":"x"})") << s;
+      expect(not glz::validate_json(s));
+
+      expect(not glz::write_json(glz::obj{"a", 1, 2, 3}, s));
+      expect(s == R"({"a":1,"2":3})") << s;
+
+      expect(not glz::write_json(glz::obj{2.5, 4}, s));
+      expect(s == R"({"2.5":4})") << s;
+
+      expect(not glz::write_json(glz::obj{true, 5}, s));
+      expect(s == R"({"true":5})") << s;
+   };
+
    "json_custom_logging"_test = [] {
       std::vector vec = {1, 2, 3};
       std::map<std::string_view, int> map = {{"a", 1}, {"b", 2}, {"c", 3}};

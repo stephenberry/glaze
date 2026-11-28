@@ -147,6 +147,17 @@ namespace glz
          const char* stop = p + n;
          if (type_code == jsonb::type::float5 && *start == '+') ++start;
 
+// float128_t requires std::from_chars for floating-point, unavailable on older Apple platforms
+#if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
+         if constexpr (is_float128<T>) {
+            auto [ptr, ec] = std::from_chars(start, stop, out);
+            if (ec != std::errc{} || ptr != stop) [[unlikely]] {
+               ctx.error = error_code::parse_number_failure;
+            }
+            return;
+         }
+#endif
+
          double tmp = 0.0;
          // Use fast_float rather than std::from_chars: the floating-point overload of
          // std::from_chars is unavailable on older Apple platforms (pre-macOS 26).
