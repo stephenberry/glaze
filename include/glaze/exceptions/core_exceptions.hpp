@@ -81,9 +81,10 @@ namespace glz::ex
    // requires file_name to be null terminated
    void buffer_to_file(auto&& buffer, const sv file_name)
    {
-      const auto ec = buffer_to_file(buffer, file_name);
+      // Qualified so it does not recurse into this overload.
+      const auto ec = glz::buffer_to_file(buffer, file_name);
       if (bool(ec)) [[unlikely]] {
-         throw std::runtime_error(format_error(ec, buffer));
+         throw std::runtime_error(format_error(ec));
       }
    }
 }

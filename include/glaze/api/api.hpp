@@ -67,6 +67,7 @@ namespace glz
       template <class T>
       T* api::get(const sv path) noexcept
       {
+         error.clear();
          static constexpr auto hash = glz::hash<T>();
          auto p = get(path);
          if (p.first && p.second == hash) {
@@ -78,6 +79,7 @@ namespace glz
       template <class T>
       glz::expected<T, error_code> api::get_fn(const sv path) noexcept
       {
+         error.clear();
          static constexpr auto hash = glz::hash<T>();
          auto d = get_fn(path, hash);
          if (d) {
@@ -92,6 +94,7 @@ namespace glz
       template <class Ret, class... Args>
       glz::expected<func_return_t<Ret>, error_code> api::call(const sv path, Args&&... args) noexcept
       {
+         error.clear();
          using F = std::function<Ret(Args...)>;
          static constexpr auto hash = glz::hash<F>();
 

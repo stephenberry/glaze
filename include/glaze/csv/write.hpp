@@ -786,7 +786,7 @@ namespace glz
    }
 
    template <uint32_t layout = rowwise, write_supported<CSV> T>
-   [[nodiscard]] error_ctx write_file_csv(T&& value, const std::string& file_name, auto&& buffer)
+   [[nodiscard]] error_ctx write_file_csv(T&& value, const sv file_name, auto&& buffer)
    {
       const auto ec = write<opts_csv{.layout = layout}>(std::forward<T>(value), buffer);
       if (bool(ec)) [[unlikely]] {
