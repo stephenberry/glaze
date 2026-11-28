@@ -233,7 +233,8 @@ namespace glz
             json_ptr = remaining;
          }
          else if constexpr (std::floating_point<Key>) {
-            auto [ptr, ec] = glz::from_chars<false>(json_ptr.data(), json_ptr.data() + json_ptr.size(), key);
+            // Start after the leading '/', as the integer branch below does.
+            auto [ptr, ec] = glz::from_chars<false>(json_ptr.data() + 1, json_ptr.data() + json_ptr.size(), key);
             if (ec != std::errc()) [[unlikely]] {
                return false;
             }
@@ -319,11 +320,11 @@ namespace glz
             }
          },
          std::forward<T>(root_value), json_ptr);
-      if (!result) {
-         return unexpected(error_ctx{0, error_code::nonexistent_json_ptr});
-      }
-      else if (bool(ec)) {
+      if (bool(ec)) {
          return unexpected(error_ctx{0, ec});
+      }
+      else if (!result) {
+         return unexpected(error_ctx{0, error_code::nonexistent_json_ptr});
       }
       return std::ref(*result);
    }
@@ -364,11 +365,11 @@ namespace glz
             }
          },
          std::forward<T>(root_value), json_ptr);
-      if (!found) {
-         return unexpected(error_code::nonexistent_json_ptr);
-      }
-      else if (bool(ec)) {
+      if (bool(ec)) {
          return unexpected(ec);
+      }
+      else if (!found) {
+         return unexpected(error_code::nonexistent_json_ptr);
       }
 
       return result;

@@ -5,6 +5,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <type_traits>
 
 // Detection: is std::to_chars for floating-point available?
@@ -330,7 +331,7 @@ namespace glz
 #if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
                else if constexpr (is_float128<V>) {
                   const auto start = reinterpret_cast<char*>(&b[ix]);
-                  const auto [ptr, ec] = std::to_chars(start, &b[0] + b.size(), value, std::chars_format::general);
+                  const auto [ptr, ec] = std::to_chars(start, &b[0] + std::size(b), value, std::chars_format::general);
                   if (ec != std::errc()) {
                      ctx.error = error_code::unexpected_end;
                      return;

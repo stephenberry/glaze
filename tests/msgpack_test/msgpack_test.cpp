@@ -1348,6 +1348,20 @@ namespace wrapper_members
       bool write_values() { return true; }
    };
 
+   // The hooks are stored as callables, so manage holds member object pointers rather than
+   // member function pointers.
+   struct managed_object
+   {
+      std::vector<int> values{};
+      int sum{};
+      std::function<bool()> read_hook = [this] {
+         sum = 0;
+         for (auto v : values) sum += v;
+         return true;
+      };
+      std::function<bool()> write_hook = [] { return true; };
+   };
+
    struct skip_constraint_opts : glz::opts
    {
       bool skip_read_constraint = true;
@@ -1389,6 +1403,13 @@ struct glz::meta<wrapper_members::managed>
 {
    using T = wrapper_members::managed;
    static constexpr auto value = object("values", manage<&T::values, &T::read_values, &T::write_values>);
+};
+
+template <>
+struct glz::meta<wrapper_members::managed_object>
+{
+   using T = wrapper_members::managed_object;
+   static constexpr auto value = object("values", manage<&T::values, &T::read_hook, &T::write_hook>);
 };
 
 namespace wrapper_members
@@ -1490,6 +1511,15 @@ suite msgpack_wrapper_member_tests = [] {
       expect(not glz::write_msgpack(managed{.values = {1}}, buffer));
       managed out{.reject = true};
       expect(glz::read_msgpack(out, buffer) == glz::error_code::syntax_error);
+   };
+
+   "manage member object callables round trip"_test = [] {
+      std::string buffer{};
+      expect(not glz::write_msgpack(managed_object{.values = {2, 3}}, buffer));
+      managed_object out{};
+      expect(not glz::read_msgpack(out, buffer));
+      expect(out.values == std::vector<int>{2, 3});
+      expect(out.sum == 5);
    };
 
    "wrapped members nested in containers and structs"_test = [] {

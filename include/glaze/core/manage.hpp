@@ -64,7 +64,7 @@ namespace glz
                auto& from = value.val.*(value.from);
                using Func = std::decay_t<decltype(from)>;
                if constexpr (std::is_invocable_r_v<bool, Func>) {
-                  if (!value.from()) {
+                  if (!(value.val.*(value.from))()) {
                      ctx.error = error_code::syntax_error;
                      return;
                   }
@@ -107,7 +107,7 @@ namespace glz
                auto& to = value.val.*(value.to);
                using Func = std::decay_t<decltype(to)>;
                if constexpr (std::is_invocable_r_v<bool, Func>) {
-                  if (!value.to()) {
+                  if (!(value.val.*(value.to))()) {
                      ctx.error = error_code::syntax_error;
                      return;
                   }
