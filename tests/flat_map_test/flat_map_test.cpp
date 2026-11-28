@@ -472,4 +472,54 @@ suite flat_map_optional_lookup_tests = [] {
 
 #endif
 
+namespace
+{
+   // A single-pass input range: distance() consumes it, so insert(first, last) must not measure
+   // it before reading.
+   struct single_pass_range
+   {
+      using value_type = std::pair<std::string, int>;
+
+      const std::vector<value_type>* values;
+
+      struct iterator
+      {
+         using iterator_category = std::input_iterator_tag;
+         using value_type = std::pair<std::string, int>;
+         using difference_type = std::ptrdiff_t;
+         using pointer = const value_type*;
+         using reference = const value_type&;
+
+         const value_type* p{};
+
+         reference operator*() const { return *p; }
+         iterator& operator++()
+         {
+            ++p;
+            return *this;
+         }
+         void operator++(int) { ++p; }
+         bool operator==(const iterator&) const = default;
+      };
+
+      iterator begin() const { return {values->data()}; }
+      iterator end() const { return {values->data() + values->size()}; }
+   };
+}
+
+suite flat_map_range_insert_tests = [] {
+   "range insert accepts single-pass iterators"_test = [] {
+      const std::vector<std::pair<std::string, int>> values{{"a", 1}, {"b", 2}, {"c", 3}};
+      const single_pass_range range{&values};
+
+      glz::flat_map<std::string, int> map{};
+      map.insert(range.begin(), range.end());
+
+      expect(map.size() == 3);
+      expect(map.at("a") == 1);
+      expect(map.at("b") == 2);
+      expect(map.at("c") == 3);
+   };
+};
+
 int main() { return 0; }

@@ -489,14 +489,18 @@ namespace glz
       template <class K, class F>
       mapped_type& subscript_or_insert(const K& key, F&& append_fn)
       {
+         const uint32_t h = hash_key(key);
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(key);
             if (it != end()) return it->second;
             append_fn();
+            // Keep the bloom filter in step with the linear insert path. A key inserted here
+            // without its bit set would look new to try_bloom_insert once the map grows past the
+            // linear threshold, appending a duplicate.
+            if (index_) bloom_set(h);
             return data_[size_ - 1].second;
          }
 
-         const uint32_t h = hash_key(key);
          if (try_bloom_insert(h, append_fn)) {
             return data_[size_ - 1].second;
          }
@@ -527,7 +531,11 @@ namespace glz
       template <class F>
       bool try_bloom_insert(uint32_t h, F&& append_fn)
       {
-         if (index_ && size_ <= bloom_threshold && !bloom_maybe_contains(h)) {
+         // The bloom filter is only trustworthy when the index covers every element. After an
+         // erase the index size is zero while the filter still holds the erased keys' bits, and
+         // a linear-path insert may have appended without setting its bit; in both cases fall
+         // back to the full search instead of trusting a possibly stale filter.
+         if (index_ && size_ <= bloom_threshold && index_size() == size_ && !bloom_maybe_contains(h)) {
             // Definitely not present — skip the search
             append_fn();
             bloom_set(h);
@@ -702,13 +710,14 @@ namespace glz
 
       std::pair<iterator, bool> insert(const value_type& value)
       {
+         const uint32_t h = hash_key(value.first);
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(value.first);
             if (it != end()) return {it, false};
             push_back_impl(value);
+            if (index_) bloom_set(h);
             return {data_ + size_ - 1, true};
          }
-         const uint32_t h = hash_key(value.first);
          if (try_bloom_insert(h, [&] { push_back_impl(value); })) {
             return {data_ + size_ - 1, true};
          }
@@ -717,13 +726,14 @@ namespace glz
 
       std::pair<iterator, bool> insert(value_type&& value)
       {
+         const uint32_t h = hash_key(value.first);
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(value.first);
             if (it != end()) return {it, false};
             push_back_impl(std::move(value));
+            if (index_) bloom_set(h);
             return {data_ + size_ - 1, true};
          }
-         const uint32_t h = hash_key(value.first);
          if (try_bloom_insert(h, [&] { push_back_impl(std::move(value)); })) {
             return {data_ + size_ - 1, true};
          }
@@ -750,13 +760,14 @@ namespace glz
       template <class K, class... Args>
       std::pair<iterator, bool> try_emplace(K&& key, Args&&... args)
       {
+         const uint32_t h = hash_key(key);
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(key);
             if (it != end()) return {it, false};
             emplace_back_kv(std::forward<K>(key), std::forward<Args>(args)...);
+            if (index_) bloom_set(h);
             return {data_ + size_ - 1, true};
          }
-         const uint32_t h = hash_key(key);
          if (try_bloom_insert(h, [&] { emplace_back_kv(std::forward<K>(key), std::forward<Args>(args)...); })) {
             return {data_ + size_ - 1, true};
          }

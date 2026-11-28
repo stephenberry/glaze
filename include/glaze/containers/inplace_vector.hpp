@@ -105,7 +105,7 @@ namespace glz
          constexpr inplace_vector_base(const inplace_vector_base& other)
             requires(!std::is_trivially_copyable_v<T>)
          {
-            assign(other.begin(), other.end());
+            assign_from(other.begin(), other.end());
          }
 
          // Trivially copyable move constructor
@@ -119,7 +119,7 @@ namespace glz
                                                                              std::is_nothrow_move_constructible_v<T>)
             requires(!std::is_trivially_copyable_v<T>)
          {
-            assign(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
+            assign_from(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
             other.clear();
          }
 
@@ -145,7 +145,7 @@ namespace glz
             requires(!std::is_trivially_copyable_v<T>)
          {
             if (this != &other) {
-               assign(other.begin(), other.end());
+               assign_from(other.begin(), other.end());
             }
             return *this;
          }
@@ -163,7 +163,7 @@ namespace glz
          {
             if (this != &other) {
                clear();
-               assign(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
+               assign_from(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
                other.clear();
             }
             return *this;
@@ -399,10 +399,34 @@ namespace glz
             set_storage_size(0);
          }
 
+         // Base-class assign used by the constructors and assignment operators below. The public
+         // assign lives in the derived type, so an unqualified call here would not find it.
+         template <class InputIterator>
+         constexpr void assign_from(InputIterator first, InputIterator last)
+         {
+            clear();
+            if constexpr (std::random_access_iterator<InputIterator>) {
+               if (std::distance(first, last) > static_cast<difference_type>(N)) {
+                  GLZ_THROW_OR_ABORT(std::bad_alloc());
+               }
+            }
+            while (first != last) {
+               if (storage_size() >= N) {
+                  GLZ_THROW_OR_ABORT(std::bad_alloc());
+               }
+               std::construct_at(this->data_ptr() + storage_size(), *first);
+               set_storage_size(storage_size() + 1);
+               ++first;
+            }
+         }
+
          constexpr void swap(inplace_vector_base& x) noexcept(N == 0 || (std::is_nothrow_swappable_v<T> &&
                                                                          std::is_nothrow_move_constructible_v<T>))
          {
             if (this == &x) return;
+            if constexpr (N == 0) {
+               return;
+            }
 
             if constexpr (std::is_trivially_copyable_v<T>) {
                // For trivially copyable types, we can use a temporary buffer
@@ -439,7 +463,9 @@ namespace glz
                }
 
                // Swap sizes
-               std::swap(storage_size(), x.storage_size());
+               const size_type temp_size = storage_size();
+               set_storage_size(x.storage_size());
+               x.set_storage_size(temp_size);
             }
          }
 
@@ -907,19 +933,19 @@ namespace glz
                // Make space first
                if (pos_idx < this->storage_size()) {
                   // Move elements after position count positions to the right
-                  for (size_type i = 0; i < (std::min)(count, this->storage_size() - pos_idx); ++i) {
+                  for (size_type i = 0; i < (std::min)(static_cast<size_type>(count), this->storage_size() - pos_idx); ++i) {
                      std::construct_at(this->data_ptr() + this->storage_size() + count - 1 - i,
                                        std::move(this->data_ptr()[this->storage_size() - 1 - i]));
                   }
 
                   // Move the remaining elements
-                  for (size_type i = this->storage_size() - (std::min)(count, this->storage_size() - pos_idx) - 1;
+                  for (size_type i = this->storage_size() - (std::min)(static_cast<size_type>(count), this->storage_size() - pos_idx) - 1;
                        i >= pos_idx && i < this->storage_size(); --i) {
                      this->data_ptr()[i + count] = std::move(this->data_ptr()[i]);
                   }
 
                   // Destroy elements that will be overwritten
-                  for (size_type i = pos_idx; i < (std::min)(pos_idx + count, this->storage_size()); ++i) {
+                  for (size_type i = pos_idx; i < (std::min)(pos_idx + static_cast<size_type>(count), this->storage_size()); ++i) {
                      std::destroy_at(this->data_ptr() + i);
                   }
                }
@@ -975,19 +1001,19 @@ namespace glz
                // Make space first
                if (pos_idx < this->storage_size()) {
                   // Move elements after position count positions to the right
-                  for (size_type i = 0; i < (std::min)(count, this->storage_size() - pos_idx); ++i) {
+                  for (size_type i = 0; i < (std::min)(static_cast<size_type>(count), this->storage_size() - pos_idx); ++i) {
                      std::construct_at(this->data_ptr() + this->storage_size() + count - 1 - i,
                                        std::move(this->data_ptr()[this->storage_size() - 1 - i]));
                   }
 
                   // Move the remaining elements
-                  for (size_type i = this->storage_size() - (std::min)(count, this->storage_size() - pos_idx) - 1;
+                  for (size_type i = this->storage_size() - (std::min)(static_cast<size_type>(count), this->storage_size() - pos_idx) - 1;
                        i >= pos_idx && i < this->storage_size(); --i) {
                      this->data_ptr()[i + count] = std::move(this->data_ptr()[i]);
                   }
 
                   // Destroy elements that will be overwritten
-                  for (size_type i = pos_idx; i < (std::min)(pos_idx + count, this->storage_size()); ++i) {
+                  for (size_type i = pos_idx; i < (std::min)(pos_idx + static_cast<size_type>(count), this->storage_size()); ++i) {
                      std::destroy_at(this->data_ptr() + i);
                   }
                }
