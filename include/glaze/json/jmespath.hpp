@@ -301,7 +301,9 @@ namespace glz
          }
          int value;
          auto result = std::from_chars(s.data(), s.data() + s.size(), value);
-         if (result.ec == std::errc()) {
+         // A token such as "0abc" parses as 0 and leaves the rest unconsumed, which is not a
+         // valid index or step.
+         if (result.ec == std::errc() && result.ptr == s.data() + s.size()) {
             return value;
          }
          return std::nullopt;
@@ -736,7 +738,12 @@ namespace glz
                // would overflow int32 and wrap to a negative index.
                std::size_t dest = 0;
                for (int64_t i = start_idx; i < end_idx; i += step_idx) {
-                  value[dest++] = std::move(value[size_t(i)]);
+                  // Skip the self-move when the first selected element is already in place:
+                  // moving an object into itself leaves it in a moved-from state.
+                  if (dest != size_t(i)) {
+                     value[dest] = std::move(value[size_t(i)]);
+                  }
+                  ++dest;
                }
                value.resize(dest);
             }
