@@ -812,6 +812,26 @@ three: 3)";
       expect(m["two"] == 2);
    };
 
+   "read_flow_map_comment_after_comma"_test = [] {
+      // A comment after the separator is valid flow style. Committing the map only after
+      // the whole entry parsed keeps a failed parse from leaving it half updated.
+      const std::string yaml = "{a: 1, # c\n b: 2}";
+      std::map<std::string, int> m{{"a", 0}, {"b", 0}};
+      auto ec = glz::read_yaml(m, yaml);
+      expect(!ec) << glz::format_error(ec, yaml);
+      expect(m == (std::map<std::string, int>{{"a", 1}, {"b", 2}}));
+
+      std::map<std::string, int> empty{};
+      expect(!glz::read_yaml(empty, yaml));
+      expect(empty == (std::map<std::string, int>{{"a", 1}, {"b", 2}}));
+
+      // A malformed document must leave the target untouched.
+      std::map<std::string, int> untouched{{"a", 0}, {"b", 0}};
+      const std::string bad = "{a: 1 b: 2}";
+      expect(glz::read_yaml(untouched, bad).ec == glz::error_code::syntax_error);
+      expect(untouched == (std::map<std::string, int>{{"a", 0}, {"b", 0}}));
+   };
+
    "read_negative_number"_test = [] {
       std::string yaml = R"(x: -42
 y: -3.14
@@ -877,6 +897,68 @@ name: neg)";
       auto ec = glz::read_yaml(value, yaml);
       expect(!ec);
       expect(value == 1000000);
+   };
+
+   "read_signed_base_prefixed_integers"_test = [] {
+      // A sign before the base prefix is valid YAML and must be applied after the digits.
+      {
+         int value{};
+         std::string yaml = "-0x1A";
+         auto ec = glz::read_yaml(value, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(value == -26);
+      }
+      {
+         int value{};
+         std::string yaml = "+0x1A";
+         auto ec = glz::read_yaml(value, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(value == 26);
+      }
+      {
+         int value{};
+         std::string yaml = "-0b101";
+         auto ec = glz::read_yaml(value, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(value == -5);
+      }
+      {
+         int value{};
+         std::string yaml = "-0o17";
+         auto ec = glz::read_yaml(value, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(value == -15);
+      }
+
+      // The double path already accepted a signed base-prefixed value; keep it that way.
+      {
+         double value{};
+         std::string yaml = "-0x1A";
+         auto ec = glz::read_yaml(value, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(value == -26.0);
+      }
+   };
+
+   "read_base_prefixed_number_rejects_trailing_junk"_test = [] {
+      // std::from_chars stops at the first invalid digit, so the parse must consume the
+      // whole token for the scalar to count as a number.
+      for (const char* yaml : {"0x1G", "0b1012", "0o18", "0xFFZ"}) {
+         int value{};
+         std::string document = yaml;
+         auto ec = glz::read_yaml(value, document);
+         expect(ec == glz::error_code::parse_number_failure) << yaml;
+      }
+
+      // The valid counterparts still parse.
+      for (const auto& [yaml, expected] : std::initializer_list<std::pair<const char*, int>>{
+              {"0x1A", 26}, {"0b101", 5}, {"0o17", 15}, {"0xFF", 255}}) {
+         int value{};
+         std::string document = yaml;
+         auto ec = glz::read_yaml(value, document);
+         expect(!ec) << yaml;
+         expect(value == expected) << yaml;
+      }
    };
 
    "read_with_comments"_test = [] {
@@ -1248,6 +1330,40 @@ suite yaml_writer_edge_case_tests = [] {
       auto rec = glz::read_yaml(parsed, yaml);
       expect(!rec) << glz::format_error(rec, yaml);
       expect(parsed == original);
+   };
+
+   "write_control_bytes_fit_a_bounded_buffer"_test = [] {
+      // A control byte is escaped as \xXX, which is four bytes: 200 of them need 800 bytes
+      // inside the quotes, so the escaped scalar is 802 bytes wide. A bounded destination
+      // must report the overflow instead of running past its end.
+      const std::string control(200, char(0x01));
+      std::string expected{};
+      expected.push_back('"');
+      for (size_t i = 0; i < control.size(); ++i) {
+         expected += "\\x01";
+      }
+      expected.push_back('"');
+      expect(expected.size() == 802);
+
+      std::array<char, 700> too_small{};
+      expect(glz::write<yaml_escape_opts{{.format = glz::YAML}}>(control, too_small).ec ==
+             glz::error_code::buffer_overflow);
+
+      // 800 covers the escapes but not the surrounding quotes, so it is still short.
+      std::array<char, 800> short_by_two{};
+      expect(glz::write<yaml_escape_opts{{.format = glz::YAML}}>(control, short_by_two).ec ==
+             glz::error_code::buffer_overflow);
+
+      std::array<char, 805> enough{};
+      const auto ec = glz::write<yaml_escape_opts{{.format = glz::YAML}}>(control, enough);
+      expect(!ec);
+      expect(ec.count == expected.size());
+      expect(std::string_view(enough.data(), ec.count) == expected);
+
+      // A resizable destination grows to hold the whole escaped scalar.
+      std::string grown{};
+      expect(!glz::write<yaml_escape_opts{{.format = glz::YAML}}>(control, grown));
+      expect(grown == expected);
    };
 
    "write_embedded_nul_raw_by_default_escaped_under_opt_in"_test = [] {

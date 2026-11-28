@@ -151,12 +151,41 @@ namespace glz
 
    namespace yaml
    {
+      // The width of `str` once written double-quoted, surrounding quotes included.
+      //
+      // A control byte is emitted as the four byte escape `\xXX`, so the old
+      // `2 * size + 3` estimate under-reserved by up to two bytes per byte and a bounded
+      // destination (std::array / std::span) was overrun.
+      inline size_t double_quoted_escaped_width(std::string_view str) noexcept
+      {
+         size_t width = 2; // the surrounding quotes
+         for (char c : str) {
+            switch (c) {
+            case '"':
+            case '\\':
+            case '\n':
+            case '\r':
+            case '\t':
+            case '\0':
+               width += 2;
+               break;
+            default:
+               width += is_yaml_control(c) ? 4 : 1;
+               break;
+            }
+         }
+         return width;
+      }
+
       // Write a YAML double-quoted string with proper escaping
       template <auto Opts, class B>
       inline void write_double_quoted_string(std::string_view str, is_context auto&& ctx, B&& b, auto& ix)
       {
-         // Estimate max size: original + quotes + escapes
-         if (!ensure_space(ctx, b, ix + str.size() * 2 + 3 + write_padding_bytes)) [[unlikely]] {
+         // Reserve exactly the escaped form plus one byte: block callers write the line break
+         // that follows the scalar without a reservation of their own. The generous
+         // `write_padding_bytes` slack used elsewhere is deliberately not added, because it
+         // would reject a bounded destination that is large enough for the document.
+         if (!ensure_space(ctx, b, ix + double_quoted_escaped_width(str) + 1)) [[unlikely]] {
             return;
          }
 
