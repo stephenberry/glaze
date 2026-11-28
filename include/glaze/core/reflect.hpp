@@ -741,10 +741,12 @@ namespace glz
       inline constexpr bool writer_emits_member_inline = false;
 
       // Whether Format's reader passes over a member declared `const` instead of reading into it.
-      // The readers that set this check `const_value_v` before dispatching to `from`, and skip the
-      // value, so such a member needs no reader of its own and must not be reported. A format that
-      // leaves this false reads through `from<Format, M>`, and a `const` member's underlying type
-      // has none, which is exactly the error the read side should still report.
+      // The readers that do keep `from` in a discarded branch (JSON, BEVE, CBOR and JSONB check
+      // `const_value_v` and skip the value; EETF checks `is_const_v`), so such a member needs no
+      // reader of its own and must not be reported. A format that leaves this false reads through
+      // `from<Format, M>`, and a `const` member's underlying type has none, which is exactly the
+      // error the read side should still report. Specializations live in the format's read header:
+      // include it before asking `detail::readable_members` for that format.
       template <uint32_t Format>
       inline constexpr bool reader_skips_const = false;
 
@@ -855,7 +857,7 @@ namespace glz
                }
             }
             else if constexpr (reader_skips_const<Format> &&
-                               std::is_const_v<std::remove_reference_t<Declared>>) {
+                               std::is_const_v<std::remove_pointer_t<std::remove_reference_t<Declared>>>) {
                return true;
             }
             else {
@@ -919,7 +921,8 @@ namespace glz
                        "The glz::detail::unsupported_writer specialization in the trace above names it: "
                        "after the object come the format id and the member's index in glz::reflect<T>, "
                        "then the member's key and the name of its type. Give that type a glz::meta "
-                       "specialization, make it reflectable, or exclude the member with glz::skip.");
+                       "specialization, make it reflectable, or, where the format supports skipping, "
+                       "exclude the member with glz::skip.");
          static constexpr bool value = true;
       };
 
@@ -931,7 +934,8 @@ namespace glz
                        "The glz::detail::unsupported_reader specialization in the trace above names it: "
                        "after the object come the format id and the member's index in glz::reflect<T>, "
                        "then the member's key and the name of its type. Give that type a glz::meta "
-                       "specialization, make it reflectable, or exclude the member with glz::skip.");
+                       "specialization, make it reflectable, or, where the format supports skipping, "
+                       "exclude the member with glz::skip.");
          static constexpr bool value = true;
       };
 

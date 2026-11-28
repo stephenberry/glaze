@@ -47,7 +47,7 @@ if(CONFIG)
    list(APPEND build_command --config "${CONFIG}")
 endif()
 
-execute_process(COMMAND ${build_command}
+execute_process(COMMAND ${CMAKE_COMMAND} -E env LC_ALL=C ${build_command}
                 RESULT_VARIABLE result
                 OUTPUT_VARIABLE stdout
                 ERROR_VARIABLE stderr

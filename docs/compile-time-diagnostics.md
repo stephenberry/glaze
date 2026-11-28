@@ -30,8 +30,8 @@ void write_example()
 }
 ```
 
-The compiler reports a single error that identifies the object, the format, the member's index, its
-key and its type:
+The compiler reports a named error that identifies the object, the format, the member's index, its
+key and its type (on GCC this is the first error; some paths may print cascade errors after it):
 
 ```
 In instantiation of 'struct glz::detail::unsupported_writer<Outer, 10, 1,
@@ -40,7 +40,8 @@ include/glaze/core/reflect.hpp: error: static assertion failed: glz::to<Format, 
 object's members has no writer for this format. The glz::detail::unsupported_writer specialization in
 the trace above names it: after the object come the format id and the member's index in
 glz::reflect<T>, then the member's key and the name of its type. Give that type a glz::meta
-specialization, make it reflectable, or exclude the member with glz::skip.
+specialization, make it reflectable, or, where the format supports skipping, exclude the member with
+glz::skip.
 ```
 
 The instantiation trace carries the identification because a compile time diagnostic cannot hold a
@@ -60,8 +61,9 @@ and a stack of instantiation frames around it.
 
 ## Which Formats Report
 
-JSON, JSONB, BEVE (both layouts), CBOR, MSGPACK (both its `glaze_object_t` and its tie-based path),
-BSON, YAML, TOML and CSV report in both directions where the format has that direction. The format
+JSON, JSONB, BEVE (both layouts), CBOR, MSGPACK (both its keyed and positional layouts, and its
+tie-based path), BSON, YAML, TOML and CSV report in both directions where the format has that
+direction. The format
 ids that appear in a report are:
 
 | Format | ID | Format | ID |
@@ -87,11 +89,12 @@ with `GLZ_ENABLE_EETF`, so the suite leaves EETF out.
 - **A member whose type contains an unsupported type.** `std::vector<Opaque>`, `std::optional<Opaque>`,
   `std::variant<int, Opaque>` and `std::map<K, Opaque>` answer as supported, because
   `to<Format, std::vector<T>>` and friends exist as specializations. The failure then comes from
-  inside the container's writer, with the original message this check exists to replace. For BSON the
-  variant case is explicit: `bson_writes_member_inline` answers true for every `is_variant` without
-  looking at its alternatives, so a variant member is never reported there even when an alternative
-  cannot be written. Catching any of this would mean instantiating the container's writer, which is
-  the cost the check avoids.
+  inside the container's writer or reader, with the original message this check exists to replace.
+  For BSON the variant case is explicit: `bson_writes_member_inline` answers true for every
+  `is_variant` without looking at its alternatives, so a variant member is never reported there even
+  when an alternative cannot be written. CSV has no `to<CSV, std::optional<T>>` or
+  `to<CSV, std::variant<...>>`, so those members are reported instead. Catching any of this would
+  mean instantiating the container's writer or reader, which is the cost the check avoids.
 - **A type the compiler cannot name.** The report carries the member's key and type name as template
   arguments, so it requires the compiler to be able to name the member's type. When the compiler
   cannot, its own error about the type appears instead of the report. The names are produced through
@@ -101,18 +104,22 @@ with `GLZ_ENABLE_EETF`, so the suite leaves EETF out.
   operation being compiled are passed over by the check, so a field with no writer for that direction
   can sit in a struct without breaking it. The exemption lives in the check, not in the formats, and
   the formats are not uniform about what they implement: CSV's writer and reader do not consult
-  `meta::skip` or `always_skipped`, and the readers of TOML and YAML do not consult `always_skipped`.
-  A `glz::hidden` member is therefore not passed over there and fails in the format's own member
-  loop. A member whose type opts out through a `glz::skip` meta value cannot be written by CSV either
-  (`to<Format, skip>` static_asserts), and these readers consume and discard the value through
-  `from<Format, skip>` rather than omit it. This is a known limitation; the format code is unchanged.
+  `meta::skip` or `always_skipped`, the readers of TOML and YAML do not consult `always_skipped`, and
+  EETF's reader consults neither and has no `from<EETF, skip>` or `from<EETF, hidden>`. In those
+  places the check is silent, but the format's own member loop still fails. This is a known
+  limitation; the format code is unchanged.
+- **A `const` member whose type has no reader.** The readers that pass over a `const` member instead
+  of reading into it (JSON, JSONB, BEVE, CBOR and EETF) do not report it; the other formats read
+  through `from<Format, M>` and report it. A new format whose reader skips `const` declares
+  `detail::reader_skips_const<Format>`.
 - **Function pointer members.** They are never reported, in any format. What a format would actually
-  do with one is not uniform. With `write_function_pointers` off (the default), every object writer
-  except CSV's omits both kinds, and MSGPACK's positional `structs_as_arrays` layout omits neither
-  (its keyed layout does). With the option on, only JSON and BEVE have writers for both kinds, JSONB
-  and CBOR only for member function pointers, and BSON, MSGPACK, TOML and YAML fail to compile. CSV
-  fails either way: its `opts_csv` has no `write_function_pointers` option. The exemption is the
-  lenient direction: such a member is never reported, which is not the same as being writable
+  do with one is not uniform. With `write_function_pointers` off (the default), every keyed object
+  writer except CSV's omits both kinds; MSGPACK's positional `structs_as_arrays` layout omits
+  neither. With the option on, only JSON and BEVE have writers for both kinds, JSONB and CBOR only
+  for member function pointers, and BSON, MSGPACK, TOML and YAML fail to compile. CSV fails either
+  way: its `opts_csv` has no `write_function_pointers` option. On the read side, only JSON skips
+  function pointer members; the other readers fail in their own loop. The exemption is the lenient
+  direction: such a member is never reported, which is not the same as being writable or readable
   everywhere.
 - **A member whose declared type is a wrapper with its own writer.** `glz::custom` and the other
   wrapper types are written through the wrapper, so the check sees the wrapper type and asks about
@@ -132,7 +139,8 @@ member does not. Code that gates on `write_supported` and then writes still gets
 described above; the concept answers the question it always answered.
 
 The check's per-member question is narrower: it asks whether `to<Format, M>` (or `from<Format, M>`)
-exists, without `top_level_supported`. The difference matters for BSON, whose top level must be a
+exists, without `top_level_supported`; a `const` member on a reader that skips it is the one
+exception. The difference matters for BSON, whose top level must be a
 document. `write_supported<int, BSON>` is false, but a struct's `int` member is written by the object
 writer all the same, so asking the public concept would reject every BSON struct with a scalar
 member.
@@ -163,4 +171,6 @@ next to its key: it emits nullable, null and variant members itself, and unwraps
 write wrappers (a mimic and a `glz::custom` accessor) to one of those. TOML does for members that
 are always null, which its writer emits as nothing. The declaration is per direction and only for
 what the writer really handles: TOML's reader has no reader for those members either, so nothing is
-exempted on that side and the diagnostic still reports them.
+exempted on that side and the diagnostic still reports them. A reader that passes over a `const`
+member instead of dispatching to `from` declares `detail::reader_skips_const<Format>`; JSON, BEVE,
+CBOR, JSONB and EETF do.

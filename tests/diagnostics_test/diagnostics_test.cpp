@@ -32,9 +32,9 @@
 
 using namespace ut;
 
-// A named namespace rather than an anonymous one: a type with no linkage makes clang reject
-// `external<T>`, which is what the member names go through, with "cannot be defined in any other
-// translation unit because its type does not have linkage".
+// A named namespace rather than an anonymous one: keep the test's types nameable, so the
+// diagnostic trace is stable and the test does not depend on compiler support for types with no
+// linkage.
 namespace diagnostics_test_names
 {
    // Every member has a writer and a reader, so nothing is diagnosed and every format can handle it.
@@ -236,10 +236,11 @@ namespace
    static_assert(glz::detail::member_supported<glz::operation::serialize, glz::JSON, Supported, 0>());
    static_assert(glz::detail::member_supported<glz::operation::serialize, glz::JSON, Supported, 1>());
 
-   // A `const` member has no `from` for its underlying type, but the readers that check
-   // `const_value_v` pass over it. Only those formats are exempt: BSON's element reader dispatches
-   // to `from<BSON, Member>` directly, so a const member is a real problem there and stays reported.
-   // The write side is not exempt anywhere: a const member still has no writer.
+   // A `const` member has no `from` for its underlying type, but the readers that skip a const
+   // member pass over it: JSON, BEVE, CBOR, JSONB and EETF. The exemption is per format; BSON's
+   // element reader dispatches to `from<BSON, Member>` directly, so a const member is a real problem
+   // there and stays reported, as it is for MSGPACK, TOML, YAML and CSV. The write side is not
+   // exempt anywhere: a const member still has no writer.
    //
    // The exemption depends on `member_type<T, I>::type` keeping the declaration's const: the check
    // asks whether the declared member is const, which `member_type_t` would have thrown away.
@@ -254,6 +255,10 @@ namespace
    static_assert(glz::detail::readable_members<glz::JSONB, WithConstMember>);
    static_assert(!glz::detail::member_supported<glz::operation::serialize, glz::JSON, WithConstMember, 1>());
    static_assert(!glz::detail::member_supported<glz::operation::parse, glz::BSON, WithConstMember, 1>());
+   static_assert(!glz::detail::member_supported<glz::operation::parse, glz::MSGPACK, WithConstMember, 1>());
+   static_assert(!glz::detail::member_supported<glz::operation::parse, glz::TOML, WithConstMember, 1>());
+   static_assert(!glz::detail::member_supported<glz::operation::parse, glz::YAML, WithConstMember, 1>());
+   static_assert(!glz::detail::member_supported<glz::operation::parse, glz::CSV, WithConstMember, 1>());
 
    // An empty struct has no member to name. The report's fallback names keep the discarded branch
    // well formed; the keys are the empty string and "?".
