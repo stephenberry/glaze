@@ -2585,6 +2585,20 @@ suite json_pointer = [] {
       expect(glz::get_if<char>(thing, "/thing_ptr/a") == nullptr);
       expect(glz::get<double>(thing, "/thing_ptr/c").has_value() == false);
       expect(glz::get_if<double>(thing, "/thing_ptr/c") == nullptr);
+
+      // Float-keyed maps resolve through the same pointer syntax
+      std::map<double, int> double_map{{1.5, 42}, {-2.25, -7}};
+      expect(glz::get<int>(double_map, "/1.5").value().get() == 42);
+      expect(glz::get<int>(double_map, "/-2.25").value().get() == -7);
+      expect(!glz::get<int>(double_map, "/3.5").has_value());
+
+      std::map<float, int> float_map{{0.5f, 3}};
+      expect(glz::get<int>(float_map, "/0.5").value().get() == 3);
+
+      // A type mismatch is reported as get_wrong_type, not as a missing path
+      auto wrong_type = glz::get<int>(thing, "/thing_ptr/b");
+      expect(!wrong_type.has_value());
+      expect(wrong_type.error().ec == glz::error_code::get_wrong_type);
    };
 
    "set"_test = [] {
@@ -10904,6 +10918,21 @@ suite bitset = [] {
    };
 };
 
+suite long_double_buffer_tests = [] {
+   "long double writes into fixed size buffers"_test = [] {
+      {
+         char buffer[64]{};
+         expect(not glz::write_json(3.5L, buffer));
+         expect(std::string_view{buffer} == "3.5");
+      }
+      {
+         std::array<char, 64> buffer{};
+         expect(not glz::write_json(3.5L, buffer));
+         expect(std::string_view{buffer.data()} == "3.5");
+      }
+   };
+};
+
 // MinGW defines __STDCPP_FLOAT128_T__ but its <charconv> has no std::float128_t overloads
 #if defined(__STDCPP_FLOAT128_T__) && !defined(__APPLE__) && !defined(__MINGW32__)
 suite float128_test = [] {
@@ -13033,6 +13062,19 @@ suite volatile_tests = [] {
       expect(!glz::read_json(i, "42"));
       expect(*ptr == 42);
       expect(i == 42);
+   };
+
+   "volatile array ignores extra initializers"_test = [] {
+      glz::volatile_array<uint16_t, 2> a{1, 2, 3, 4};
+      expect(a[0] == 1);
+      expect(a[1] == 2);
+
+      glz::volatile_array<uint16_t, 2> b{5, 6};
+      a.swap(b);
+      expect(a[0] == 5);
+      expect(a[1] == 6);
+      expect(b[0] == 1);
+      expect(b[1] == 2);
    };
 
    "volatile struct_for_volatile"_test = [] {
@@ -15744,6 +15786,11 @@ suite glaze_error_category_tests = [] {
          std::error_code ec = err;
          expect(ec.message() == glz::error_category.message(static_cast<int>(err)));
       }
+   };
+
+   "unknown error codes have a fallback message"_test = [] {
+      expect(glz::error_category.message(-1) == "unknown glaze error code -1");
+      expect(glz::error_category.message(1 << 30) == "unknown glaze error code 1073741824");
    };
 
    "error_ctx_compatibility"_test = [] {
