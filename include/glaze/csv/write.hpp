@@ -15,6 +15,53 @@
 
 namespace glz
 {
+   // A reflected member holding a container of containers, e.g. std::vector<std::vector<int>>
+   // or std::vector<std::array<int, 3>>. Scalar members and one-dimensional containers take
+   // the single-value path.
+   template <class T>
+   concept csv_nested_array_t = writable_array_t<T> && requires(T& t) {
+      requires writable_array_t<std::decay_t<decltype(t[0])>>;
+   };
+
+   // The width of a fixed-size inner array, which is known even when the outer container is
+   // empty. Resizable inner containers report zero.
+   template <class Inner>
+   inline constexpr size_t csv_static_array_size_v = []() -> size_t {
+      if constexpr (requires { std::tuple_size<Inner>::value; }) {
+         return std::tuple_size<Inner>::value;
+      }
+      else if constexpr (std::is_array_v<Inner>) {
+         return std::extent_v<Inner>;
+      }
+      else {
+         return 0;
+      }
+   }();
+
+   // The number of columns a nested container member contributes. An empty outer container
+   // still has a width when the inner type is a fixed-size array.
+   template <class M>
+   inline size_t csv_column_count(const M& member)
+   {
+      if (member.size() != 0) {
+         return member[0].size();
+      }
+      return csv_static_array_size_v<std::decay_t<decltype(member[0])>>;
+   }
+
+   // Whether a reflected object has at least one container member. A struct of only scalars
+   // has a single data row in the column-wise layout.
+   template <class T>
+   inline constexpr bool csv_has_array_member_v = [] {
+      bool found = false;
+      for_each<reflect<T>::size>([&]<auto I>() {
+         if constexpr (writable_array_t<std::decay_t<refl_t<T, I>>>) {
+            found = true;
+         }
+      });
+      return found;
+   }();
+
    template <>
    struct serialize<CSV>
    {
@@ -498,7 +545,7 @@ namespace glz
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
-               using value_type = typename std::decay_t<refl_t<T, I>>::value_type;
+               using X = std::decay_t<refl_t<T, I>>;
 
                static constexpr sv key = reflect<T>::keys[I];
 
@@ -511,10 +558,40 @@ namespace glz
                   }
                }();
 
-               if constexpr (writable_array_t<value_type>) {
+               if constexpr (csv_nested_array_t<X>) {
                   decltype(auto) member = get_member(value, mem);
                   const auto count = member.size();
-                  const auto size = member[0].size();
+                  const auto size = csv_column_count(member);
+
+                  if (count == 0) {
+                     // An empty container has no rows. Write only the column names so the
+                     // header stays valid and no data is emitted.
+                     if constexpr (check_use_headers(Opts)) {
+                        if (size == 0) {
+                           if (!ensure_space(ctx, b, ix + key.size() + 2 + write_padding_bytes)) [[unlikely]] {
+                              return;
+                           }
+                           dump<key>(b, ix);
+                           dump(csv_delimiter<Opts>(), b, ix);
+                           dump('\n', b, ix);
+                        }
+                        else {
+                           for (size_t i = 0; i < size; ++i) {
+                              if (!ensure_space(ctx, b, ix + key.size() + 32 + write_padding_bytes)) [[unlikely]] {
+                                 return;
+                              }
+                              dump<key>(b, ix);
+                              dump('[', b, ix);
+                              write_chars::op<Opts>(i, ctx, b, ix);
+                              dump(']', b, ix);
+                              dump(csv_delimiter<Opts>(), b, ix);
+                              dump('\n', b, ix);
+                           }
+                        }
+                     }
+                     return;
+                  }
+
                   for (size_t i = 0; i < size; ++i) {
                      if constexpr (check_use_headers(Opts)) {
                         if (!ensure_space(ctx, b, ix + key.size() + 32 + write_padding_bytes)) [[unlikely]] {
@@ -569,6 +646,8 @@ namespace glz
          }
          else {
             // write titles
+            bool first_column = true;
+
             if constexpr (check_use_headers(Opts)) {
                for_each<N>([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
@@ -587,9 +666,32 @@ namespace glz
                      }
                   }();
 
+                  auto write_column_name = [&]() -> bool {
+                     if (!first_column) {
+                        if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
+                           return false;
+                        }
+                        dump(csv_delimiter<Opts>(), b, ix);
+                     }
+                     first_column = false;
+                     return true;
+                  };
+
                   if constexpr (fixed_array_value_t<X>) {
-                     const auto size = get_member(value, member)[0].size();
+                     const auto size = csv_column_count(get_member(value, member));
+                     if (size == 0) {
+                        // An empty container with a resizable inner type has no known width;
+                        // expose a single column so the header stays well formed.
+                        if (!write_column_name()) [[unlikely]] {
+                           return;
+                        }
+                        serialize<CSV>::op<Opts>(key, ctx, b, ix);
+                        return;
+                     }
                      for (size_t i = 0; i < size; ++i) {
+                        if (!write_column_name()) [[unlikely]] {
+                           return;
+                        }
                         if (!ensure_space(ctx, b, ix + key.size() + 32 + write_padding_bytes)) [[unlikely]] {
                            return;
                         }
@@ -597,23 +699,19 @@ namespace glz
                         dump('[', b, ix);
                         write_chars::op<Opts>(i, ctx, b, ix);
                         dump(']', b, ix);
-                        if (i != size - 1) {
-                           dump(csv_delimiter<Opts>(), b, ix);
-                        }
                      }
                   }
                   else {
-                     serialize<CSV>::op<Opts>(key, ctx, b, ix);
-                  }
-
-                  if constexpr (I != N - 1) {
-                     if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
+                     if (!write_column_name()) [[unlikely]] {
                         return;
                      }
-                     dump(csv_delimiter<Opts>(), b, ix);
+                     serialize<CSV>::op<Opts>(key, ctx, b, ix);
                   }
                });
 
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
                if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                   return;
                }
@@ -624,6 +722,33 @@ namespace glz
             bool end = false;
 
             while (true) {
+               // Check every container before writing anything, so a member that ran out of
+               // values cannot leave a partial row behind.
+               for_each<N>([&]<auto I>() {
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
+                  using X = std::decay_t<refl_t<T, I>>;
+                  if constexpr (writable_array_t<X>) {
+                     decltype(auto) mem = [&]() -> decltype(auto) {
+                        if constexpr (reflectable<T>) {
+                           return get<I>(t);
+                        }
+                        else {
+                           return get<I>(reflect<T>::values);
+                        }
+                     }();
+                     decltype(auto) member = get_member(value, mem);
+                     if (row >= member.size()) {
+                        end = true;
+                     }
+                  }
+               });
+
+               if (end || bool(ctx.error)) {
+                  break;
+               }
+
                for_each<N>([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
@@ -641,11 +766,6 @@ namespace glz
 
                   if constexpr (fixed_array_value_t<X>) {
                      decltype(auto) member = get_member(value, mem);
-                     if (row >= member.size()) {
-                        end = true;
-                        return;
-                     }
-
                      const auto n = member[0].size();
                      for (size_t i = 0; i < n; ++i) {
                         serialize<CSV>::op<Opts>(member[row][i], ctx, b, ix);
@@ -660,14 +780,24 @@ namespace glz
                         }
                      }
                   }
-                  else {
+                  else if constexpr (writable_array_t<X>) {
                      decltype(auto) member = get_member(value, mem);
-                     if (row >= member.size()) {
-                        end = true;
+                     serialize<CSV>::op<Opts>(member[row], ctx, b, ix);
+                     if (bool(ctx.error)) [[unlikely]] {
                         return;
                      }
 
-                     serialize<CSV>::op<Opts>(member[row], ctx, b, ix);
+                     if constexpr (I != N - 1) {
+                        if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
+                           return;
+                        }
+                        dump(csv_delimiter<Opts>(), b, ix);
+                     }
+                  }
+                  else {
+                     // A scalar is a single column. Repeat it on every row so the columns of
+                     // the other members stay aligned.
+                     serialize<CSV>::op<Opts>(get_member(value, mem), ctx, b, ix);
                      if (bool(ctx.error)) [[unlikely]] {
                         return;
                      }
@@ -681,7 +811,7 @@ namespace glz
                   }
                });
 
-               if (end || bool(ctx.error)) {
+               if (bool(ctx.error)) {
                   break;
                }
 
@@ -691,6 +821,11 @@ namespace glz
                   return;
                }
                dump('\n', b, ix);
+
+               if constexpr (!csv_has_array_member_v<T>) {
+                  // A struct of scalars has exactly one data row.
+                  break;
+               }
             }
          }
       }
