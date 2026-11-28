@@ -191,6 +191,12 @@ namespace glz
    GLZ_ALWAYS_INLINE void dump(const sv str, B& b, size_t& ix) noexcept(not vector_like<B>)
    {
       const auto n = str.size();
+      if (n == 0) [[unlikely]] {
+         // Nothing to write. Returning before the buffer is touched keeps an empty span out of
+         // b[ix], which is out of range when the buffer is empty and ix is its size, and keeps a
+         // null str.data() out of memcpy.
+         return;
+      }
       if constexpr (vector_like<B>) {
          if constexpr (Checked) {
             const auto k = ix + n;
@@ -199,7 +205,7 @@ namespace glz
             }
          }
       }
-      std::memcpy(&b[ix], str.data(), n);
+      std::memcpy(data_at(b, ix), str.data(), n);
       ix += n;
    }
 

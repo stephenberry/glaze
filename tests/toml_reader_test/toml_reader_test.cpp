@@ -7,14 +7,17 @@
 
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 #include "glaze/toml.hpp"
+#include "glaze/util/dump.hpp"
 #include "speculation_guard.hpp"
 #include "ut/ut.hpp"
 
@@ -735,6 +738,425 @@ suite truncated_inline_table_tests = [] {
       const auto ec = glz::read_toml(value, toml);
       expect(!ec) << glz::format_error(ec, toml);
       expect(value.v.y == 2);
+   };
+};
+
+// Regressions for #3170. The accepted values and the rejected forms were checked against a
+// reference TOML parser, so these pin the grammar rather than whatever the reader happened to do.
+namespace issue_3170
+{
+   struct float_doc
+   {
+      double x{};
+   };
+
+   struct text_doc
+   {
+      std::string x{};
+   };
+
+   struct leaf
+   {
+      int b{};
+   };
+
+   struct leaf_holder
+   {
+      leaf a{};
+   };
+
+   struct leaf_doc
+   {
+      leaf_holder x{};
+   };
+
+   struct deep_leaf
+   {
+      int c{};
+   };
+
+   struct deep_middle
+   {
+      deep_leaf b{};
+   };
+
+   struct deep_holder
+   {
+      deep_middle a{};
+   };
+
+   struct deep_doc
+   {
+      deep_holder x{};
+   };
+
+   struct map_holder
+   {
+      std::map<std::string, int> a{};
+   };
+
+   struct map_doc
+   {
+      map_holder x{};
+   };
+
+   struct required_leaf
+   {
+      int b{};
+      int c{};
+   };
+
+   struct required_holder
+   {
+      required_leaf a{};
+   };
+
+   struct required_doc
+   {
+      required_holder x{};
+   };
+}
+
+suite issue_3170_float_sign_tests = [] {
+   using namespace issue_3170;
+
+   "a leading plus is accepted on a float"_test = [] {
+      for (const std::string toml : {"x = +1.5\n", "x = +1e3\n"}) {
+         float_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x > 0);
+      }
+   };
+
+   "a leading plus is kept out of the underscore float parser"_test = [] {
+      // from_chars is handed the token after the '+', and so must be the retry that removes the
+      // underscores; otherwise the retry parses "+1_0.5" itself and fails on the sign.
+      {
+         const std::string toml = "x = +1_0.5\n";
+         float_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == 10.5);
+      }
+      {
+         const std::string toml = "x = +6.626e-3_4\n";
+         float_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == 6.626e-34);
+      }
+   };
+
+   "a leading plus is accepted on an infinite float"_test = [] {
+      const std::string toml = "x = +inf\n";
+      float_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x == std::numeric_limits<double>::infinity());
+   };
+
+   "a repeated sign is still rejected"_test = [] {
+      const std::string toml = "x = ++1.5\n";
+      float_doc value{};
+      expect(glz::read_toml(value, toml));
+   };
+
+   "an underscore outside two digits is still rejected"_test = [] {
+      const std::string toml = "x = +1-_5.0\n";
+      float_doc value{};
+      expect(glz::read_toml(value, toml));
+   };
+};
+
+suite issue_3170_multiline_continuation_tests = [] {
+   using namespace issue_3170;
+
+   "a line-ending backslash trims whitespace on every following line"_test = [] {
+      // The continuation consumes the newline and the leading whitespace of all the lines up to
+      // the next non-whitespace character, not just the first one.
+      const std::string toml = "x = \"\"\"a \\\n  \n   b\"\"\"\n";
+      text_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x == "a b");
+   };
+
+   "a continuation trims blank lines, tabs and spaces together"_test = [] {
+      const std::string toml = "x = \"\"\"a \\\n\t \n \t\n    b\"\"\"\n";
+      text_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x == "a b");
+   };
+
+   "CRLF continuations fold the same way"_test = [] {
+      const std::string toml = "x = \"\"\"a \\\r\n  \r\n  b\"\"\"\n";
+      text_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x == "a b");
+   };
+
+   "whitespace up to the closing delimiter is trimmed"_test = [] {
+      const std::string toml = "x = \"\"\"a \\\n   \"\"\"\n";
+      text_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x == "a ");
+   };
+
+   "a backslash in a multiline literal string is not a continuation"_test = [] {
+      // Literal strings have no escapes, so the backslash and the newline it precedes stay.
+      const std::string toml = "x = '''a \\\n  b'''\n";
+      text_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x == "a \\\n  b");
+   };
+};
+
+suite issue_3170_closing_quote_run_tests = [] {
+   using namespace issue_3170;
+
+   "one or two quotes may sit against the closing delimiter"_test = [] {
+      struct case_
+      {
+         const char* toml;
+         const char* expected;
+      };
+      const case_ cases[] = {
+         {"x = \"\"\"abc\"\"\"\"\n", "abc\""},
+         {"x = \"\"\"abc\"\"\"\"\"\n", "abc\"\""},
+         {"x = '''abc''''\n", "abc'"},
+         {"x = '''abc'''''\n", "abc''"},
+      };
+      for (const auto& c : cases) {
+         text_doc value{};
+         const std::string toml = c.toml;
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == c.expected) << toml;
+      }
+   };
+
+   "quotes elsewhere in the body are unchanged"_test = [] {
+      {
+         const std::string toml = "x = \"\"\"a\"b\"\"\"\n";
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "a\"b");
+      }
+      {
+         const std::string toml = "x = \"\"\"a\"\"b\"\"\"\n";
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "a\"\"b");
+      }
+      {
+         // Two quotes inside the body and two more against the closing delimiter.
+         const std::string toml = "x = \"\"\"a\"\"b\"\"\"\"\"\n";
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "a\"\"b\"\"");
+      }
+   };
+
+   "an empty body may be one or two quotes"_test = [] {
+      {
+         const std::string toml = "x = \"\"\"\"\"\"\"\n"; // seven quotes
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "\"");
+      }
+      {
+         const std::string toml = "x = \"\"\"\"\"\"\"\"\n"; // eight quotes
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "\"\"");
+      }
+   };
+
+   "three or more quotes in the body are rejected"_test = [] {
+      for (const std::string toml :
+           {"x = \"\"\"abc\"\"\"\"\"\"\n", "x = '''abc''''''\n", "x = \"\"\"\"\"\"\"\"\"\n"}) {
+         text_doc value{};
+         expect(glz::read_toml(value, toml)) << toml;
+      }
+   };
+};
+
+suite issue_3170_inline_table_dotted_key_tests = [] {
+   using namespace issue_3170;
+
+   "a dotted key fills a nested struct member"_test = [] {
+      const std::string toml = "x = {a.b = 1}\n";
+      leaf_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x.a.b == 1);
+   };
+
+   "a dotted key may reach several levels"_test = [] {
+      const std::string toml = "x = {a.b.c = 1}\n";
+      deep_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x.a.b.c == 1);
+   };
+
+   "dotted keys build a map member"_test = [] {
+      const std::string toml = "x = {a.b = 1, a.c = 2}\n";
+      map_doc value{};
+      const auto ec = glz::read_toml(value, toml);
+      expect(!ec) << glz::format_error(ec, toml);
+      expect(value.x.a.size() == 2);
+      expect(value.x.a["b"] == 1);
+      expect(value.x.a["c"] == 2);
+   };
+
+   "a dotted key naming the same member twice is rejected"_test = [] {
+      const std::string toml = "x = {a.b = 1, a.b = 2}\n";
+      leaf_doc value{};
+      expect(glz::read_toml(value, toml));
+   };
+
+   "a dotted key and a whole table for the same member conflict"_test = [] {
+      for (const std::string toml : {"x = {a.b = 1, a = {b = 2}}\n", "x = {a = {b = 2}, a.b = 1}\n"}) {
+         leaf_doc value{};
+         expect(glz::read_toml(value, toml)) << toml;
+      }
+   };
+
+   "an unknown dotted key is still rejected, and still skipped when unknown keys are allowed"_test = [] {
+      {
+         const std::string toml = "x = {a.z = 1}\n";
+         leaf_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(ec.ec == glz::error_code::unknown_key) << glz::format_error(ec, toml);
+      }
+      {
+         static constexpr glz::opts lax{.format = glz::TOML, .error_on_unknown_keys = false};
+         const std::string toml = "x = {a.z = 9, a.b = 1}\n";
+         leaf_doc value{};
+         const auto ec = glz::read<lax>(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x.a.b == 1);
+      }
+   };
+
+   "required keys of a dotted inline member are checked"_test = [] {
+      static constexpr glz::opts strict{.format = glz::TOML, .error_on_missing_keys = true};
+      {
+         const std::string toml = "x = {a.b = 1}\n"; // a.c is required
+         required_doc value{};
+         const auto ec = glz::read<strict>(value, toml);
+         expect(ec.ec == glz::error_code::missing_key) << glz::format_error(ec, toml);
+      }
+      {
+         const std::string toml = "x = {a.b = 1, a.c = 2}\n";
+         required_doc value{};
+         const auto ec = glz::read<strict>(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x.a.b == 1);
+         expect(value.x.a.c == 2);
+      }
+   };
+};
+
+suite issue_3170_unicode_scalar_tests = [] {
+   using namespace issue_3170;
+
+   "valid scalar escapes decode"_test = [] {
+      {
+         const std::string toml = "x = \"\\u00e9\"\n";
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "\xC3\xA9");
+      }
+      {
+         const std::string toml = "x = \"\\U0001F600\"\n";
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "\xF0\x9F\x98\x80");
+      }
+      {
+         const std::string toml = "x = \"\\U0010FFFF\"\n"; // the last scalar value
+         text_doc value{};
+         const auto ec = glz::read_toml(value, toml);
+         expect(!ec) << glz::format_error(ec, toml);
+         expect(value.x == "\xF4\x8F\xBF\xBF");
+      }
+   };
+
+   "a surrogate pair escape is rejected in every string position"_test = [] {
+      {
+         const std::string toml = "x = \"\\uD83D\\uDE00\"\n";
+         text_doc value{};
+         expect(glz::read_toml(value, toml));
+      }
+      {
+         const std::string toml = "x = \"\"\"\\uD83D\\uDE00\"\"\"\n";
+         text_doc value{};
+         expect(glz::read_toml(value, toml));
+      }
+      {
+         const std::string toml = "\"\\uD83D\\uDE00\" = 1\n";
+         std::map<std::string, int> value{};
+         expect(glz::read_toml(value, toml));
+      }
+   };
+
+   "lone surrogates and values past the scalar limit are rejected"_test = [] {
+      for (const std::string toml : {"x = \"\\uD83D\"\n", "x = \"\\uDE00\"\n", "x = \"\\U0000D800\"\n",
+                                     "x = \"\\U00110000\"\n"}) {
+         text_doc value{};
+         expect(glz::read_toml(value, toml)) << toml;
+      }
+   };
+};
+
+suite issue_3170_dump_tests = [] {
+   "dumping an empty string_view into an empty string touches nothing"_test = [] {
+      std::string buffer{};
+      size_t ix = 0;
+      glz::dump(std::string_view{}, buffer, ix);
+      expect(buffer.empty());
+      expect(ix == 0);
+   };
+
+   "an empty string_view does not grow the buffer even at a nonzero index"_test = [] {
+      // Nothing is written, so the dead write position must not be turned into a resize. The
+      // reader used to index b[ix] before this, which _GLIBCXX_ASSERTIONS aborts on.
+      std::string buffer{};
+      size_t ix = 100;
+      glz::dump(std::string_view{}, buffer, ix);
+      expect(buffer.empty());
+      expect(ix == 100);
+   };
+
+   "an empty string_view leaves an existing buffer alone"_test = [] {
+      std::string buffer = "keep";
+      size_t ix = buffer.size();
+      glz::dump(std::string_view{}, buffer, ix);
+      expect(buffer == "keep");
+      expect(ix == 4);
+   };
+
+   "dumping one byte into an empty string grows and writes it"_test = [] {
+      std::string buffer{};
+      size_t ix = 0;
+      glz::dump(std::string_view{"z", 1}, buffer, ix);
+      expect(buffer.size() >= 1);
+      expect(ix == 1);
+      expect(buffer[0] == 'z');
    };
 };
 
