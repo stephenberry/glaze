@@ -17484,6 +17484,67 @@ suite buffer_without_member_empty = [] {
    };
 };
 
+suite json_reader_strictness_tests = [] {
+   "skip_value rejects a leading delimiter"_test = [] {
+      struct lax_struct
+      {
+         int a{};
+         int b{};
+      };
+      constexpr auto lax = glz::opts{.error_on_unknown_keys = false};
+
+      for (const char* doc : {R"({"a":1,"z":})", R"({"a":1,"z":,"b":2})"}) {
+         lax_struct value{};
+         expect(glz::read<lax>(value, std::string(doc)).ec == glz::error_code::syntax_error) << doc;
+      }
+
+      std::vector<glz::skip> skips{};
+      expect(glz::read_json(skips, std::string("[,]")).ec == glz::error_code::syntax_error);
+
+      // A real value after an unknown key still skips cleanly.
+      lax_struct control{};
+      expect(not glz::read<lax>(control, std::string(R"({"a":1,"z":7})")));
+   };
+
+   "truncated input reports unexpected_end"_test = [] {
+      constexpr auto terminated = glz::opts{};
+      constexpr auto bounded = glz::opts{.null_terminated = false};
+
+      for (const char* doc : {"[", "[1", "[1,", "[1,2", "[1,2,", "[1,2,3"}) {
+         std::vector<int> terminated_value{};
+         expect(glz::read<terminated>(terminated_value, std::string(doc)).ec ==
+                glz::error_code::unexpected_end)
+            << doc;
+         std::vector<int> bounded_value{};
+         expect(glz::read<bounded>(bounded_value, std::string(doc)).ec == glz::error_code::unexpected_end) << doc;
+      }
+
+      struct two_members
+      {
+         int a{};
+         int b{};
+      };
+      for (const char* doc : {R"({"a":1)", R"({"a":1,"b":2)", R"({"a":1,)"}) {
+         two_members value{};
+         expect(glz::read<terminated>(value, std::string(doc)).ec == glz::error_code::unexpected_end) << doc;
+      }
+   };
+
+   "array<char, N> accepts exactly N characters"_test = [] {
+      std::array<char, 8> source{'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'};
+      std::string json{};
+      expect(not glz::write_json(source, json));
+      expect(json == R"("abcdefgh")") << json;
+
+      std::array<char, 8> destination{};
+      expect(not glz::read_json(destination, json));
+      expect(destination == source);
+
+      expect(glz::read_json(destination, std::string{R"("abcdefghi")"}).ec ==
+             glz::error_code::unexpected_end);
+   };
+};
+
 int main()
 {
    trace.end("json_test");

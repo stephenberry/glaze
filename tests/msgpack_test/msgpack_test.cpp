@@ -2365,6 +2365,20 @@ int main()
       expect_roundtrip_equal(ts);
    };
 
+   "timestamp 64 rejects nanoseconds that do not fit 30 bits"_test = [] {
+      // 2^30 and above do not fit the 30-bit field of the 64-bit form, so the
+      // 96-bit form has to carry them.
+      for (const uint32_t ns : {uint32_t{1} << 30, 0xFFFFFFFFu}) {
+         glz::msgpack::timestamp ts{12345, ns};
+         std::string buffer{};
+         expect(not glz::write_msgpack(ts, buffer));
+         expect(static_cast<uint8_t>(buffer[0]) == 0xC7); // ext8, the 96-bit form
+         glz::msgpack::timestamp back{};
+         expect(not glz::read_msgpack(back, buffer));
+         expect(back == ts);
+      }
+   };
+
    "timestamp comparison"_test = [] {
       glz::msgpack::timestamp ts1{100, 500};
       glz::msgpack::timestamp ts2{100, 500};
