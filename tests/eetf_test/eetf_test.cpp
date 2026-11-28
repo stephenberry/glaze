@@ -109,7 +109,7 @@ static_assert(glz::read_supported<my_struct_meta, glz::EETF>);
 // `detail::reader_skips_const<EETF>` in `eetf/read.hpp`.
 class EetfOpaque
 {
-   int value{};
+   [[maybe_unused]] int value{};
 
 public:
    static constexpr bool glaze_reflect = false;
