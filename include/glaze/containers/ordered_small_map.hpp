@@ -792,6 +792,7 @@ namespace glz
          requires(std::is_constructible_v<mapped_type, M &&> && std::is_assignable_v<mapped_type&, M &&>)
       std::pair<iterator, bool> insert_or_assign(const key_type& key, M&& obj)
       {
+         const uint32_t h = hash_key(key);
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(key);
             if (it != end()) {
@@ -799,9 +800,9 @@ namespace glz
                return {it, false};
             }
             emplace_back_kv(key, std::forward<M>(obj));
+            if (index_) bloom_set(h);
             return {data_ + size_ - 1, true};
          }
-         const uint32_t h = hash_key(key);
          if (try_bloom_insert(h, [&] { emplace_back_kv(key, std::forward<M>(obj)); })) {
             return {data_ + size_ - 1, true};
          }
@@ -829,6 +830,7 @@ namespace glz
          requires(std::is_constructible_v<mapped_type, M &&> && std::is_assignable_v<mapped_type&, M &&>)
       std::pair<iterator, bool> insert_or_assign(key_type&& key, M&& obj)
       {
+         const uint32_t h = hash_key(key);
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(key);
             if (it != end()) {
@@ -836,9 +838,9 @@ namespace glz
                return {it, false};
             }
             emplace_back_kv(std::move(key), std::forward<M>(obj));
+            if (index_) bloom_set(h);
             return {data_ + size_ - 1, true};
          }
-         const uint32_t h = hash_key(key);
          if (try_bloom_insert(h, [&] { emplace_back_kv(std::move(key), std::forward<M>(obj)); })) {
             return {data_ + size_ - 1, true};
          }
