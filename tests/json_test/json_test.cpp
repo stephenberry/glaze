@@ -5667,6 +5667,53 @@ suite ndjson_test = [] {
       expect(not glz::read_ndjson<>(v, json));
       expect(v.size() == 0);
    };
+
+   // Issue #3154: a line break separates records. A leftover byte after a record used to start the
+   // next one, so a missing separator produced records the document never contained.
+   "a record separator is required between records"_test = [] {
+      const auto read_ints = [](std::string_view input) {
+         std::string buffer{input}; // resizable, so read as a bounded (not null-terminated) buffer
+         std::vector<int> value{};
+         const auto ec = glz::read_ndjson(value, buffer);
+         return std::pair{ec, value};
+      };
+
+      {
+         auto [ec, v] = read_ints("1 2");
+         expect(ec == glz::error_code::syntax_error) << glz::format_error(ec, "1 2");
+         expect(v == std::vector<int>{1}) << "the second record is framing, not a value: " << v.size();
+      }
+      {
+         auto [ec, v] = read_ints("1 ");
+         expect(ec == glz::error_code::syntax_error) << glz::format_error(ec, "1 ");
+         expect(v == std::vector<int>{1}) << "no phantom default record: " << v.size();
+      }
+
+      std::vector<std::map<std::string, int>> objects{};
+      std::string adjacent{R"({"a":1}{"a":2})"};
+      expect(glz::read_ndjson(objects, adjacent) == glz::error_code::syntax_error);
+      expect(objects.size() == 1u) << objects.size();
+
+      // The null-terminated (C string) path must agree.
+      std::vector<int> c_str_value{};
+      expect(glz::read_ndjson(c_str_value, "1 2") == glz::error_code::syntax_error);
+      expect(c_str_value == std::vector<int>{1});
+
+      // Still valid: line endings, trailing spaces before the break, blank lines, and trailing
+      // whitespace after the final break.
+      for (const std::string_view valid : {"1\n2", "1\n2\n", "1\r\n2\r\n", "1  \n2", "1\n\n2\n  "}) {
+         auto [ec, v] = read_ints(valid);
+         expect(ec == glz::error_code::none) << glz::format_error(ec, valid);
+         expect(v == std::vector<int>{1, 2}) << valid;
+      }
+
+      // Trailing whitespace at the end of the input is ignored, not parsed as another record.
+      {
+         auto [ec, v] = read_ints("1\n2\n \t ");
+         expect(ec == glz::error_code::none) << glz::format_error(ec, "1\n2\n \t ");
+         expect(v == std::vector<int>{1, 2}) << v.size();
+      }
+   };
 };
 
 suite std_function_handling = [] {
