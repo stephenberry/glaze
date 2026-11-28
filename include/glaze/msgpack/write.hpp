@@ -886,7 +886,8 @@ namespace glz
             msgpack::dump_uint32(static_cast<uint32_t>(value.seconds), b, ix);
          }
          // Timestamp 64: 30-bit nanoseconds + 34-bit seconds
-         else if (value.seconds >= 0 && value.seconds <= 0x3FFFFFFFF) {
+         else if (value.seconds >= 0 && value.seconds <= 0x3FFFFFFFF &&
+                  value.nanoseconds < (uint32_t{1} << 30)) {
             dump(std::byte{msgpack::fixext8}, b, ix);
             dump(std::byte{type_byte}, b, ix);
             // Upper 30 bits: nanoseconds, lower 34 bits: seconds

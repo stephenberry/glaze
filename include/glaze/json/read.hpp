@@ -1585,12 +1585,15 @@ namespace glz
             value[n] = '\0';
          }
          else if constexpr (array_char_t<T>) {
-            if ((n + 1) > value.size()) {
+            if (n > value.size()) {
                ctx.error = error_code::unexpected_end;
                return;
             }
             std::memcpy(value.data(), start, n);
-            value[n] = '\0';
+            // JSON strings carry their length; zero the unused tail like the binary formats do.
+            if (n < value.size()) {
+               std::memset(value.data() + n, 0, value.size() - n);
+            }
          }
          else if constexpr (static_string_t<T>) {
             if (n > value.capacity()) {
@@ -1649,12 +1652,14 @@ namespace glz
          }
          else if constexpr (array_char_t<T>) {
             const size_t n = it - start;
-            if ((n + 1) > value.size()) {
+            if (n > value.size()) {
                ctx.error = error_code::unexpected_end;
                return;
             }
             std::memcpy(value.data(), start, n);
-            value[n] = '\0';
+            if (n < value.size()) {
+               std::memset(value.data() + n, 0, value.size() - n);
+            }
          }
          else if constexpr (static_string_t<T>) {
             const size_t n = it - start;
@@ -2217,6 +2222,16 @@ namespace glz
                      return;
                   }
                   else [[unlikely]] {
+                     if constexpr (Opts.null_terminated) {
+                        if (*it == '\0') {
+                           ctx.error = error_code::unexpected_end;
+                           return;
+                        }
+                     }
+                     else if (it == end) {
+                        ctx.error = error_code::unexpected_end;
+                        return;
+                     }
                      ctx.error = error_code::expected_bracket;
                      return;
                   }
@@ -3119,6 +3134,17 @@ namespace glz
                }
                else if constexpr (reflection_type) {
                   static_assert(bool(hash_info<T>.type));
+
+                  if constexpr (Opts.null_terminated) {
+                     if (*it == '\0') [[unlikely]] {
+                        ctx.error = error_code::unexpected_end;
+                        return;
+                     }
+                  }
+                  else if (it == end) [[unlikely]] {
+                     ctx.error = error_code::unexpected_end;
+                     return;
+                  }
 
                   if (*it != '"') [[unlikely]] {
                      ctx.error = error_code::expected_quote;
