@@ -311,7 +311,11 @@ namespace glz
       void insert_unique_to_buckets(const K& key)
       {
          if (values_.size() >= load_threshold_) {
+            // The new value is already in values_, so the rehash publishes it together with
+            // every other entry. Adding a second bucket entry here would leave a duplicate
+            // pointing at the same index, which survives erase as a stale index.
             grow_and_rehash();
+            return;
          }
 
          const size_t h = hash_(key);
