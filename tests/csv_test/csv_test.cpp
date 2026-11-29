@@ -2755,4 +2755,218 @@ suite csv_context_reuse = [] {
    };
 };
 
+// Regression tests for issue #3164: the writer assumed every reflected member was a
+// non-empty container, and key quoting / "[i]" handling were not restricted to the
+// fixed-size array columns they describe.
+struct empty_nested_columns
+{
+   std::vector<std::array<int, 3>> arr{};
+};
+
+template <>
+struct glz::meta<empty_nested_columns>
+{
+   using T = empty_nested_columns;
+   static constexpr auto value = glz::object("arr", &T::arr);
+};
+
+struct scalar_columns
+{
+   int i{};
+   double d{};
+   bool b{};
+};
+
+template <>
+struct glz::meta<scalar_columns>
+{
+   using T = scalar_columns;
+   static constexpr auto value = glz::object("i", &T::i, "d", &T::d, "b", &T::b);
+};
+
+suite csv_issue_3164_tests = [] {
+   "empty nested container writes header only row wise"_test = [] {
+      empty_nested_columns obj{};
+      std::string out{};
+
+      expect(not glz::write<glz::opts_csv{}>(obj, out));
+      expect(out == "arr[0],\narr[1],\narr[2],\n") << out;
+
+      // Without headers there is nothing to write: the container has no rows.
+      out.clear();
+      expect(not glz::write<glz::opts_csv{.use_headers = false}>(obj, out));
+      expect(out.empty()) << out;
+   };
+
+   "empty nested container writes header only column wise"_test = [] {
+      empty_nested_columns obj{};
+      std::string out{};
+
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(obj, out));
+      expect(out == "arr[0],arr[1],arr[2]\n") << out;
+
+      empty_nested_columns back{};
+      expect(!glz::read<glz::opts_csv{.layout = glz::colwise}>(back, out));
+      expect(back.arr.empty());
+
+      // The same header still describes a populated container.
+      obj.arr = {{1, 2, 3}, {4, 5, 6}};
+      out.clear();
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(obj, out));
+      expect(out == "arr[0],arr[1],arr[2]\n1,2,3\n4,5,6\n") << out;
+
+      back = {};
+      expect(!glz::read<glz::opts_csv{.layout = glz::colwise}>(back, out));
+      expect(back.arr == obj.arr);
+   };
+
+   "struct with scalar members writes row wise"_test = [] {
+      scalar_columns obj{.i = 42, .d = 2.5, .b = true};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{}>(obj, out));
+      expect(out == "i,42\nd,2.5\nb,1\n") << out;
+   };
+
+   "struct with scalar members writes and reads column wise"_test = [] {
+      scalar_columns obj{.i = 42, .d = 2.5, .b = true};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(obj, out));
+      expect(out == "i,d,b\n42,2.5,1\n") << out;
+
+      scalar_columns back{};
+      expect(!glz::read<glz::opts_csv{.layout = glz::colwise}>(back, out));
+      expect(back.i == 42);
+      expect(back.d == 2.5);
+      expect(back.b);
+   };
+
+   "map keys with comma, quote, CR and LF round trip row wise"_test = [] {
+      std::map<std::string, std::vector<int>> m;
+      m["Has,comma"] = {1};
+      m["Has\"quote"] = {2};
+      m["Has\rCR"] = {3};
+      m["Has\nLF"] = {4};
+
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{}>(m, out));
+      expect(out == "\"Has\nLF\",4\n\"Has\rCR\",3\n\"Has\"\"quote\",2\n\"Has,comma\",1\n") << out;
+
+      std::map<std::string, std::vector<int>> in{};
+      expect(!glz::read<glz::opts_csv{}>(in, out)) << out;
+      expect(in == m);
+   };
+
+   "map keys with comma, quote, CR and LF round trip column wise"_test = [] {
+      std::map<std::string, std::vector<int>> m;
+      m["Has,comma"] = {1};
+      m["Has\"quote"] = {2};
+      m["Has\rCR"] = {3};
+      m["Has\nLF"] = {4};
+
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(m, out));
+      expect(out == "\"Has\nLF\",\"Has\rCR\",\"Has\"\"quote\",\"Has,comma\"\n4,3,2,1\n") << out;
+
+      std::map<std::string, std::vector<int>> in{};
+      expect(!glz::read<glz::opts_csv{.layout = glz::colwise}>(in, out)) << out;
+      expect(in == m);
+   };
+
+   "literal bracketed map key round trips"_test = [] {
+      std::map<std::string, std::vector<int>> m;
+      m["arr[0]"] = {1, 2};
+
+      // Column wise: "[0]" is only an index for fixed-size array columns, not for a map key.
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(m, out));
+      expect(out == "arr[0]\n1\n2\n") << out;
+
+      std::map<std::string, std::vector<int>> in{};
+      expect(!glz::read<glz::opts_csv{.layout = glz::colwise}>(in, out)) << out;
+      expect(in == m);
+
+      // Row wise takes the same literal key path.
+      out.clear();
+      expect(not glz::write<glz::opts_csv{}>(m, out));
+      expect(out == "arr[0],1,2\n") << out;
+
+      in.clear();
+      expect(!glz::read<glz::opts_csv{}>(in, out)) << out;
+      expect(in == m);
+   };
+
+   "bracketed suffix requires a fixed array member"_test = [] {
+      // num1 is a resizable vector, so "num1[0]" may not be treated as an array column.
+      my_struct obj{};
+      expect(glz::read_csv(obj, std::string("num1[0],1\n")) == glz::error_code::syntax_error);
+
+      obj = {};
+      expect(glz::read_csv<glz::colwise>(obj, std::string("num1[0]\n1\n")) == glz::error_code::syntax_error);
+   };
+};
+
+// Regression tests for issue #3165: the column-wise map reader spun on mismatched
+// column counts, and empty numeric fields depended on their position in the row.
+suite csv_issue_3165_tests = [] {
+   "mismatched columns terminate column wise map read"_test = [] {
+      // The read must return (syntax_error) instead of spinning on the extra column.
+      const std::string doc = "k0,k1\n1,2,3\n4,5,6\n";
+
+      std::map<std::string, int> m;
+      const auto ec = glz::read<glz::opts_csv{.layout = glz::colwise}>(m, doc);
+      expect(ec == glz::error_code::syntax_error);
+
+      // The row-wise map and column-wise struct paths already reported the same error.
+      std::map<std::string, std::vector<int>> row_wise{};
+      expect(glz::read_csv(row_wise, doc) == glz::error_code::syntax_error);
+
+      simple_data col_wise{};
+      expect(glz::read<glz::opts_csv{.layout = glz::colwise}>(col_wise, std::string("num1,num2\n1,2,3\n4,5,6\n")) ==
+             glz::error_code::syntax_error);
+   };
+
+   "empty int fields use the default in every position"_test = [] {
+      // docs/csv.md: empty fields are parsed as default values (0 here).
+      std::vector<std::vector<int>> middle{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(middle, std::string("1,,3\n")));
+      expect(middle.size() == 1 && middle[0] == std::vector<int>{1, 0, 3});
+
+      std::vector<std::vector<int>> trailing{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(trailing, std::string("1,2,\n")));
+      expect(trailing.size() == 1 && trailing[0] == std::vector<int>{1, 2, 0});
+
+      std::vector<std::vector<int>> leading{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(leading, std::string(",2,3\n")));
+      expect(leading.size() == 1 && leading[0] == std::vector<int>{0, 2, 3});
+   };
+
+   "empty double fields use the default in every position"_test = [] {
+      std::vector<std::vector<double>> middle{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(middle, std::string("1,,3\n")));
+      expect(middle.size() == 1 && middle[0] == std::vector<double>{1.0, 0.0, 3.0});
+
+      std::vector<std::vector<double>> trailing{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(trailing, std::string("1,2,\n")));
+      expect(trailing.size() == 1 && trailing[0] == std::vector<double>{1.0, 2.0, 0.0});
+
+      std::vector<std::vector<double>> leading{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(leading, std::string(",2,3\n")));
+      expect(leading.size() == 1 && leading[0] == std::vector<double>{0.0, 2.0, 3.0});
+   };
+
+   "empty bool fields use the default in every position"_test = [] {
+      std::vector<std::vector<bool>> middle{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(middle, std::string("1,,1\n")));
+      expect(middle.size() == 1 && middle[0] == std::vector<bool>{true, false, true});
+
+      std::vector<std::vector<bool>> trailing{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(trailing, std::string("1,0,\n")));
+      expect(trailing.size() == 1 && trailing[0] == std::vector<bool>{true, false, false});
+
+      std::vector<std::vector<bool>> leading{};
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(leading, std::string(",0,1\n")));
+      expect(leading.size() == 1 && leading[0] == std::vector<bool>{false, false, true});
+   };
+};
+
 int main() { return 0; }

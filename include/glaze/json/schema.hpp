@@ -687,6 +687,38 @@ namespace glz
          return vec;
       }
 
+      // Whether a `oneOf` branch already describes JSON null. `oneOf` requires exactly one match,
+      // so a nullable wrapper must not add a second null branch next to an alternative that
+      // already admits null (a variant holding std::monostate, for instance).
+      inline bool schema_branch_accepts_null(const schema& branch)
+      {
+         if (!branch.type) {
+            return false;
+         }
+         if (const auto* str = std::get_if<sv>(&*branch.type)) {
+            return *str == "null";
+         }
+         const auto& types = std::get<std::vector<sv>>(*branch.type);
+         return std::find(types.begin(), types.end(), sv{"null"}) != types.end();
+      }
+
+      // Add the null alternative a nullable wrapper needs to a `oneOf` produced by the wrapped
+      // type. `type` gaining "null" is not enough: `oneOf` rejects a value matching no branch, so
+      // an enum or variant would still reject null while its reader accepts it.
+      inline void add_null_oneof_branch(schema& s)
+      {
+         if (!s.oneOf) {
+            return;
+         }
+         const auto& branches = *s.oneOf;
+         if (std::any_of(branches.begin(), branches.end(), schema_branch_accepts_null)) {
+            return;
+         }
+         schema null_schema{};
+         null_schema.type = sv{"null"};
+         s.oneOf->emplace_back(std::move(null_schema));
+      }
+
       template <array_t T>
          requires(!filesystem_path<T>)
       struct to_json_schema<T>
@@ -822,6 +854,11 @@ namespace glz
                   vec.emplace_back("null");
                }
             }
+
+            // An enum or variant wrapped here describes its alternatives with `oneOf`, and a
+            // value has to match exactly one branch: without a null alternative the schema
+            // rejects null even though the type lists it and the reader accepts it.
+            add_null_oneof_branch(s);
          }
       };
 

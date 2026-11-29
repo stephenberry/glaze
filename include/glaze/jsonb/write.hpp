@@ -130,6 +130,61 @@ namespace glz
       template <auto Opts>
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
+         auto write_number = [&](auto&& number) -> bool {
+            // write_chars guarantees it only needs 64 chars for any float. Reserve a 2-byte
+            // header (sufficient for any payload <= 255 bytes) plus the number bytes, write the
+            // number, then patch the header and shift the payload left by 1 byte if we ended up
+            // with <= 11 characters.
+            constexpr size_t kReserve = 2 + 64 + write_padding_bytes;
+            if (!ensure_space(ctx, b, ix + kReserve)) [[unlikely]] {
+               return false;
+            }
+            const size_t num_start = ix + 2;
+            size_t tmp_ix = num_start;
+            // Force JSON text formatting for the float payload, but preserve the caller's
+            // optimization level so a size-optimized BEVE write does not link the ~16 KB
+            // float pow-10 tables. Base `opts` has no optimization_level member, so the
+            // size level is carried via `opts_size` (which also defaults to JSON format).
+            if constexpr (is_size_optimized(Opts)) {
+               write_chars::op<opts_size{}>(number, ctx, b, tmp_ix);
+            }
+            else {
+               write_chars::op<opts{.format = JSON}>(number, ctx, b, tmp_ix);
+            }
+            if (bool(ctx.error)) [[unlikely]] {
+               return false;
+            }
+            const size_t n = tmp_ix - num_start;
+            if (n <= 11) {
+               // Use 1-byte inline header, shift payload 1 byte left.
+               b[ix] = static_cast<typename std::decay_t<decltype(b)>::value_type>(
+                  jsonb::make_initial(jsonb::type::float_, static_cast<uint8_t>(n)));
+               std::memmove(&b[ix + 1], &b[num_start], n);
+               ix = ix + 1 + n;
+            }
+            else {
+               // 2-byte header (u8_follows).
+               b[ix] = static_cast<typename std::decay_t<decltype(b)>::value_type>(
+                  jsonb::make_initial(jsonb::type::float_, jsonb::size_code::u8_follows));
+               b[ix + 1] = static_cast<typename std::decay_t<decltype(b)>::value_type>(n);
+               ix = num_start + n;
+            }
+            return true;
+         };
+
+#if !defined(_LIBCPP_VERSION)
+         // JSONB carries numbers as text, so a 16-byte long double can be written at its full
+         // precision instead of being narrowed to the nearest double. libc++ has no long double
+         // std::to_chars overload, and a 12-byte i386 long double needs the writer support that
+         // lands separately, so both keep the double path.
+         if constexpr (sizeof(T) == 16) {
+            if (std::isfinite(value) && static_cast<T>(static_cast<double>(value)) != value) {
+               write_number(value);
+               return;
+            }
+         }
+#endif
+
          const double d = static_cast<double>(value);
 
          // Handle non-finite specially: JSON5 allows NaN / Infinity / -Infinity.
@@ -149,44 +204,7 @@ namespace glz
             return;
          }
 
-         // write_chars guarantees it only needs 64 chars for any float. Reserve a 2-byte
-         // header (sufficient for any payload ≤ 255 bytes) plus the number bytes, write the
-         // number, then patch the header and shift the payload left by 1 byte if we ended up
-         // with ≤ 11 characters.
-         constexpr size_t kReserve = 2 + 64 + write_padding_bytes;
-         if (!ensure_space(ctx, b, ix + kReserve)) [[unlikely]] {
-            return;
-         }
-         const size_t num_start = ix + 2;
-         size_t tmp_ix = num_start;
-         // Force JSON text formatting for the float payload, but preserve the caller's
-         // optimization level so a size-optimized BEVE write does not link the ~16 KB
-         // float pow-10 tables. Base `opts` has no optimization_level member, so the
-         // size level is carried via `opts_size` (which also defaults to JSON format).
-         if constexpr (is_size_optimized(Opts)) {
-            write_chars::op<opts_size{}>(d, ctx, b, tmp_ix);
-         }
-         else {
-            write_chars::op<opts{.format = JSON}>(d, ctx, b, tmp_ix);
-         }
-         if (bool(ctx.error)) [[unlikely]] {
-            return;
-         }
-         const size_t n = tmp_ix - num_start;
-         if (n <= 11) {
-            // Use 1-byte inline header, shift payload 1 byte left.
-            b[ix] = static_cast<typename std::decay_t<decltype(b)>::value_type>(
-               jsonb::make_initial(jsonb::type::float_, static_cast<uint8_t>(n)));
-            std::memmove(&b[ix + 1], &b[num_start], n);
-            ix = ix + 1 + n;
-         }
-         else {
-            // 2-byte header (u8_follows).
-            b[ix] = static_cast<typename std::decay_t<decltype(b)>::value_type>(
-               jsonb::make_initial(jsonb::type::float_, jsonb::size_code::u8_follows));
-            b[ix + 1] = static_cast<typename std::decay_t<decltype(b)>::value_type>(n);
-            ix = num_start + n;
-         }
+         write_number(d);
       }
    };
 

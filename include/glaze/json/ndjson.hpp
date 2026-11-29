@@ -33,55 +33,64 @@ namespace glz
       }
    };
 
-   // Consume the line breaks that separate two records.
+   enum struct record_gap_scan : uint8_t {
+      record, // `it` is at the first byte of the next record
+      exhausted, // the window ended inside the gap
+      malformed // the bytes cannot separate two records
+   };
+
+   // Scan the whitespace between two records.
    //
-   // Both line endings are handled by one loop rather than one after the other, so that a CRLF
-   // following a bare LF is still a separator. Scanning for all the CRs and then all the LFs stops
-   // at the first CR after an LF and calls it the start of a record.
+   // A line break separates records; horizontal whitespace may surround it. Trailing spaces are
+   // tolerated on the line that carries a record ("1  \n2"), but they are not a separator on their
+   // own: with no line break before the next byte, "1 2" is one malformed line rather than two
+   // records. Whitespace that runs to the end of the input trails the last record instead of
+   // separating two, so "1 " is one record and the spaces are ignored.
    //
-   // A '\r' whose '\n' has not arrived is left unconsumed rather than rejected. From in here a CRLF
-   // split by the window edge and a stray carriage return are the same two bytes; only the caller
-   // knows whether more input can still arrive. So this stops there without an error, and the
-   // caller either refills and calls again or reports the syntax error itself.
+   // `separator_seen` carries whether a line break has been consumed since the previous record. It
+   // starts false when the caller has already read a record, so the first record needs no separator
+   // ahead of it.
    //
-   // A null-terminated buffer stops on the trailing '\0' sentinel. A non-null-terminated buffer has
-   // no sentinel, so bound the scan on it != end.
+   // A '\r' whose '\n' has not arrived is left unconsumed: from here a CRLF split by the window
+   // edge and a stray carriage return are the same two bytes, and only the caller knows whether
+   // more input can still arrive. `pending_cr` reports that case.
    template <auto Opts>
-   GLZ_ALWAYS_INLINE void skip_record_separators(is_context auto& ctx, auto& it, auto& end) noexcept
+   GLZ_ALWAYS_INLINE record_gap_scan skip_record_separators(auto& it, auto& end, bool& separator_seen,
+                                                            bool& pending_cr) noexcept
    {
-      if constexpr (Opts.null_terminated) {
-         while (true) {
-            if (*it == '\n') {
-               ++it;
-               continue;
-            }
-            if (*it == '\r') {
-               if (*(it + 1) == '\n') {
-                  it += 2;
-                  continue;
-               }
-               ctx.error = error_code::syntax_error; // Expected '\n' after '\r'
-            }
-            return;
+      pending_cr = false;
+      while (true) {
+         if (it == end) {
+            return record_gap_scan::exhausted;
          }
-      }
-      else {
-         while (it != end) {
-            if (*it == '\n') {
-               ++it;
-               continue;
+         if constexpr (Opts.null_terminated) {
+            if (*it == '\0') {
+               return record_gap_scan::exhausted;
             }
-            if (*it == '\r') {
-               if ((it + 1) == end) {
-                  return; // undecidable from this window; the caller refills or errors
-               }
-               if (*(it + 1) == '\n') {
-                  it += 2;
-                  continue;
-               }
-               ctx.error = error_code::syntax_error; // Expected '\n' after '\r'
+         }
+
+         switch (*it) {
+         case '\n':
+            ++it;
+            separator_seen = true;
+            continue;
+         case '\r':
+            if ((it + 1) == end) {
+               pending_cr = true;
+               return record_gap_scan::exhausted;
             }
-            return;
+            if (*(it + 1) != '\n') {
+               return record_gap_scan::malformed; // Expected '\n' after '\r'
+            }
+            it += 2;
+            separator_seen = true;
+            continue;
+         case ' ':
+         case '\t':
+            ++it;
+            continue;
+         default:
+            return separator_seen ? record_gap_scan::record : record_gap_scan::malformed;
          }
       }
    }
@@ -148,21 +157,30 @@ namespace glz
    // larger than the window be read at all; without it the read stops at the first window's edge,
    // carrying only the records that happened to fit and calling that a complete document.
    //
+   // `require_separator` is set when a record has already been read: the next record may only
+   // start after the line break that separates the two. Without it "1 2" and "{}{}" each read as
+   // records that the document never contained. Horizontal whitespace that runs to the end of the
+   // input is trailing whitespace, not the start of another record, so "1 " is one record.
+   //
    // Returns false when the input is exhausted, when the separators were malformed, and when a
    // record is wider than the window; the caller tells them apart from ctx.error, which is what
    // distinguishes a document that ended from one that could not be read.
    template <auto Opts, class Ctx>
-   bool ndjson_has_next_record(Ctx& ctx, auto& it, auto& end) noexcept
+   bool ndjson_has_next_record(Ctx& ctx, auto& it, auto& end, const bool require_separator = false) noexcept
    {
+      bool separator_seen = !require_separator;
+      bool pending_cr = false;
+
       // A run of separators can be wider than the window, so this loops: each pass either reaches a
       // record byte or releases the separators it walked and pulls more input in behind them.
       while (true) {
-         skip_record_separators<Opts>(ctx, it, end);
-         if (bool(ctx.error)) [[unlikely]] {
+         const auto scan = skip_record_separators<Opts>(it, end, separator_seen, pending_cr);
+         if (scan == record_gap_scan::malformed) [[unlikely]] {
+            ctx.error = error_code::syntax_error;
             return false;
          }
-         if (it < end && *it != '\r') {
-            break; // a record byte
+         if (scan == record_gap_scan::record) {
+            break;
          }
 
          // Either the window is spent, or it ends on a '\r' whose '\n' has not arrived. Both are
@@ -176,10 +194,15 @@ namespace glz
             }
          }
          if (!progressed) {
-            if (it < end) [[unlikely]] {
+            if (pending_cr) [[unlikely]] {
                // a '\r' at the true end of the input, with no '\n' to pair it with
                ctx.error = error_code::syntax_error;
+               return false;
             }
+            // Horizontal whitespace that is not followed by a line break and does not precede
+            // another record byte is the trailing whitespace of the document. It is ignored, so
+            // "1 " is one record. A byte after it without the line break was already reported as
+            // malformed by the scanner.
             return false;
          }
       }
@@ -283,7 +306,7 @@ namespace glz
          };
 
          for (size_t i = 0; i < n; ++i) {
-            if (!ndjson_has_next_record<Opts>(ctx, it, end)) {
+            if (!ndjson_has_next_record<Opts>(ctx, it, end, i != 0)) {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
@@ -298,10 +321,12 @@ namespace glz
 
          // growing
          if constexpr (emplace_backable<T>) {
-            while (ndjson_has_next_record<Opts>(ctx, it, end)) {
+            bool needs_separator = n != 0;
+            while (ndjson_has_next_record<Opts>(ctx, it, end, needs_separator)) {
                if (!read_ndjson_record<Opts>(value.emplace_back(), ctx, it, end)) [[unlikely]] {
                   return;
                }
+               needs_separator = true;
             }
             if (bool(ctx.error)) [[unlikely]] {
                return; // malformed separators, not the end of the document
@@ -338,7 +363,7 @@ namespace glz
          }();
 
          for_each<N>([&]<auto I>() {
-            if (bool(ctx.error) || !ndjson_has_next_record<Opts>(ctx, it, end)) {
+            if (bool(ctx.error) || !ndjson_has_next_record<Opts>(ctx, it, end, I != 0)) {
                return; // for_each has no early exit; the guard above stands in for one
             }
             if constexpr (is_std_tuple<T>) {

@@ -238,6 +238,68 @@ ut::suite struct_test_cases = [] {
       ut::expect(response_vec.at(0).error->code == rpc::error_e::method_not_found);
    };
 
+   // JSON RPC 2.0 forbids every response to a notification. An unknown method used to produce one
+   // because only the success path checked the id.
+   ut::test("server notification with unknown method gets no response") = [&server] {
+      server.on<"foo">([](const foo_params&) -> foo_result { return {}; });
+
+      // No id and an explicit null id are both notifications.
+      ut::expect(server.call(R"({"jsonrpc":"2.0","method":"invalid_method_name","params":{}})").empty());
+      ut::expect(server.call(R"({"jsonrpc":"2.0","method":"invalid_method_name","params":{},"id":null})").empty());
+
+      auto response_vec = server.call<std::vector<rpc::response_t<glz::raw_json>>>(
+         R"({"jsonrpc":"2.0","method":"invalid_method_name","params":{},"id":null})");
+      ut::expect(response_vec.empty());
+   };
+
+   // A batch of nothing but notifications has no responses. The spec says the server must not
+   // answer it with an empty array; it must send nothing.
+   ut::test("server all notification batch returns no body") = [&server] {
+      server.on<"foo">([](const foo_params&) -> foo_result { return {}; });
+
+      const std::string request = R"([
+         {"jsonrpc":"2.0","method":"foo","params":{"foo_a":1,"foo_b":"a"}},
+         {"jsonrpc":"2.0","method":"bar","params":{"bar_a":2,"bar_b":"b"},"id":null},
+         {"jsonrpc":"2.0","method":"invalid_method_name","params":{}}
+      ])";
+
+      ut::expect(server.call(request).empty());
+      auto response_vec = server.call<std::vector<rpc::response_t<glz::raw_json>>>(request);
+      ut::expect(response_vec.empty()) << response_vec.size();
+
+      // A notification with an unknown method inside a batch is still silent, while a request in
+      // the same batch is answered.
+      const std::string mixed = R"([
+         {"jsonrpc":"2.0","method":"invalid_method_name","params":{}},
+         {"jsonrpc":"2.0","method":"foo","params":{"foo_a":1,"foo_b":"a"},"id":7}
+      ])";
+      auto mixed_vec = server.call<std::vector<rpc::response_t<glz::raw_json>>>(mixed);
+      ut::expect(mixed_vec.size() == 1) << mixed_vec.size();
+      ut::expect(mixed_vec[0].result.has_value());
+   };
+
+   // A well formed request whose parameters do not match the method is -32602 Invalid params,
+   // not -32600 Invalid Request: the request itself is valid.
+   ut::test("server invalid params returns -32602") = [&server] {
+      server.on<"bar">([](const bar_params&) -> bar_result { return {}; });
+
+      auto response_vec = server.call<std::vector<rpc::response_t<glz::raw_json>>>(
+         R"({"jsonrpc":"2.0","method":"bar","params":{"bar_a":"not a number","bar_b":42},"id":7})");
+      ut::expect(response_vec.size() == 1);
+      ut::expect(response_vec[0].error.has_value());
+      ut::expect(response_vec[0].error->code == rpc::error_e::invalid_params);
+      ut::expect(!response_vec[0].result.has_value());
+
+      const auto written = glz::write_json(response_vec).value_or("error");
+      ut::expect(written.find(R"("code":-32602)") != std::string::npos) << written;
+      ut::expect(written.find(R"("message":"Invalid params")") != std::string::npos) << written;
+
+      // The same failure on a notification is still silent.
+      ut::expect(server.call(
+                    R"({"jsonrpc":"2.0","method":"bar","params":{"bar_a":"not a number"},"id":null})")
+                    .empty());
+   };
+
    ut::test("server invalid json") = [&server] {
       server.on<"foo">([](const foo_params&) -> foo_result { return {}; });
 
@@ -357,11 +419,11 @@ ut::suite struct_test_cases = [] {
           {"jsonrpc":"1.9","method":"bar","params":{"bar_a":1337,"bar_b":"hello world"},"id": 10}
       ]
       )");
-      ut::expect(response_vec.size() == 2);
-      for (auto& response : response_vec) {
-         ut::expect(response.error.has_value());
-         ut::expect(response.error->code == glz::rpc::error_e::invalid_request);
-      }
+      // The null id makes the first element a notification, and a notification is never
+      // answered, not even with the version error it would otherwise provoke.
+      ut::expect(response_vec.size() == 1) << response_vec.size();
+      ut::expect(response_vec[0].error.has_value());
+      ut::expect(response_vec[0].error->code == glz::rpc::error_e::invalid_request);
    };
 
    // `jsonrpc` and `method` are both required. An absent one used to read back as the default the
