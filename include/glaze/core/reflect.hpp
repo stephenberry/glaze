@@ -129,15 +129,33 @@ namespace glz
 
    // Named helper instead of IIFE so MSVC's lambda name mangling doesn't alias it
    // against unrelated IIFEs at deeper template instantiation depths.
+   template <size_t N>
+   consteval size_t count_matches(const bool (&matches)[N])
+   {
+      size_t count = 0;
+      for (size_t i = 0; i < N; ++i) {
+         if (matches[i]) {
+            ++count;
+         }
+      }
+      return count;
+   }
+
+   // The matches array and the fill loop are used instead of fold expressions: clang rejects a
+   // fold over more than 256 arguments, and a 300-value enum expands to 600 tuple elements.
    template <class Tuple, template <class> class Predicate, size_t... Is>
    consteval auto filter_indices_expand(std::index_sequence<Is...>)
    {
       constexpr bool matches[] = {Predicate<glz::tuple_element_t<Is, Tuple>>::value...};
-      constexpr size_t count = (matches[Is] + ...);
+      constexpr size_t count = count_matches(matches);
 
       std::array<size_t, count> indices{};
       size_t index = 0;
-      ((void)((matches[Is] ? (indices[index++] = Is, true) : false)), ...);
+      for (size_t i = 0; i < sizeof...(Is); ++i) {
+         if (matches[i]) {
+            indices[index++] = i;
+         }
+      }
       return indices;
    }
 
