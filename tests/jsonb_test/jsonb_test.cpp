@@ -3239,7 +3239,20 @@ suite jsonb_long_double_tests = [] {
       expect(not glz::write_jsonb(source, buffer));
       long double out{};
       expect(not glz::read_jsonb(out, buffer));
-      expect(out == source);
+      constexpr bool wide_float_text =
+#if defined(_LIBCPP_VERSION)
+         false;
+#else
+         sizeof(long double) >= 16;
+#endif
+      if constexpr (wide_float_text) {
+         expect(out == source);
+      }
+      else {
+         // Where the wide text path is unavailable (libc++ or 12-byte long double on i386),
+         // JSONB carries the value as a double; the round trip is close, not bit-exact.
+         expect(std::abs(static_cast<double>(out) - static_cast<double>(source)) < 1e-15);
+      }
    };
 };
 

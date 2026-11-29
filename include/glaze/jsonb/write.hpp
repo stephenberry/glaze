@@ -172,14 +172,18 @@ namespace glz
             return true;
          };
 
-         if constexpr (sizeof(T) > sizeof(double)) {
+#if !defined(_LIBCPP_VERSION)
+         // JSONB carries numbers as text, so a 16-byte long double can be written at its full
+         // precision instead of being narrowed to the nearest double. libc++ has no long double
+         // std::to_chars overload, and a 12-byte i386 long double needs the writer support that
+         // lands separately, so both keep the double path.
+         if constexpr (sizeof(T) == 16) {
             if (std::isfinite(value) && static_cast<T>(static_cast<double>(value)) != value) {
-               // JSONB carries numbers as text, so a value wider than double is written at its
-               // full precision instead of being narrowed to the nearest double.
                write_number(value);
                return;
             }
          }
+#endif
 
          const double d = static_cast<double>(value);
 
