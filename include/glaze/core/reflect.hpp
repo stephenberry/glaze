@@ -326,11 +326,27 @@ namespace glz
 
       static constexpr auto size = tuple_size_v<decltype(values)>;
 
+      // clang rejects a fold expression with more than 256 arguments, so the key array is
+      // filled in recursive chunks. A 300-value enum otherwise cannot be reflected at all.
+      template <size_t Begin, size_t End>
+      static constexpr void fill_keys(std::array<sv, size>& res)
+      {
+         constexpr size_t count = End - Begin;
+         if constexpr (count <= 128) {
+            [&]<size_t... I>(std::index_sequence<I...>) { //
+               ((res[Begin + I] = get_key_element<T, value_indices[Begin + I]>()), ...);
+            }(std::make_index_sequence<count>{});
+         }
+         else {
+            constexpr size_t middle = Begin + count / 2;
+            fill_keys<Begin, middle>(res);
+            fill_keys<middle, End>(res);
+         }
+      }
+
       static constexpr auto key_array = [] {
          std::array<sv, size> res{};
-         [&]<size_t... I>(std::index_sequence<I...>) { //
-            ((res[I] = get_key_element<T, value_indices[I]>()), ...);
-         }(std::make_index_sequence<value_indices.size()>{});
+         fill_keys<0, size>(res);
          return res;
       }();
       static_assert(keys_are_unique(key_array), "glz::meta contains a duplicate key");
