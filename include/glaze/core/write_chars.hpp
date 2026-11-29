@@ -327,11 +327,13 @@ namespace glz
                   const auto end = glz::to_chars(start, value);
                   ix += size_t(end - start);
                }
-// Wider-than-double floating point (12-byte long double on i386, 16-byte long double and
-// float128 elsewhere) is written with std::to_chars. libc++ has no long double overload, so
-// there the type stays unsupported rather than silently narrowing.
+// Every floating-point type that is not float or double is written with std::to_chars. That
+// covers 12-byte long double on i386, 16-byte long double and float128 elsewhere, and the
+// 8-byte long double of MSVC/ARM, which is a distinct type even though it matches double's
+// precision. libc++ has no long double overload, so there the type stays unsupported rather
+// than silently narrowing.
 #if !defined(_LIBCPP_VERSION)
-               else if constexpr (std::floating_point<V> && sizeof(V) > sizeof(double)) {
+               else if constexpr (std::floating_point<V> && not is_any_of<V, float, double>) {
                   const auto start = reinterpret_cast<char*>(&b[ix]);
                   const auto [ptr, ec] = std::to_chars(start, &b[0] + std::size(b), value, std::chars_format::general);
                   if (ec != std::errc()) {

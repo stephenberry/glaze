@@ -795,11 +795,12 @@ namespace glz
             }
          }
          else {
-// Wider-than-double floating point (12-byte long double on i386, 16-byte elsewhere) is read
-// with std::from_chars. libc++ has no long double overload, so there the type keeps the
-// existing double path instead.
+// Every floating-point type that is not float or double is read with std::from_chars: 12-byte
+// long double on i386, 16-byte long double elsewhere, and the 8-byte long double of MSVC/ARM,
+// which is a distinct type even though it matches double's precision. libc++ has no long double
+// overload, so there the type keeps the existing double path instead.
 #if !defined(_LIBCPP_VERSION)
-            if constexpr (std::floating_point<V> && sizeof(V) > sizeof(double)) {
+            if constexpr (std::floating_point<V> && not is_any_of<V, float, double>) {
                auto [ptr, ec] = std::from_chars(it, end, value);
                if (ec != std::errc()) {
                   ctx.error = error_code::parse_number_failure;
