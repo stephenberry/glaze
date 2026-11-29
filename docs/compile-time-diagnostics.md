@@ -97,28 +97,33 @@ with `GLZ_ENABLE_EETF`, so the suite leaves EETF out.
   mean instantiating the container's writer or reader, which is the cost the check avoids.
 - **A type the compiler cannot name.** The report carries the member's key and type name as template
   arguments, so it requires the compiler to be able to name the member's type. When the compiler
-  cannot, its own error about the type appears instead of the report. The names are produced through
-  `fake_object_storage` in `glaze/reflection/get_name.hpp`; local types were verified to report
-  normally with GCC 15.2, and behavior on other compilers was not verified.
+  cannot, its own error about the type appears instead of the report. Member names are produced
+  through `fake_object_storage` in `glaze/reflection/get_name.hpp`; type names go through
+  `mangled_name` in the same file. Local types were verified to report normally with GCC 15.2, and
+  behavior on other compilers was not verified.
 - **Members that are skipped by design.** `glz::skip`, `hidden`, includers and `meta::skip` for the
   operation being compiled are passed over by the check, so a field with no writer for that direction
   can sit in a struct without breaking it. The exemption lives in the check, not in the formats, and
   the formats are not uniform about what they implement: CSV's writer and reader do not consult
   `meta::skip` or `always_skipped`, the readers of TOML and YAML do not consult `always_skipped`, and
   EETF's reader consults neither and has no `from<EETF, skip>` or `from<EETF, hidden>`. In those
-  places the check is silent, but the format's own member loop still fails. This is a known
-  limitation; the format code is unchanged.
+  places the check is silent, but the format's own member loop still fails -- except for CSV's
+  reader, which has a `from<CSV, skip>` specialization and skips a `glz::skip` member anyway. This
+  is a known limitation; the format code is unchanged.
 - **A `const` member whose type has no reader.** The readers that pass over a `const` member instead
   of reading into it (JSON, JSONB, BEVE, CBOR and EETF) do not report it; the other formats read
   through `from<Format, M>` and report it. A new format whose reader skips `const` declares
   `detail::reader_skips_const<Format>`.
 - **Function pointer members.** They are never reported, in any format. What a format would actually
   do with one is not uniform. With `write_function_pointers` off (the default), every keyed object
-  writer except CSV's omits both kinds; MSGPACK's positional `structs_as_arrays` layout omits
-  neither. With the option on, only JSON and BEVE have writers for both kinds, JSONB and CBOR only
-  for member function pointers, and BSON, MSGPACK, TOML and YAML fail to compile. CSV fails either
-  way: its `opts_csv` has no `write_function_pointers` option. On the read side, only JSON skips
-  function pointer members; the other readers fail in their own loop. The exemption is the lenient
+  writer except CSV's and EETF's omits both kinds; MSGPACK's positional `structs_as_arrays` layout
+  omits neither. With the option on, only JSON and BEVE have writers for both kinds, JSONB and CBOR
+  only for member function pointers, and BSON, MSGPACK, TOML and YAML fail to compile. CSV and EETF
+  fail either way: `opts_csv` has no `write_function_pointers` option, EETF's writer does not consult
+  it, and EETF's member loop does not skip function pointers. On the read side, JSON skips free
+  function pointers and reports a runtime error (`attempt_member_func_read`) for member function
+  pointers; BEVE, CBOR and JSONB have a no-op `from` for member function pointers; the other readers
+  have no reader for either kind and fail in their own member loop. The exemption is the lenient
   direction: such a member is never reported, which is not the same as being writable or readable
   everywhere.
 - **A member whose declared type is a wrapper with its own writer.** `glz::custom` and the other
