@@ -200,14 +200,17 @@ namespace glz
 
    // Duplicate keys make the writer emit {"a":1,"a":2}, which its own reader rejects, and the
    // key hash table assumes every entry is unique. Checked wherever a key array is built.
+   //
+   // Sorting first keeps the constant evaluation small: a pairwise scan is O(N^2) string
+   // comparisons and Apple clang's constexpr step limit rejects a 300-key enum.
    template <size_t N>
    consteval bool keys_are_unique(const std::array<sv, N>& keys)
    {
-      for (size_t i = 0; i < N; ++i) {
-         for (size_t j = i + 1; j < N; ++j) {
-            if (keys[i] == keys[j]) {
-               return false;
-            }
+      std::array<sv, N> sorted = keys;
+      std::sort(sorted.begin(), sorted.end());
+      for (size_t i = 1; i < N; ++i) {
+         if (sorted[i - 1] == sorted[i]) {
+            return false;
          }
       }
       return true;
