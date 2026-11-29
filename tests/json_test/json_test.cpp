@@ -5685,8 +5685,8 @@ suite ndjson_test = [] {
       }
       {
          auto [ec, v] = read_ints("1 ");
-         expect(ec == glz::error_code::syntax_error) << glz::format_error(ec, "1 ");
-         expect(v == std::vector<int>{1}) << "no phantom default record: " << v.size();
+         expect(ec == glz::error_code::none) << glz::format_error(ec, "1 ");
+         expect(v == std::vector<int>{1}) << "trailing whitespace is not a phantom record: " << v.size();
       }
 
       std::vector<std::map<std::string, int>> objects{};
@@ -5698,6 +5698,9 @@ suite ndjson_test = [] {
       std::vector<int> c_str_value{};
       expect(glz::read_ndjson(c_str_value, "1 2") == glz::error_code::syntax_error);
       expect(c_str_value == std::vector<int>{1});
+      c_str_value.clear();
+      expect(glz::read_ndjson(c_str_value, "1 ") == glz::error_code::none);
+      expect(c_str_value == std::vector<int>{1});
 
       // Still valid: line endings, trailing spaces before the break, blank lines, and trailing
       // whitespace after the final break.
@@ -5707,11 +5710,13 @@ suite ndjson_test = [] {
          expect(v == std::vector<int>{1, 2}) << valid;
       }
 
-      // Trailing whitespace at the end of the input is ignored, not parsed as another record.
-      {
-         auto [ec, v] = read_ints("1\n2\n \t ");
-         expect(ec == glz::error_code::none) << glz::format_error(ec, "1\n2\n \t ");
-         expect(v == std::vector<int>{1, 2}) << v.size();
+      // Trailing whitespace at the end of the input is ignored, with or without a final line break.
+      const std::pair<std::string_view, std::vector<int>> trailing_whitespace_cases[] = {
+         {"1 ", {1}}, {"1  ", {1}}, {"1\t", {1}}, {"1\n2 ", {1, 2}}, {"1\n2\n \t ", {1, 2}}};
+      for (const auto& [input, expected] : trailing_whitespace_cases) {
+         auto [ec, v] = read_ints(input);
+         expect(ec == glz::error_code::none) << glz::format_error(ec, input);
+         expect(v == expected) << input << ": " << v.size();
       }
    };
 };

@@ -44,21 +44,19 @@ namespace glz
    // A line break separates records; horizontal whitespace may surround it. Trailing spaces are
    // tolerated on the line that carries a record ("1  \n2"), but they are not a separator on their
    // own: with no line break before the next byte, "1 2" is one malformed line rather than two
-   // records, and with no line break before the end of the input, "1 " is neither one record nor
-   // two. Both are framing errors, not records.
+   // records. Whitespace that runs to the end of the input trails the last record instead of
+   // separating two, so "1 " is one record and the spaces are ignored.
    //
    // `separator_seen` carries whether a line break has been consumed since the previous record. It
    // starts false when the caller has already read a record, so the first record needs no separator
-   // ahead of it. `trailing_horizontal` records that bytes other than a line break followed the
-   // record, which is what tells "the document ended after its last record" from "the document
-   // ended after something that should have been a separator".
+   // ahead of it.
    //
    // A '\r' whose '\n' has not arrived is left unconsumed: from here a CRLF split by the window
    // edge and a stray carriage return are the same two bytes, and only the caller knows whether
    // more input can still arrive. `pending_cr` reports that case.
    template <auto Opts>
    GLZ_ALWAYS_INLINE record_gap_scan skip_record_separators(auto& it, auto& end, bool& separator_seen,
-                                                            bool& trailing_horizontal, bool& pending_cr) noexcept
+                                                            bool& pending_cr) noexcept
    {
       pending_cr = false;
       while (true) {
@@ -75,7 +73,6 @@ namespace glz
          case '\n':
             ++it;
             separator_seen = true;
-            trailing_horizontal = false;
             continue;
          case '\r':
             if ((it + 1) == end) {
@@ -87,13 +84,9 @@ namespace glz
             }
             it += 2;
             separator_seen = true;
-            trailing_horizontal = false;
             continue;
          case ' ':
          case '\t':
-            if (!separator_seen) {
-               trailing_horizontal = true;
-            }
             ++it;
             continue;
          default:
@@ -165,8 +158,9 @@ namespace glz
    // carrying only the records that happened to fit and calling that a complete document.
    //
    // `require_separator` is set when a record has already been read: the next record may only
-   // start after the line break that separates the two. Without it "1 2", "1 " and "{}{}" each
-   // read as records that the document never contained.
+   // start after the line break that separates the two. Without it "1 2" and "{}{}" each read as
+   // records that the document never contained. Horizontal whitespace that runs to the end of the
+   // input is trailing whitespace, not the start of another record, so "1 " is one record.
    //
    // Returns false when the input is exhausted, when the separators were malformed, and when a
    // record is wider than the window; the caller tells them apart from ctx.error, which is what
@@ -175,13 +169,12 @@ namespace glz
    bool ndjson_has_next_record(Ctx& ctx, auto& it, auto& end, const bool require_separator = false) noexcept
    {
       bool separator_seen = !require_separator;
-      bool trailing_horizontal = false;
       bool pending_cr = false;
 
       // A run of separators can be wider than the window, so this loops: each pass either reaches a
       // record byte or releases the separators it walked and pulls more input in behind them.
       while (true) {
-         const auto scan = skip_record_separators<Opts>(it, end, separator_seen, trailing_horizontal, pending_cr);
+         const auto scan = skip_record_separators<Opts>(it, end, separator_seen, pending_cr);
          if (scan == record_gap_scan::malformed) [[unlikely]] {
             ctx.error = error_code::syntax_error;
             return false;
@@ -206,13 +199,10 @@ namespace glz
                ctx.error = error_code::syntax_error;
                return false;
             }
-            // Horizontal whitespace after the last record is not a separator, so the record it
-            // trails has no line ending and the document is malformed. Whitespace after the
-            // final line break is trailing input and is ignored.
-            if (!separator_seen && trailing_horizontal) [[unlikely]] {
-               ctx.error = error_code::syntax_error;
-               return false;
-            }
+            // Horizontal whitespace that is not followed by a line break and does not precede
+            // another record byte is the trailing whitespace of the document. It is ignored, so
+            // "1 " is one record. A byte after it without the line break was already reported as
+            // malformed by the scanner.
             return false;
          }
       }
