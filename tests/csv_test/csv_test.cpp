@@ -2755,4 +2755,105 @@ suite csv_context_reuse = [] {
    };
 };
 
+// password_hash is never written and admin is never read, as in docs/skip-keys.md
+struct csv_account
+{
+   int id{};
+   std::string name{};
+   std::string password_hash{};
+   bool admin{};
+};
+
+template <>
+struct glz::meta<csv_account>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return (key == "password_hash" && ctx.op == operation::serialize) ||
+             (key == "admin" && ctx.op == operation::parse);
+   }
+};
+
+struct csv_accounts
+{
+   std::vector<int> id{};
+   std::vector<std::string> name{};
+   std::vector<std::string> password_hash{};
+   std::vector<int> admin{};
+};
+
+template <>
+struct glz::meta<csv_accounts>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return (key == "password_hash" && ctx.op == operation::serialize) ||
+             (key == "admin" && ctx.op == operation::parse);
+   }
+};
+
+suite csv_meta_skip = [] {
+   "vector of structs leaves serialize-skipped columns out"_test = [] {
+      const std::vector<csv_account> accounts{{1, "alice", "$2b$12$secret", true}, {2, "bob", "$2b$12$hunter2", false}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(accounts, out));
+      expect(out == "id,name,admin\n1,alice,1\n2,bob,0\n") << out;
+
+      std::string json{};
+      expect(not glz::write_json(accounts, json));
+      expect(json.find("secret") == std::string::npos);
+   };
+
+   "vector of structs does not read parse-skipped columns"_test = [] {
+      const std::string csv = "id,name,password_hash,admin\n1,mallory,x,1\n2,eve,y,true\n";
+      std::vector<csv_account> parsed{};
+      const auto ec = glz::read<glz::opts_csv{.layout = glz::colwise}>(parsed, csv);
+      expect(ec == glz::error_code::none) << glz::format_error(ec, csv);
+      expect(parsed.size() == 2);
+      expect(parsed[0].id == 1);
+      expect(parsed[0].name == "mallory");
+      expect(parsed[0].password_hash == "x");
+      expect(not parsed[0].admin);
+      expect(parsed[1].name == "eve");
+      expect(not parsed[1].admin);
+   };
+
+   "struct of columns honors meta skip"_test = [] {
+      const csv_accounts accounts{{1, 2}, {"alice", "bob"}, {"$2b$12$secret", "$2b$12$hunter2"}, {1, 0}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(accounts, out));
+      expect(out == "id,name,admin\n1,alice,1\n2,bob,0\n") << out;
+
+      out.clear();
+      expect(not glz::write<glz::opts_csv{.layout = glz::rowwise}>(accounts, out));
+      expect(out == "id,1,2\nname,alice,bob\nadmin,1,0\n") << out;
+
+      csv_accounts col{};
+      const std::string col_csv = "id,name,password_hash,admin\n1,mallory,x,1\n";
+      expect(not glz::read<glz::opts_csv{.layout = glz::colwise}>(col, col_csv));
+      expect(col.name == std::vector<std::string>{"mallory"});
+      expect(col.password_hash == std::vector<std::string>{"x"});
+      expect(col.admin.empty());
+
+      csv_accounts row{};
+      const std::string row_csv = "id,1\nname,mallory\npassword_hash,x\nadmin,1\n";
+      expect(not glz::read<glz::opts_csv{.layout = glz::rowwise}>(row, row_csv));
+      expect(row.name == std::vector<std::string>{"mallory"});
+      expect(row.password_hash == std::vector<std::string>{"x"});
+      expect(row.admin.empty());
+   };
+
+   "headerless csv keeps every column"_test = [] {
+      const std::vector<csv_account> accounts{{1, "alice", "h", true}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(accounts, out));
+      expect(out == "1,alice,h,1\n") << out;
+
+      std::vector<csv_account> parsed{};
+      expect(not glz::read<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(parsed, out));
+      expect(parsed.size() == 1);
+      expect(parsed[0].admin);
+   };
+};
+
 int main() { return 0; }
