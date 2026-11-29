@@ -3560,9 +3560,7 @@ namespace glz
    {
       constexpr auto N = reflect<T>::size;
       if constexpr (N > 0) {
-         [&]<size_t... I>(std::index_sequence<I...>) constexpr {
-            (callable(get_member(value, get<I>(to_tie(value)))), ...);
-         }(std::make_index_sequence<N>{});
+         for_each<N>([&]<size_t I>() { callable(get_member(value, get<I>(to_tie(value)))); });
       }
    }
 
@@ -3571,9 +3569,7 @@ namespace glz
    {
       constexpr auto N = reflect<T>::size;
       if constexpr (N > 0) {
-         [&]<size_t... I>(std::index_sequence<I...>) constexpr {
-            (callable(get_member(value, get<I>(reflect<T>::values))), ...);
-         }(std::make_index_sequence<N>{});
+         for_each<N>([&]<size_t I>() { callable(get_member(value, get<I>(reflect<T>::values))); });
       }
    }
 
