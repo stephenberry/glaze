@@ -795,9 +795,11 @@ namespace glz
             }
          }
          else {
-// float128_t requires std::from_chars for floating-point, unavailable on older Apple platforms (iOS < 16.3)
-#if !defined(_LIBCPP_VERSION) || defined(_LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT)
-            if constexpr (is_float128<V>) {
+// Wider-than-double floating point (12-byte long double on i386, 16-byte elsewhere) is read
+// with std::from_chars. libc++ has no long double overload, so there the type keeps the
+// existing double path instead.
+#if !defined(_LIBCPP_VERSION)
+            if constexpr (std::floating_point<V> && sizeof(V) > sizeof(double)) {
                auto [ptr, ec] = std::from_chars(it, end, value);
                if (ec != std::errc()) {
                   ctx.error = error_code::parse_number_failure;

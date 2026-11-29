@@ -327,9 +327,11 @@ namespace glz
                   const auto end = glz::to_chars(start, value);
                   ix += size_t(end - start);
                }
-// float128_t requires std::to_chars for floating-point, unavailable on older Apple platforms (iOS < 16.3)
-#if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
-               else if constexpr (is_float128<V>) {
+// Wider-than-double floating point (12-byte long double on i386, 16-byte long double and
+// float128 elsewhere) is written with std::to_chars. libc++ has no long double overload, so
+// there the type stays unsupported rather than silently narrowing.
+#if !defined(_LIBCPP_VERSION)
+               else if constexpr (std::floating_point<V> && sizeof(V) > sizeof(double)) {
                   const auto start = reinterpret_cast<char*>(&b[ix]);
                   const auto [ptr, ec] = std::to_chars(start, &b[0] + std::size(b), value, std::chars_format::general);
                   if (ec != std::errc()) {

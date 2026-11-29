@@ -10918,6 +10918,9 @@ suite bitset = [] {
    };
 };
 
+// libc++ has no long double std::to_chars overload, so writing long double JSON is not
+// supported there (it is on libstdc++ and MSVC, including 12-byte long double on i386).
+#if !defined(_LIBCPP_VERSION)
 suite long_double_buffer_tests = [] {
    "long double writes into fixed size buffers"_test = [] {
       {
@@ -10932,6 +10935,7 @@ suite long_double_buffer_tests = [] {
       }
    };
 };
+#endif
 
 // MinGW defines __STDCPP_FLOAT128_T__ but its <charconv> has no std::float128_t overloads
 #if defined(__STDCPP_FLOAT128_T__) && !defined(__APPLE__) && !defined(__MINGW32__)
