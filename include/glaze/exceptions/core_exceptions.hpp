@@ -6,6 +6,7 @@
 #if __cpp_exceptions
 
 #include "glaze/core/read.hpp"
+#include "glaze/core/reflect.hpp" // format_error
 #include "glaze/core/write.hpp"
 
 namespace glz::ex
