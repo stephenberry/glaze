@@ -58,6 +58,30 @@ namespace glz
          return json_ptr.substr(i);
       }
 
+      // RFC 6901: a pointer is either empty or a sequence of '/' prefixed tokens, and '~' may
+      // only introduce the escapes ~0 and ~1.
+      [[nodiscard]] constexpr bool valid_json_pointer(const sv pointer) noexcept
+      {
+         if (pointer.empty()) {
+            return true;
+         }
+         if (pointer.front() != '/') {
+            return false;
+         }
+         for (size_t i = 0; i < pointer.size(); ++i) {
+            if (pointer[i] == '~') {
+               if (i + 1 >= pointer.size()) {
+                  return false;
+               }
+               if (pointer[i + 1] != '0' && pointer[i + 1] != '1') {
+                  return false;
+               }
+               ++i;
+            }
+         }
+         return true;
+      }
+
       // RFC 6901 section 4: array-index = %x30 / ( %x31-39 *(%x30-39) ), that is "0" or a non-zero
       // digit followed by digits. Leading zeros are rejected, as is "-" (the "end of array" token,
       // which never names an existing element) and anything that overflows size_t. This is the
@@ -233,7 +257,8 @@ namespace glz
             json_ptr = remaining;
          }
          else if constexpr (std::floating_point<Key>) {
-            auto [ptr, ec] = glz::from_chars<false>(json_ptr.data(), json_ptr.data() + json_ptr.size(), key);
+            // Start after the leading '/', as the integer branch below does.
+            auto [ptr, ec] = glz::from_chars<false>(json_ptr.data() + 1, json_ptr.data() + json_ptr.size(), key);
             if (ec != std::errc()) [[unlikely]] {
                return false;
             }
@@ -319,11 +344,11 @@ namespace glz
             }
          },
          std::forward<T>(root_value), json_ptr);
-      if (!result) {
-         return unexpected(error_ctx{0, error_code::nonexistent_json_ptr});
-      }
-      else if (bool(ec)) {
+      if (bool(ec)) {
          return unexpected(error_ctx{0, ec});
+      }
+      else if (!result) {
+         return unexpected(error_ctx{0, error_code::nonexistent_json_ptr});
       }
       return std::ref(*result);
    }
@@ -364,11 +389,11 @@ namespace glz
             }
          },
          std::forward<T>(root_value), json_ptr);
-      if (!found) {
-         return unexpected(error_code::nonexistent_json_ptr);
-      }
-      else if (bool(ec)) {
+      if (bool(ec)) {
          return unexpected(ec);
+      }
+      else if (!found) {
+         return unexpected(error_code::nonexistent_json_ptr);
       }
 
       return result;

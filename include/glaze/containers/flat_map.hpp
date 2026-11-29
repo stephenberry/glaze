@@ -149,7 +149,11 @@ namespace glz
       void insert(InputIt first, InputIt last)
       {
          if (first == last) return;
-         data_.reserve(data_.size() + std::distance(first, last));
+         if constexpr (std::forward_iterator<InputIt>) {
+            data_.reserve(data_.size() + static_cast<size_type>(std::distance(first, last)));
+         }
+         // A single-pass range cannot be measured first: std::distance would consume it and the
+         // loop below would insert nothing.
          for (; first != last; ++first) {
             insert(*first);
          }

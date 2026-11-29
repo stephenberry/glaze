@@ -17,9 +17,11 @@ namespace glz
    {
       uint32_t res{};
       if consteval {
-         // Compile-time: build value byte-by-byte in little-endian order
+         // Compile-time: build value byte-by-byte in little-endian order. Go through unsigned
+         // char: a plain char is signed on most platforms, so 0x80..0xFF would sign-extend and
+         // hash differently from the runtime memcpy below.
          for (size_t i = 0; i < 4; ++i) {
-            res |= static_cast<uint32_t>(bytes[i]) << (8 * i);
+            res |= static_cast<uint32_t>(static_cast<unsigned char>(bytes[i])) << (8 * i);
          }
       }
       else {
@@ -62,7 +64,7 @@ namespace glz
       k = 0;
       for (size_t i = n & 3; i; i--) {
          k <<= 8;
-         k |= key[i - 1];
+         k |= static_cast<uint32_t>(static_cast<unsigned char>(key[i - 1]));
       }
       // A swap is *not* necessary here because the preceding loop already
       // places the low bytes in the low places according to whatever endianness

@@ -376,9 +376,11 @@ namespace glz
       }
 
       // Layout is a template parameter rather than a local constexpr object so that its
-      // members are usable as template arguments on every compiler.
+      // members are usable as template arguments on every compiler. The element types are
+      // deduced as written: an lvalue argument makes Tups a reference type, and a trailing
+      // `Tups&&` pattern would not deduce from that.
       template <auto Layout, class... Tups, size_t... Is>
-      constexpr auto cat_impl(tuple<Tups&&...>&& refs, std::index_sequence<Is...>)
+      constexpr auto cat_impl(tuple<Tups...>&& refs, std::index_sequence<Is...>)
       {
          return tuple<tuple_element_t<Layout.inner[Is], std::remove_cvref_t<nth_t<Layout.outer[Is], Tups...>>>...>{
             {{get<Layout.inner[Is]>(get<Layout.outer[Is]>(std::move(refs)))}...}};

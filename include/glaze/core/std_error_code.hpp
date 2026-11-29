@@ -21,7 +21,13 @@ namespace glz
    {
       const char* name() const noexcept override { return "glaze"; }
 
-      std::string message(int ev) const override { return {meta<error_code>::keys[uint32_t(ev)]}; }
+      std::string message(int ev) const override
+      {
+         if (ev < 0 || static_cast<size_t>(ev) >= meta<error_code>::keys.size()) [[unlikely]] {
+            return "unknown glaze error code " + std::to_string(ev);
+         }
+         return {meta<error_code>::keys[uint32_t(ev)]};
+      }
    };
 
    inline glaze_error_category error_category{};

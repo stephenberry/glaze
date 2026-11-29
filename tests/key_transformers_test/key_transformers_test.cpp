@@ -3,11 +3,13 @@
 
 #include "glaze/util/key_transformers.hpp"
 
+#include <array>
 #include <iostream>
 #include <string>
 
 #include "glaze/core/feature_test.hpp"
 #include "glaze/glaze.hpp"
+#include "glaze/util/murmur.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;
@@ -276,6 +278,46 @@ suite edge_cases = [] {
       expect(glz::to_snake_case("IOController") == "io_controller");
       expect(glz::to_kebab_case("XMLHTTPRequest") == "xmlhttp-request");
       expect(glz::to_kebab_case("IOController") == "io-controller");
+   };
+
+   "separator_only_names_are_preserved"_test = [] {
+      expect(glz::to_camel_case("___") == "___");
+      expect(glz::to_pascal_case("___") == "___");
+   };
+
+   "trailing_separators_are_dropped"_test = [] {
+      expect(glz::to_camel_case("name_") == "name");
+      expect(glz::to_pascal_case("name_") == "Name");
+   };
+
+   "non_ascii_bytes_keep_the_word_boundary"_test = [] {
+      expect(glz::to_snake_case("caf\xC3\xA9" "Bar") == "caf\xC3\xA9_bar");
+      expect(glz::to_screaming_snake_case("caf\xC3\xA9" "Bar") == "CAF\xC3\xA9_BAR");
+      expect(glz::to_kebab_case("caf\xC3\xA9" "Bar") == "caf\xC3\xA9-bar");
+      expect(glz::to_screaming_kebab_case("caf\xC3\xA9" "Bar") == "CAF\xC3\xA9-BAR");
+   };
+};
+
+suite murmur_tests = [] {
+   "high bytes hash the same at compile time and runtime"_test = [] {
+      constexpr std::array<char, 4> bytes{static_cast<char>(0x80), static_cast<char>(0x81),
+                                          static_cast<char>(0xFE), static_cast<char>(0xFF)};
+      constexpr auto compile_time = glz::to_uint32(bytes.data());
+      expect(compile_time == 0xFFFE8180u);
+
+      auto runtime_bytes = bytes;
+      expect(glz::to_uint32(runtime_bytes.data()) == compile_time);
+   };
+
+   "murmur3 matches for an arbitrary byte string"_test = [] {
+      constexpr std::array<char, 9> bytes{static_cast<char>(0x00), static_cast<char>(0x7F),
+                                          static_cast<char>(0x80), static_cast<char>(0xFF),
+                                          static_cast<char>(0x01), static_cast<char>(0x02),
+                                          static_cast<char>(0x03), static_cast<char>(0x04),
+                                          static_cast<char>(0x85)};
+      constexpr auto compile_time = glz::murmur3_32(bytes);
+      auto runtime_bytes = bytes;
+      expect(glz::murmur3_32(runtime_bytes) == compile_time);
    };
 };
 

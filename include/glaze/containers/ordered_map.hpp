@@ -304,6 +304,46 @@ namespace glz
          }
       }
 
+      // Publishes the bucket entry for a value that is already in values_. The vector is updated
+      // first so a failed allocation leaves the map unchanged; a bucket entry pointing past the
+      // end of values_ would otherwise be visible to find().
+      template <class K>
+      void insert_unique_to_buckets(const K& key)
+      {
+         if (values_.size() >= load_threshold_) {
+            // The new value is already in values_, so the rehash publishes it together with
+            // every other entry. Adding a second bucket entry here would leave a duplicate
+            // pointing at the same index, which survives erase as a stale index.
+            grow_and_rehash();
+            return;
+         }
+
+         const size_t h = hash_(key);
+         const uint32_t stored = to_stored_hash(h);
+         const uint32_t new_index = static_cast<uint32_t>(values_.size() - 1);
+         uint32_t idx = bucket_for_hash(stored);
+         uint32_t dist = 0;
+
+         bucket_entry entry_to_place = {new_index, stored};
+
+         while (true) {
+            auto& b = buckets_[idx];
+            if (b.index == empty_marker) {
+               b = entry_to_place;
+               return;
+            }
+
+            uint32_t existing_dist = distance_from_ideal(idx, b.stored_hash);
+            if (existing_dist < dist) {
+               std::swap(b, entry_to_place);
+               dist = existing_dist;
+            }
+
+            idx = (idx + 1) & bucket_mask_;
+            ++dist;
+         }
+      }
+
      public:
       // --- Constructors ---
 
@@ -456,21 +496,23 @@ namespace glz
 
       std::pair<iterator, bool> insert(const value_type& value)
       {
-         auto [bucket_idx, stored, found] = insert_to_buckets(value.first);
-         if (found) {
-            return {values_.begin() + buckets_[bucket_idx].index, false};
+         auto it = find(value.first);
+         if (it != end()) {
+            return {it, false};
          }
-         values_.push_back(value);
+         values_.push_back(value); // if this throws, the map is unchanged
+         insert_unique_to_buckets(values_.back().first);
          return {values_.end() - 1, true};
       }
 
       std::pair<iterator, bool> insert(value_type&& value)
       {
-         auto [bucket_idx, stored, found] = insert_to_buckets(value.first);
-         if (found) {
-            return {values_.begin() + buckets_[bucket_idx].index, false};
+         auto it = find(value.first);
+         if (it != end()) {
+            return {it, false};
          }
-         values_.push_back(std::move(value));
+         values_.push_back(std::move(value)); // if this throws, the map is unchanged
+         insert_unique_to_buckets(values_.back().first);
          return {values_.end() - 1, true};
       }
 
@@ -813,21 +855,23 @@ namespace glz
 
       mapped_type& operator[](const key_type& key)
       {
-         auto [bucket_idx, stored, found] = insert_to_buckets(key);
-         if (found) {
-            return values_[buckets_[bucket_idx].index].second;
+         auto it = find(key);
+         if (it != end()) {
+            return it->second;
          }
          values_.emplace_back(key, mapped_type{});
+         insert_unique_to_buckets(values_.back().first);
          return values_.back().second;
       }
 
       mapped_type& operator[](key_type&& key)
       {
-         auto [bucket_idx, stored, found] = insert_to_buckets(key);
-         if (found) {
-            return values_[buckets_[bucket_idx].index].second;
+         auto it = find(key);
+         if (it != end()) {
+            return it->second;
          }
          values_.emplace_back(std::move(key), mapped_type{});
+         insert_unique_to_buckets(values_.back().first);
          return values_.back().second;
       }
 
