@@ -9,19 +9,6 @@
 
 namespace glz
 {
-   template <class Member, bool = is_cast<std::remove_cvref_t<Member>>>
-   struct beve_member_resolver
-   {
-      using type = std::remove_cvref_t<Member>;
-   };
-
-   template <class Member>
-   struct beve_member_resolver<Member, true>
-   {
-      using cast_member = std::remove_cvref_t<Member>;
-      using type = std::remove_cvref_t<typename cast_member::cast_type>;
-   };
-
    // Resolves a BEVE map key to the arithmetic type that drives its numeric header
    // and key tag. Enums unwrap to their underlying integer; durations and count-based
    // time points (steady_clock / high_resolution_clock) unwrap to their `rep` so such a
@@ -53,6 +40,10 @@ namespace glz
       using type = typename std::remove_cvref_t<T>::rep;
    };
 
+   // Resolves a BEVE map key to the type whose header-less encoding forms the key bytes. The writer and
+   // reader forward through every glz::meta value wrapper and glz::cast, so this unwraps through all of
+   // them until a type that is neither is reached. Stopping early would leave a wrapper type, which the
+   // object header declares as a string key while the bytes written are those of the innermost type.
    template <class T, class = void>
    struct beve_underlying_member
    {
@@ -64,7 +55,14 @@ namespace glz
    {
       using key_t = std::remove_cvref_t<T>;
       using member = std::remove_cvref_t<member_t<key_t, decltype(meta_wrapper_v<key_t>)>>;
-      using type = typename beve_member_resolver<member>::type;
+      using type = typename beve_underlying_member<member>::type;
+   };
+
+   template <class T>
+   struct beve_underlying_member<
+      T, std::enable_if_t<is_cast<std::remove_cvref_t<T>> && !glaze_value_t<std::remove_cvref_t<T>>>>
+   {
+      using type = typename beve_underlying_member<typename std::remove_cvref_t<T>::cast_type>::type;
    };
 
    // A type with its own header-less BEVE encoding, which an object key requires.
