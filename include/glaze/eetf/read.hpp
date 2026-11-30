@@ -9,6 +9,14 @@
 #include "ei.hpp"
 #include "opts.hpp"
 
+namespace glz::detail
+{
+   // `parse<EETF>::op` checks `is_const_v` and skips a const member instead of reading into it, so a
+   // const member needs no `from<EETF, ...>` and must not be reported as unreadable.
+   template <>
+   inline constexpr bool reader_skips_const<EETF> = true;
+}
+
 namespace glz
 {
    namespace detail
@@ -291,6 +299,7 @@ namespace glz
       template <auto Opts, is_context Ctx, class It0, class It1>
       static void op(auto&& value, Ctx&& ctx, It0&& it, It1&& end) noexcept
       {
+         static_assert(detail::readable_members<EETF, T>, "One of this object's members has no reader for EETF.");
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }

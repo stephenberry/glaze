@@ -104,6 +104,26 @@ struct glz::meta<atom_rw>
 static_assert(glz::write_supported<my_struct_meta, glz::EETF>);
 static_assert(glz::read_supported<my_struct_meta, glz::EETF>);
 
+// A const member whose type has no reader: `parse<EETF>` skips a const member instead of reading
+// into it, so the member check must not report it. The reader declares that behaviour through
+// `detail::reader_skips_const<EETF>` in `eetf/read.hpp`.
+class EetfOpaque
+{
+   [[maybe_unused]] int value{};
+
+public:
+   static constexpr bool glaze_reflect = false;
+   EetfOpaque() = default;
+};
+
+struct WithConstMember
+{
+   int a{};
+   const EetfOpaque o{};
+};
+
+static_assert(glz::detail::readable_members<glz::EETF, WithConstMember>);
+
 namespace
 {
 
