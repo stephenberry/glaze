@@ -651,7 +651,9 @@ namespace glz
       int compare(const async_string& other) const
       {
          if (this == &other) return 0; // lock once: a self compare is equal
-         std::scoped_lock lock{mutex, other.mutex};
+         std::shared_lock lock(mutex, std::defer_lock);
+         std::shared_lock lock2(other.mutex, std::defer_lock);
+         std::lock(lock, lock2);
          return str.compare(other.str);
       }
 
@@ -748,7 +750,9 @@ namespace glz
       friend bool operator<(const async_string& lhs, const async_string& rhs)
       {
          if (&lhs == &rhs) return false; // lock once: a value is not less than itself
-         std::scoped_lock lock{lhs.mutex, rhs.mutex};
+         std::shared_lock lock(lhs.mutex, std::defer_lock);
+         std::shared_lock lock2(rhs.mutex, std::defer_lock);
+         std::lock(lock, lock2);
          return lhs.str < rhs.str;
       }
 
