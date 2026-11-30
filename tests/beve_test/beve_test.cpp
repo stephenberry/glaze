@@ -2505,6 +2505,48 @@ suite glz_obj_tests = [] {
       expect(!glz::read_beve(obj, s));
       expect(obj.data == data);
    };
+
+   // Every string-like key is written under the object's string-key header. (Other keys are rejected at
+   // compile time; see tests/beve_obj_key_rejection.)
+   "glz::obj string key kinds"_test = [] {
+      const std::string owned = "owned";
+      const std::string_view view = "view";
+      const char* pointer = "pointer";
+      const auto value = glz::obj{"literal", 1, owned, 2, view, 3, pointer, 4};
+
+      std::string s;
+      expect(not glz::write_beve(value, s));
+      expect(glz::beve_size(value) == s.size());
+
+      std::string json;
+      expect(not glz::beve_to_json(s, json));
+      expect(json == R"({"literal":1,"owned":2,"view":3,"pointer":4})") << json;
+
+      std::map<std::string, int> read{};
+      expect(not glz::read_beve(read, s));
+      expect(read == std::map<std::string, int>{{"literal", 1}, {"owned", 2}, {"view", 3}, {"pointer", 4}});
+   };
+
+   "glz::obj_copy string key kinds"_test = [] {
+      const auto value = glz::obj_copy{"literal", 1, std::string{"owned"}, 2, std::string_view{"view"}, 3};
+
+      std::string s;
+      expect(not glz::write_beve(value, s));
+      expect(glz::beve_size(value) == s.size());
+
+      std::string json;
+      expect(not glz::beve_to_json(s, json));
+      expect(json == R"({"literal":1,"owned":2,"view":3})") << json;
+   };
+
+   "glz::obj nested"_test = [] {
+      std::string s;
+      expect(not glz::write_beve(glz::obj{"outer", glz::obj{"inner", true}, "n", 5}, s));
+
+      std::string json;
+      expect(not glz::beve_to_json(s, json));
+      expect(json == R"({"outer":{"inner":true},"n":5})") << json;
+   };
 };
 
 struct reflectable_t

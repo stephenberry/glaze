@@ -626,6 +626,10 @@ struct glz::from<glz::BEVE, CoordMap> {
 };
 ```
 
+### `glz::obj` Keys
+
+`glz::obj` and `glz::obj_copy` always write a string-keyed object, so every key must be a string (`std::string`, `std::string_view`, `const char*`, or a string literal). Any other key, such as `glz::obj{42, value}`, fails to compile with a `static_assert`. For a numeric-keyed object, write a map such as `std::map<int, T>`.
+
 ## Partial Objects
 
 It is sometimes desirable to write out only a portion of an object. This is permitted via an array of JSON pointers, which indicate which parts of the object should be written out.
@@ -638,6 +642,8 @@ static constexpr auto partial = glz::json_ptrs("/i",
 std::vector<std::byte> out;
 glz::write_beve<partial>(s, out);
 ```
+
+A partial write of a map requires keys written as strings, since JSON pointer segments are strings. A numeric-keyed map such as `std::map<int, T>` fails to compile.
 
 ## Delimited BEVE (Multiple Objects in One Buffer)
 

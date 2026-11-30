@@ -295,40 +295,47 @@ namespace glz
             });
          }
          else if constexpr (writable_map_t<T>) {
-            for_each<N>([&]<auto I>() {
-               if (bool(ctx.error)) [[unlikely]] {
-                  return;
-               }
-
-               static constexpr auto group = glz::get<I>(groups);
-
-               static constexpr auto key_value = get<0>(group);
-               static constexpr auto sub_partial = get<1>(group);
-               if constexpr (findable<std::decay_t<T>, decltype(key_value)>) {
-                  to<BEVE, std::remove_cvref_t<decltype(key_value)>>::template no_header_cx<key_value.size()>(
-                     key_value, ctx, b, ix);
-                  auto it = value.find(key_value);
-                  if (it != value.end()) {
-                     serialize_partial<BEVE>::op<sub_partial, Opts>(it->second, ctx, b, ix);
-                  }
-                  else {
-                     ctx.error = error_code::invalid_partial_key;
+            // The object header above declares string keys, and JSON pointer segments are strings.
+            if constexpr (!beve_key_traits<typename std::decay_t<T>::key_type>::as_string) {
+               static_assert(false_v<T>, "BEVE partial writes of a map require a key type written as a string; "
+                                         "numeric map keys are not supported.");
+            }
+            else {
+               for_each<N>([&]<auto I>() {
+                  if (bool(ctx.error)) [[unlikely]] {
                      return;
                   }
-               }
-               else {
-                  auto k = typename std::decay_t<T>::key_type(key_value); // TODO handle numeric keys
-                  serialize<BEVE>::no_header<Opts>(k, ctx, b, ix);
-                  auto it = value.find(k);
-                  if (it != value.end()) {
-                     serialize_partial<BEVE>::op<sub_partial, Opts>(it->second, ctx, b, ix);
+
+                  static constexpr auto group = glz::get<I>(groups);
+
+                  static constexpr auto key_value = get<0>(group);
+                  static constexpr auto sub_partial = get<1>(group);
+                  if constexpr (findable<std::decay_t<T>, decltype(key_value)>) {
+                     to<BEVE, std::remove_cvref_t<decltype(key_value)>>::template no_header_cx<key_value.size()>(
+                        key_value, ctx, b, ix);
+                     auto it = value.find(key_value);
+                     if (it != value.end()) {
+                        serialize_partial<BEVE>::op<sub_partial, Opts>(it->second, ctx, b, ix);
+                     }
+                     else {
+                        ctx.error = error_code::invalid_partial_key;
+                        return;
+                     }
                   }
                   else {
-                     ctx.error = error_code::invalid_partial_key;
-                     return;
+                     auto k = typename std::decay_t<T>::key_type(key_value);
+                     serialize<BEVE>::no_header<Opts>(k, ctx, b, ix);
+                     auto it = value.find(k);
+                     if (it != value.end()) {
+                        serialize_partial<BEVE>::op<sub_partial, Opts>(it->second, ctx, b, ix);
+                     }
+                     else {
+                        ctx.error = error_code::invalid_partial_key;
+                        return;
+                     }
                   }
-               }
-            });
+               });
+            }
          }
       }
    };
@@ -846,18 +853,19 @@ namespace glz
       template <auto Opts, class B>
       GLZ_ALWAYS_INLINE static void no_header(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
-         dump_compressed_int(ctx, value.size(), b, ix);
+         const sv str = str_view<T>(value);
+         const auto n = str.size();
+         dump_compressed_int(ctx, n, b, ix);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
 
-         const auto n = value.size();
          if (!ensure_space(ctx, b, ix + n + write_padding_bytes)) [[unlikely]] {
             return;
          }
 
          if (n) {
-            std::memcpy(&b[ix], value.data(), n);
+            std::memcpy(&b[ix], str.data(), n);
             ix += n;
          }
       }
@@ -1373,6 +1381,8 @@ namespace glz
       template <auto Options, class B>
       static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
+         check_beve_obj_keys<T>();
+
          using V = std::decay_t<decltype(value.value)>;
          static constexpr auto N = glz::tuple_size_v<V> / 2;
 
