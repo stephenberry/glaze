@@ -2638,6 +2638,9 @@ namespace glz
 
          constexpr uint8_t key_tag = beve_key_traits<Key>::key_tag;
          parse<BEVE>::op<no_header_on<Opts>()>(value.first, key_tag, ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
          parse<BEVE>::op<Opts>(value.second, ctx, it, end);
       }
    };
@@ -2727,11 +2730,19 @@ namespace glz
          const uint8_t key_tag = beve_key_traits<Key>::as_number ? uint8_t(tag::number | (tag & 0b111'11'000))
                                                                  : beve_key_traits<Key>::key_tag;
 
+         // Stop at the first member that fails, the way the concatenated pair reader above does.
+         // Carrying on reads the next key from wherever the failed member left the cursor, and a
+         // value type that resolves by trying alternatives (a variant, so glz::generic too) clears
+         // ctx.error before each attempt -- so a later member that happens to parse erases the
+         // failure and the whole read returns success holding members the message never carried.
          if constexpr (beve_key_traits<Key>::as_number) {
             Key key{}; // Value-initialize to silence false positive -Wmaybe-uninitialized
             for (size_t i = 0; i < n; ++i) {
                if constexpr (Opts.partial_read) {
                   parse<BEVE>::op<no_header_on<Opts>()>(key, key_tag, ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
                   if (auto element = value.find(key); element != value.end()) {
                      parse<BEVE>::op<Opts>(element->second, ctx, it, end);
                   }
@@ -2739,7 +2750,13 @@ namespace glz
                else {
                   // convert the object tag to the key type tag
                   parse<BEVE>::op<no_header_on<Opts>()>(key, key_tag, ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
                   parse<BEVE>::op<Opts>(value[key], ctx, it, end);
+               }
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
                }
             }
          }
@@ -2748,13 +2765,22 @@ namespace glz
                ctx.scratch.clear();
                if constexpr (Opts.partial_read) {
                   parse<BEVE>::op<no_header_on<Opts>()>(ctx.scratch, key_tag, ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
                   if (auto element = value.find(ctx.scratch); element != value.end()) {
                      parse<BEVE>::op<Opts>(element->second, ctx, it, end);
                   }
                }
                else {
                   parse<BEVE>::op<no_header_on<Opts>()>(ctx.scratch, key_tag, ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
                   parse<BEVE>::op<Opts>(value[ctx.scratch], ctx, it, end);
+               }
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
                }
             }
          }
@@ -2763,13 +2789,22 @@ namespace glz
             for (size_t i = 0; i < n; ++i) {
                if constexpr (Opts.partial_read) {
                   parse<BEVE>::op<no_header_on<Opts>()>(key, key_tag, ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
                   if (auto element = value.find(key); element != value.end()) {
                      parse<BEVE>::op<Opts>(element->second, ctx, it, end);
                   }
                }
                else {
                   parse<BEVE>::op<no_header_on<Opts>()>(key, key_tag, ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
                   parse<BEVE>::op<Opts>(value[key], ctx, it, end);
+               }
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
                }
             }
          }
