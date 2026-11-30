@@ -104,4 +104,21 @@ namespace glz
 
       static constexpr uint8_t key_tag = as_string ? uint8_t(tag::string) : uint8_t(tag::number | type | (width << 5));
    };
+
+   // glz::obj and glz::obj_copy always write a string-keyed BEVE object: glz::merge folds them into the same
+   // object as struct fields, which share a single string-key header. A key of any other type would be written
+   // under that header in an encoding the reader cannot decode.
+   template <class Obj>
+   inline constexpr bool beve_obj_keys_are_strings = []<size_t... I>(std::index_sequence<I...>) {
+      using V = std::decay_t<decltype(std::declval<Obj>().value)>;
+      return (str_t<std::decay_t<glz::tuple_element_t<2 * I, V>>> && ...);
+   }(std::make_index_sequence<glz::tuple_size_v<std::decay_t<decltype(std::declval<Obj>().value)>> / 2>{});
+
+   template <class Obj>
+   consteval void check_beve_obj_keys()
+   {
+      static_assert(beve_obj_keys_are_strings<Obj>,
+                    "BEVE glz::obj and glz::obj_copy keys must be strings. Convert other keys to strings, or "
+                    "write a map (e.g. std::map<int, T>) for a numeric-keyed object.");
+   }
 }

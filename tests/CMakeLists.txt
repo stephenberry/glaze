@@ -105,6 +105,7 @@ add_subdirectory(wrapper_rejection)
 add_subdirectory(custom_getter_rejection)
 add_subdirectory(c_string_rejection)
 add_subdirectory(variant_ambiguity_rejection)
+add_subdirectory(beve_obj_key_rejection)
 
 # simple_float_test runs exhaustive tests over all 2^32 float values
 # Disabled by default - run via dedicated CI workflow in Release mode
