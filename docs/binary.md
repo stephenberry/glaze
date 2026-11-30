@@ -430,7 +430,7 @@ std::chrono::milliseconds decoded{};
 glz::read_beve(decoded, buffer); // decoded.count() == 12345
 ```
 
-Because the encoding is the numeric `rep`, durations also work as numeric BEVE map and pair keys (e.g. `std::map<std::chrono::seconds, V>`), producing the same wire form as the equivalent rep-keyed container. See [std::chrono Support](./chrono.md#durations) for the full cross-format behavior.
+Because the encoding is the numeric `rep`, durations with an integer `rep` also work as BEVE map and pair keys (e.g. `std::map<std::chrono::seconds, V>`), producing the same wire form as the equivalent rep-keyed container. A floating-point `rep` cannot be a key; see [Keys That Are Not Strings or Integers](#keys-that-are-not-strings-or-integers). See [std::chrono Support](./chrono.md#durations) for the full cross-format behavior.
 
 ## Untagged Binary
 
@@ -573,9 +573,9 @@ struct glz::meta<ModuleID> {
 };
 ```
 
-### Keys That Are Not Strings or Numbers
+### Keys That Are Not Strings or Integers
 
-BEVE object keys must be strings or numbers, because the object header declares one key type for every key and the keys themselves carry no header. A key type that does not reduce to a string or number (for example a struct with several members) fails to compile with a `static_assert`. The same applies to the first type of a `std::pair` and to ranges of pairs.
+BEVE object keys must be strings or integers, because the object header declares one key type for every key (string, signed integer, or unsigned integer) and the keys themselves carry no header. A key type that does not reduce to a string or integer fails to compile with a `static_assert`. This includes floating-point keys (`std::map<double, T>`, a `glz::meta` wrapper over a `double`, `std::chrono::duration<double>`), `std::complex` keys, `bool` keys, and structs with several members. The same applies to the first type of a `std::pair` and to ranges of pairs, so `std::vector<std::pair<double, double>>` is rejected too: use a struct or `std::tuple` for the elements instead.
 
 To serialize such a container, specialize `glz::to` and `glz::from` for it and choose the wire layout yourself. For example, write the map as an array of key/value structs:
 
