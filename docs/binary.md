@@ -573,6 +573,8 @@ struct glz::meta<ModuleID> {
 };
 ```
 
+Wrappers nest: a key whose `glz::meta` value is another wrapped type (for example `&Session::module` where `module` is a `ModuleID`) resolves through every level, including any `glz::cast`, to the innermost type. That type decides the key encoding, so a key that nests down to an integer is written with the integer key header, and one that nests down to a `double` is rejected as described below.
+
 ### Keys That Are Not Strings or Integers
 
 BEVE object keys must be strings or integers, because the object header declares one key type for every key (string, signed integer, or unsigned integer) and the keys themselves carry no header. A key type that does not reduce to a string or integer fails to compile with a `static_assert`. This includes floating-point keys (`std::map<double, T>`, a `glz::meta` wrapper over a `double`, `std::chrono::duration<double>`), `std::complex` keys, `bool` keys, and structs with several members. The same applies to the first type of a `std::pair` and to ranges of pairs, so `std::vector<std::pair<double, double>>` is rejected too: use a struct or `std::tuple` for the elements instead.

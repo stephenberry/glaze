@@ -6,9 +6,9 @@
 // integer. A floating-point or complex key has no type to declare, so its raw bytes would be written
 // under an integer or string header and read back as a different value. A bool key has no type to
 // declare either. The cases cover each way a key type resolves to one of these (directly, through
-// glz::meta, glz::cast, an enum's underlying type, a duration's rep, a count-based time point's rep)
-// and each container shape that writes keys (maps, pairs, ranges of pairs). Reads are covered for
-// each container shape.
+// glz::meta at any nesting depth, glz::cast, an enum's underlying type, a duration's rep, a
+// count-based time point's rep) and each container shape that writes keys (maps, pairs, ranges of
+// pairs). Reads are covered for each container shape.
 //
 // What must keep compiling (integer, enum, string, and glz::meta-wrapped integer keys) is covered in
 // beve_test.
@@ -46,6 +46,18 @@ struct glz::meta<cast_price_t>
    static constexpr auto value = glz::cast<&cast_price_t::value, double>;
 };
 
+struct nested_price_t
+{
+   price_t inner{};
+   auto operator<=>(const nested_price_t&) const = default;
+};
+
+template <>
+struct glz::meta<nested_price_t>
+{
+   static constexpr auto value = &nested_price_t::inner;
+};
+
 enum class flag_t : bool { no, yes };
 
 #if defined(GLZ_REJECT_CASE_FLOAT_MAP_KEY)
@@ -67,6 +79,8 @@ using tested_t = std::vector<std::pair<double, double> >;
 using tested_t = std::map<price_t, int>;
 #elif defined(GLZ_REJECT_CASE_CAST_KEY)
 using tested_t = std::map<cast_price_t, int>;
+#elif defined(GLZ_REJECT_CASE_NESTED_META_KEY)
+using tested_t = std::map<nested_price_t, int>;
 #elif defined(GLZ_REJECT_CASE_DURATION_KEY)
 using tested_t = std::map<std::chrono::duration<double>, int>;
 #elif defined(GLZ_REJECT_CASE_TIME_POINT_KEY)
