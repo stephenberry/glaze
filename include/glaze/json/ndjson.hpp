@@ -46,10 +46,16 @@ namespace glz
    //
    // A null-terminated buffer stops on the trailing '\0' sentinel. A non-null-terminated buffer has
    // no sentinel, so bound the scan on it != end.
+   //
+   // An empty buffer may have no sentinel either: a default constructed std::string_view has a null
+   // data(). Check for it first, so empty input reads as no records instead of loading through null.
    template <auto Opts>
    GLZ_ALWAYS_INLINE void skip_record_separators(is_context auto& ctx, auto& it, auto& end) noexcept
    {
       if constexpr (Opts.null_terminated) {
+         if (it == end) {
+            return;
+         }
          while (true) {
             if (*it == '\n') {
                ++it;
