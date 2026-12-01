@@ -109,6 +109,13 @@ namespace
       "7.1e-46",
       "7e-46",
       "1e-46",
+      // float midpoints and near-midpoints that exercise double-rounding boundaries
+      "1.271586640427813e-7",
+      "-1.271586640427813e-7",
+      "5.004108734130859375e2",
+      "7.038531E-26",
+      "1.05460764025830025e-28",
+      "16777217",
       // more significant digits than a 64-bit mantissa holds
       "9007199254740993",
       "0.1000000000000000055511151231257827021181583404541015625",
