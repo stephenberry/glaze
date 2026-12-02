@@ -1385,4 +1385,62 @@ suite staging_type_tests = [] {
    };
 };
 
+// A member meta<T>::skip keeps out of the object's output or input must not be reachable through a path of its own.
+struct skipped_account
+{
+   std::string name = "alice";
+   std::string password_hash = "secret-hash";
+   int role = 0;
+};
+
+template <>
+struct glz::meta<skipped_account>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return key == "password_hash" || (key == "role" && ctx.op == operation::parse);
+   }
+};
+
+struct skipped_service
+{
+   skipped_account account{};
+};
+
+suite skipped_member_tests = [] {
+   using namespace test_helpers;
+
+   "skipped_member_has_no_endpoint"_test = [] {
+      glz::registry server{};
+      skipped_service service{};
+      server.on(service);
+
+      auto response = call_json(server, {"/account"});
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(response.body == R"({"name":"alice","role":0})") << response.body;
+
+      response = call_json(server, {"/account/password_hash"});
+      expect(response.header.ec == glz::error_code::method_not_found) << response.body;
+      expect(response.body.find("secret-hash") == std::string::npos) << response.body;
+
+      response = call_json(server, {"/account/password_hash"}, std::string{"replaced"});
+      expect(response.header.ec == glz::error_code::method_not_found) << response.body;
+      expect(service.account.password_hash == "secret-hash");
+
+      response = call_json(server, {"/account/role"}, 1);
+      expect(response.header.ec == glz::error_code::method_not_found) << response.body;
+      expect(service.account.role == 0);
+
+      // The object's own endpoint still applies the skip rules
+      response = call_json(server, {"/account"}, glz::generic{{"name", "bob"}, {"role", 2}});
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(service.account.name == "bob");
+      expect(service.account.role == 0);
+
+      response = call_json(server, {"/account/name"});
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(response.body == R"("bob")") << response.body;
+   };
+};
+
 int main() { return 0; }
