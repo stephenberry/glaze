@@ -10451,6 +10451,71 @@ suite generic_array_into_typed_array_elements = [] {
    };
 };
 
+// A member that fails to read has to fail the whole read. The map and pair readers used to carry
+// on, and a value type resolved by trying alternatives (a variant, so glz::generic too) clears
+// ctx.error before each attempt, so a later member that parsed erased the failure.
+suite beve_map_member_error_propagation = [] {
+   "a failed member value fails the map read"_test = [] {
+      // object, 3 members: "a" -> 0x01 (a number header with no payload), "b" -> true, "c" -> null
+      const std::string buffer("\x03\x0c\x04\x61\x01\x04\x62\x18\x04\x63\x00", 11);
+
+      std::map<std::string, glz::generic> m{};
+      expect(bool(glz::read_beve(m, buffer)));
+
+      // beve_to_json reads the same bytes and rejects them
+      std::string json{};
+      expect(bool(glz::beve_to_json(buffer, json)));
+   };
+
+   "a failed member key fails the map read"_test = [] {
+      // object, 3 members "a", "b", "c", where the first key declares more bytes than remain
+      const std::string buffer("\x03\x0c\x01\x61\x18\x04\x62\x18\x04\x63\x00", 11);
+
+      std::map<std::string, glz::generic> m{};
+      expect(bool(glz::read_beve(m, buffer)));
+   };
+
+   "a failed pair key fails the read"_test = [] {
+      // object, 1 member, where the key declares more bytes than remain
+      const std::string buffer("\x03\x04\x01\x61\x18", 5);
+
+      std::pair<std::string, glz::generic> p{};
+      expect(bool(glz::read_beve(p, buffer)));
+   };
+
+   "well-formed maps and pairs are unchanged"_test = [] {
+      std::map<std::string, glz::generic> m{};
+      m["a"] = glz::generic{1.0};
+      m["b"] = glz::generic{std::string{"hi"}};
+      std::string buffer{};
+      expect(not glz::write_beve(m, buffer));
+
+      std::map<std::string, glz::generic> out{};
+      expect(not glz::read_beve(out, buffer));
+      expect(out.size() == 2);
+      expect(glz::write_json(out) == glz::write_json(m));
+
+      const std::pair<std::string, glz::generic> pair{"k", glz::generic{true}};
+      buffer.clear();
+      expect(not glz::write_beve(pair, buffer));
+
+      std::pair<std::string, glz::generic> pair_out{};
+      expect(not glz::read_beve(pair_out, buffer));
+      expect(pair_out.first == "k");
+      expect(glz::write_json(pair_out) == glz::write_json(pair));
+
+      std::map<uint16_t, glz::generic> keyed{};
+      keyed[7] = glz::generic{2.0};
+      buffer.clear();
+      expect(not glz::write_beve(keyed, buffer));
+
+      std::map<uint16_t, glz::generic> keyed_out{};
+      expect(not glz::read_beve(keyed_out, buffer));
+      expect(keyed_out.size() == 1);
+      expect(glz::write_json(keyed_out) == glz::write_json(keyed));
+   };
+};
+
 int main()
 {
    trace.begin("binary_test");
