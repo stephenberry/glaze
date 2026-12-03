@@ -42,6 +42,9 @@ sudo apt-get install libasio-dev
 # Arch Linux
 sudo pacman -S asio
 
+# openSUSE
+sudo zypper install asio-devel
+
 # vcpkg
 vcpkg install asio
 
@@ -85,6 +88,9 @@ sudo apt-get install libboost-system-dev
 
 # Arch Linux
 sudo pacman -S boost
+
+# openSUSE
+sudo zypper install boost-devel
 
 # vcpkg
 vcpkg install boost-asio
@@ -243,6 +249,9 @@ sudo apt-get install libssl-dev
 
 # Arch Linux
 sudo pacman -S openssl
+
+# openSUSE
+sudo zypper install libopenssl-devel
 
 # vcpkg
 vcpkg install openssl
