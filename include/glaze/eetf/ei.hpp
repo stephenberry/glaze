@@ -1,5 +1,7 @@
 #pragma once
 
+#include <ranges>
+
 #include <ei.h>
 
 #include "defs.hpp"
@@ -8,7 +10,6 @@
 #include <glaze/concepts/container_concepts.hpp>
 #include <glaze/core/common.hpp>
 #include <glaze/core/context.hpp>
-#include <ranges>
 
 namespace glz
 {
@@ -35,37 +36,38 @@ namespace glz
       struct LittleEndian
       {};
 
-      template <class V, typename Endian = LittleEndian>
-         requires std::is_integral_v<V>
-      V read(is_context auto&& ctx, auto&& it, auto&& end)
+      template <typename Endian = BigEndian>
+      struct reader
       {
-         if (check_invalid_offset(ctx, it, end, sizeof(V))) return {};
+         template <int_t V>
+         static void read(V&& v, is_context auto&& ctx, auto&& it, auto&& end)
+         {
+            if (check_invalid_offset(ctx, it, end, sizeof(V))) return;
 
-         V v{};
-         if constexpr (std::is_same_v<Endian, LittleEndian>) {
-            std::memcpy(&v, it, sizeof(V));
-         }
-         else {
-            const auto dst = std::views::counted(reinterpret_cast<std::uint8_t*>(&v), sizeof(V));
-            const auto view = std::views::counted(reinterpret_cast<const uint8_t*>(it), sizeof(V));
-            std::copy(std::ranges::rbegin(view), std::ranges::rend(view), std::ranges::begin(dst));
-         }
-
-         return v;
-      }
-
-      template <class V, typename Endian = LittleEndian>
-         requires std::is_integral_v<V>
-      V reada(auto&& ctx, auto&& it, auto&& end)
-      {
-         auto v = read<V, Endian>(ctx, it, end);
-         if (bool(ctx.error)) {
-            return {};
+            if constexpr (std::is_same_v<Endian, BigEndian>) {
+               const auto dst = std::views::counted(reinterpret_cast<std::uint8_t*>(&v), sizeof(V));
+               const auto view = std::views::counted(reinterpret_cast<const uint8_t*>(it), sizeof(V));
+               std::copy(std::ranges::rbegin(view), std::ranges::rend(view), std::ranges::begin(dst));
+            }
+            else {
+               std::memcpy(&v, it, sizeof(V));
+            }
          }
 
-         std::advance(it, sizeof(V));
-         return v;
-      }
+         template <int_t V>
+         static void reada(V&& v, auto&& ctx, auto&& it, auto&& end)
+         {
+            read<V>(v, ctx, it, end);
+            if (bool(ctx.error)) {
+               return;
+            }
+
+            std::advance(it, sizeof(V));
+         }
+      };
+
+      using lereader = reader<LittleEndian>;
+      using bereader = reader<BigEndian>;
 
       template <class F, is_context Ctx, class It0, class It1>
       GLZ_ALWAYS_INLINE void decode_impl(F&& func, Ctx&& ctx, It0&& it, It1&& end)
@@ -182,76 +184,91 @@ namespace glz
       {
          type_extract(is_context auto&& ctx, auto&& it, auto&& end) : sz{0}, off_{sizeof(uint8_t)}
          {
-            type = static_cast<eetf_tag>(read<uint8_t>(ctx, it, end));
+            std::uint8_t t;
+            lereader::read(t, ctx, it, end);
             if (bool(ctx.error)) {
                return;
             }
+            type = static_cast<eetf_tag>(t);
 
             auto next = it + off_;
             switch (type) {
-            case SMALL_ATOM:
-            case SMALL_ATOM_UTF8:
-               type = ATOM_UTF8;
+            case eetf_tag::SMALL_ATOM:
+            case eetf_tag::SMALL_ATOM_UTF8:
+               type = eetf_tag::ATOM_UTF8;
                [[fallthrough]];
-            case SMALL_TUPLE:
-               sz = read<uint8_t>(ctx, next, end);
-               off_ += sizeof(uint8_t);
+            case eetf_tag::SMALL_TUPLE: {
+               std::uint8_t o;
+               lereader::read(o, ctx, next, end);
+               sz = o;
+               off_ += sizeof(std::uint8_t);
                break;
+            }
 
-            case ATOM_UTF8:
-               type = ATOM;
+            case eetf_tag::ATOM_UTF8:
+               type = eetf_tag::ATOM;
                [[fallthrough]];
-            case ATOM:
-            case STRING:
-               sz = read<uint16_t, detail::BigEndian>(ctx, next, end);
-               off_ += sizeof(uint16_t);
+            case eetf_tag::ATOM:
+            case eetf_tag::STRING: {
+               std::uint16_t o;
+               bereader::read(o, ctx, next, end);
+               sz = o;
+               off_ += sizeof(std::uint16_t);
+               break;
+            }
+
+            case eetf_tag::FLOAT_NEW:
+               type = eetf_tag::FLOAT;
                break;
 
-            case FLOAT:
-            case FLOAT_NEW:
-               type = FLOAT;
+            case eetf_tag::LARGE_TUPLE:
+            case eetf_tag::LIST:
+            case eetf_tag::MAP:
+            case eetf_tag::BINARY:
+            case eetf_tag::BIT_BINARY: {
+               std::uint32_t o;
+               bereader::read(o, ctx, next, end);
+               sz = o;
+               off_ += sizeof(std::uint32_t);
+               break;
+            }
+
+            case eetf_tag::SMALL_BIG: {
+               std::uint8_t o;
+               lereader::read(o, ctx, next, end);
+               sz = o;
+               off_ += sizeof(std::uint8_t);
+               break;
+            }
+
+            case eetf_tag::LARGE_BIG: {
+               std::uint32_t o;
+               bereader::read(o, ctx, next, end);
+               sz = o;
+               off_ += sizeof(std::uint32_t);
+               break;
+            }
+
+
+            case eetf_tag::INTEGER:
+            case eetf_tag::SMALL_INTEGER:
+            case eetf_tag::NIL:
                break;
 
-            case LARGE_TUPLE:
-            case LIST:
-            case MAP:
-            case BINARY:
-            case BIT_BINARY:
-               sz = read<uint32_t, detail::BigEndian>(ctx, next, end);
-               off_ += sizeof(uint32_t);
-               break;
-
-            case SMALL_BIG:
-               sz = read<uint8_t, detail::BigEndian>(ctx, next, end);
-               off_ += sizeof(uint8_t);
-               break;
-
-            case LARGE_BIG:
-               sz = read<uint32_t, detail::BigEndian>(ctx, next, end);
-               off_ += sizeof(uint32_t);
-               break;
-
-            case NEW_PID:
-               type = PID;
-               break;
-            case V4_PORT:
-            case NEW_PORT:
-               type = PORT;
-               break;
-            case NEWER_REFERENCE:
-               type = NEW_REFERENCE;
-               break;
-
-            case INTEGER:
-            case SMALL_INTEGER:
-            case NEW_REFERENCE:
-            case PORT:
-            case PID:
-            case NIL:
-            case EXPORT:
-            case REFERENCE:
-            case NEW_FUN:
-            case FUN:
+            case eetf_tag::FLOAT: // unsupported string float format (yet)
+            case eetf_tag::NEW_PID:
+            case eetf_tag::V4_PORT:
+            case eetf_tag::NEW_PORT:
+            case eetf_tag::NEWER_REFERENCE:
+            case eetf_tag::PORT:
+            case eetf_tag::PID:
+            case eetf_tag::EXPORT:
+            case eetf_tag::NEW_REFERENCE:
+            case eetf_tag::REFERENCE:
+            case eetf_tag::NEW_FUN:
+            case eetf_tag::FUN:
+            default:
+               ctx.error = error_code::feature_not_supported;
                break;
             }
          }
@@ -282,20 +299,19 @@ namespace glz
             if (check_invalid_offset(ctx, it, end, sz)) return;
 
             const auto s = std::min<std::size_t>(max_utf8_atom_len - 1, sz);
-            char buffer[max_utf8_atom_len]{0};
+            char buffer[max_utf8_atom_len];
             std::char_traits<char>::copy(buffer, it, s);
-            const std::size_t len = std::char_traits<char>::length(buffer);
-            if (value.size() < len) {
+            if (value.size() < s) {
                if constexpr (resizable<Dst>) {
-                  value.resize(len);
+                  value.resize(s);
                }
                else {
                   ctx.error = error_code::constraint_violated;
                   return;
                }
             }
-            std::char_traits<char>::copy(value.data(), buffer, len);
-            std::advance(it, len);
+            std::char_traits<char>::copy(value.data(), buffer, s);
+            std::advance(it, s);
          }
          else if (eetf::is_string(type)) {
             if (check_invalid_offset(ctx, it, end, sz)) return;
@@ -357,7 +373,8 @@ namespace glz
    template <class It0, class It1>
    [[nodiscard]] GLZ_ALWAYS_INLINE bool decode_version(is_context auto&& ctx, It0&& it, It1&& end)
    {
-      const uint8_t v = detail::reada<uint8_t>(ctx, it, end);
+      std::uint8_t v;
+      detail::lereader::reada(v, ctx, it, end);
       if (bool(ctx.error)) [[unlikely]] {
          return false;
       }
@@ -382,58 +399,97 @@ namespace glz
       std::advance(it, index);
    }
 
-   template <num_t T, class... Args>
-   GLZ_ALWAYS_INLINE void decode_number(T&& value, Args&&... args) noexcept
+   template <num_t T, is_context Ctx, class It0, class It1>
+   GLZ_ALWAYS_INLINE void decode_number(T&& value, Ctx&& ctx, It0&& it, It1&& end) noexcept
    {
+      std::size_t sz;
+      const auto type = get_type(sz, ctx, it, end, true);
+      if (bool(ctx.error)) [[unlikely]] {
+         return;
+      }
+
       using V = std::remove_cvref_t<T>;
+
+      if (type == eetf_tag::FLOAT) {
+         std::uint64_t v;
+         detail::bereader::reada(v, ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         if constexpr (std::floating_point<V>) {
+            if constexpr (sizeof(V) == sizeof(std::uint64_t))
+               std::memcpy(&value, &v, sizeof(v));
+            else
+               ctx.error = error_code::elements_not_convertible_to_design;
+         }
+         else {
+            value = static_cast<V>(v);
+         }
+         return;
+      } else if (type == eetf_tag::INTEGER) {
+         std::uint32_t v;
+         detail::bereader::reada(v, ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         value = static_cast<V>(v);
+      } else if (type == eetf_tag::SMALL_INTEGER) {
+         std::uint8_t v;
+         detail::lereader::reada(v, ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         value = static_cast<V>(v);
+      }
+
       // Cast the scratch value through V (the decayed value type), never T. T is a forwarding
       // reference, so static_cast<T>(v) forms a reference cast that fails to compile when the
       // scratch type (long / long long) is a distinct type of the same width as V -- e.g. on
       // platforms where int64_t is long long while long is also 64-bit (macOS/LLP64-style).
-      if constexpr (std::floating_point<V>) {
-         double v;
-         detail::decode_impl([&](const char* buf, int* index) { return ei_decode_double(buf, index, &v); },
-                             std::forward<Args>(args)...);
-         value = static_cast<V>(v);
-      }
-      else {
-         if constexpr (sizeof(V) > sizeof(long)) {
-            if constexpr (std::is_signed_v<V>) {
-               long long v;
-               detail::decode_impl([&](const char* buf, int* index) { return ei_decode_longlong(buf, index, &v); },
-                                   std::forward<Args>(args)...);
-               value = static_cast<V>(v);
-            }
-            else {
-               unsigned long long v;
-               detail::decode_impl([&](const char* buf, int* index) { return ei_decode_ulonglong(buf, index, &v); },
-                                   std::forward<Args>(args)...);
-               value = static_cast<V>(v);
-            }
-         }
-         else {
-            if constexpr (std::is_signed_v<V>) {
-               long v;
-               detail::decode_impl([&](const char* buf, int* index) { return ei_decode_long(buf, index, &v); },
-                                   std::forward<Args>(args)...);
-               value = static_cast<V>(v);
-            }
-            else {
-               unsigned long v;
-               detail::decode_impl([&](const char* buf, int* index) { return ei_decode_ulong(buf, index, &v); },
-                                   std::forward<Args>(args)...);
-               value = static_cast<V>(v);
-            }
-         }
-      }
+      // if constexpr (std::floating_point<V>) {
+      //    double v;
+      //    detail::decode_impl([&](const char* buf, int* index) { return ei_decode_double(buf, index, &v); },
+      //                        std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+      //    value = static_cast<V>(v);
+      // }
+      // else {
+      // if constexpr (sizeof(V) > sizeof(long)) {
+      //    if constexpr (std::is_signed_v<V>) {
+      //       long long v;
+      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_longlong(buf, index, &v); },
+      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+      //       value = static_cast<V>(v);
+      //    }
+      //    else {
+      //       unsigned long long v;
+      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_ulonglong(buf, index, &v); },
+      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+      //       value = static_cast<V>(v);
+      //    }
+      // }
+      // else {
+      //    if constexpr (std::is_signed_v<V>) {
+      //       long v;
+      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_long(buf, index, &v); },
+      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+      //       value = static_cast<V>(v);
+      //    }
+      //    else {
+      //       unsigned long v;
+      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_ulong(buf, index, &v); },
+      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+      //       value = static_cast<V>(v);
+      //    }
+      // }
+      // }
    }
 
    template <has_size V, is_context Ctx, class It0, class It1>
    GLZ_ALWAYS_INLINE void decode_token(V&& value, Ctx&& ctx, It0&& it, It1&& end)
    {
-      size_t sz;
+      std::size_t sz;
       const auto type = get_type(sz, ctx, it, end, true);
-      if (bool(ctx.error)) {
+      if (bool(ctx.error)) [[unlikely]] {
          return;
       }
 
@@ -546,6 +602,9 @@ namespace glz
       // handle elang list endings
       // TODO get flag from decode header?
       const auto t = get_type(arity, ctx, it, end);
+      if (bool(ctx.error)) [[unlikely]] {
+         return;
+      }
       if (t == eetf_tag::NIL) {
          skip_term(ctx, it, end);
       }
@@ -556,7 +615,7 @@ namespace glz
    {
       std::size_t sz{};
       const auto type = get_type(sz, ctx, it, end);
-      if (bool(ctx.error)) {
+      if (bool(ctx.error)) [[unlikely]] {
          return;
       }
 

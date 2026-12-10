@@ -19,7 +19,8 @@ namespace glz::eetf
          bool value{false};
 
          template <class T>
-         constexpr in_impl(const T& val) : value{(val == N) || in_impl<std::integer_sequence<eetf_tag, Vs...>>(val).value}
+         constexpr in_impl(const T& val)
+            : value{(static_cast<eetf_tag>(val) == N) || in_impl<std::integer_sequence<eetf_tag, Vs...>>(val).value}
          {}
       };
 
@@ -29,7 +30,7 @@ namespace glz::eetf
          bool value{false};
 
          template <class T>
-         constexpr in_impl(const T& val) : value{val == N}
+         constexpr in_impl(const T& val) : value{static_cast<eetf_tag>(val) == N}
          {}
       };
 
