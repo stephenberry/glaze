@@ -4,8 +4,7 @@
 // glz:header std=<algorithm>
 // glz:header std=<concepts>
 // glz:header std=<cstddef>
-// glz:header std=<iterator>
-// glz:header std=<optional>
+// glz:header std=<cstdint>
 // glz:header std=<string>
 // glz:header std=<string_view>
 // glz:header std=<type_traits>
@@ -13,14 +12,9 @@ export module glaze.util.validate;
 
 import std;
 
-import glaze.util.dump;
-import glaze.util.string_literal;
-
 import glaze.concepts.container_concepts;
-
-import glaze.core.write_chars;
-import glaze.core.opts;
-import glaze.core.context;
+import glaze.util.itoa;
+import glaze.util.string_literal;
 
 using std::size_t;
 using std::uint8_t;
@@ -159,60 +153,47 @@ namespace glz
       }
 
       export inline std::string generate_error_string(const std::string_view error, const source_info& info,
-                                                     const std::string_view filename = "")
+                                                      const std::string_view filename = "")
       {
-         std::string b{};
-         b.resize(error.size() + info.context.size() + filename.size() + 128);
-         size_t ix{};
+         // Use the small integer converter directly. Importing the generic dump helpers'
+         // conditional noexcept expressions here can crash Clang 22 and 23 in format_error.
+         std::string result;
+         result.reserve(error.size() + info.context.size() + filename.size() + 128);
+         const auto append_number = [&](const std::uint64_t value) {
+            char digits[20];
+            const auto end = glz::to_chars(digits, value);
+            result.append(digits, static_cast<size_t>(end - digits));
+         };
 
-         if (not filename.empty()) {
-            dump_not_empty(filename, b, ix);
-            dump(':', b, ix);
+         if (!filename.empty()) {
+            result.append(filename);
+            result.push_back(':');
          }
 
-         glz::context ctx{};
-
-         // Diagnostic numbers (index/line/column) are always formatted with size-optimized
-         // integer conversion: error formatting is never a throughput path, and this keeps
-         // glz::format_error from pulling in the 40 KB integer table regardless of the
-         // optimization level used elsewhere in the program.
          // Line numbers start at 1, so line 0 means the location is unknown.
          if (info.line == 0) {
-            dump("index ", b, ix);
-            write_chars::op<opts_size{}>(info.index, ctx, b, ix);
-            dump(": ", b, ix);
-            dump_maybe_empty(error, b, ix);
+            result.append("index ");
+            append_number(info.index);
          }
          else {
-            write_chars::op<opts_size{}>(info.line, ctx, b, ix);
-            dump(':', b, ix);
-            write_chars::op<opts_size{}>(info.column, ctx, b, ix);
-            dump(": ", b, ix);
-            dump_maybe_empty(error, b, ix);
-            dump('\n', b, ix);
-            if (info.front_truncation) {
-               if (info.rear_truncation) {
-                  dump("...", b, ix);
-                  dump_maybe_empty(info.context, b, ix);
-                  dump("...\n   ", b, ix);
-               }
-               else {
-                  dump("...", b, ix);
-                  dump_maybe_empty(info.context, b, ix);
-                  dump("\n   ", b, ix);
-               }
-            }
-            else {
-               dump("   ", b, ix);
-               dump_maybe_empty(info.context, b, ix);
-               dump("\n   ", b, ix);
-            }
-            dumpn(' ', info.column - 1 - info.front_truncation, b, ix);
-            dump('^', b, ix);
+            append_number(info.line);
+            result.push_back(':');
+            append_number(info.column);
          }
+         result.append(": ");
+         result.append(error);
 
-         b.resize(ix);
-         return b;
+         if (info.line != 0) {
+            result.append(info.front_truncation ? "\n..." : "\n   ");
+            result.append(info.context);
+            if (info.front_truncation && info.rear_truncation) {
+               result.append("...");
+            }
+            result.append("\n   ");
+            result.append(info.column - 1 - info.front_truncation, ' ');
+            result.push_back('^');
+         }
+         return result;
       }
    }
 }

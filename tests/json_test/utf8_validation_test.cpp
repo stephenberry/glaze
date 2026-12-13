@@ -6,10 +6,22 @@
 // much of this file sweeps byte offsets: a bug in cross-register carry or in the padded tail block
 // only shows up when a sequence straddles a boundary the host happens to use.
 
+#if defined(__EMSCRIPTEN__)
+#include <array>
+#include <cstdio>
+#include <initializer_list>
+#include <map>
+#include <random>
+#include <vector>
+
+#include <glaze/glaze.hpp>
+#include "ut/ut.hpp"
+#else
 import std;
 
 import glaze;
 import ut;
+#endif
 
 using std::uint8_t;
 using std::uint32_t;

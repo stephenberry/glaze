@@ -1,3 +1,9 @@
+cmake_minimum_required(VERSION 4.5)
+project(glaze_fuzzing LANGUAGES CXX)
+
+# The fuzzers and exhaustive tests consume the generated headers.
+set(GLAZE_GENERATE_HEADERS ON)
+add_subdirectory(.. glaze)
 
 # this library provides main() for compilers that do not have libfuzzer (everyone except clang)
 # so the source code is compiled regardless of compiler, which prevents code rot.
@@ -66,8 +72,11 @@ create_fuzztest(json_roundtrip_string)
 create_fuzztest(json_with_comments)
 create_fuzztest(jsonb_reflection)
 create_fuzztest(yaml_generic)
-create_fuzztest(repe_registry)
-create_fuzztest(jsonrpc_registry)
+glaze_setup_asio()
+foreach(testname IN ITEMS repe_registry jsonrpc_registry)
+    create_fuzztest(${testname})
+    target_link_libraries(fuzz_${testname} PRIVATE glaze::asio)
+endforeach()
 
 macro(create_exhaustive_test testname)
     add_executable(${testname} ${testname}.cpp)

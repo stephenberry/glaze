@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -86,19 +87,20 @@ jobs:
     - name: Test
       run: ctest --output-on-failure --test-dir "$GITHUB_WORKSPACE/build"
 
-  clang19:
+  clang:
     runs-on: ubuntu-26.04
 
     strategy:
       fail-fast: false
       matrix:
+        clang: [23]
         build_type: [Debug, Release]
         std: [23]
 
     env:
-      CC: clang-19
-      CXX: clang++-19
-      LLVM_VERSION: 19
+      CC: clang-${{matrix.clang}}
+      CXX: clang++-${{matrix.clang}}
+      LLVM_VERSION: ${{matrix.clang}}
 
     steps:
     - uses: actions/checkout@v7
@@ -106,7 +108,7 @@ jobs:
     - name: Install Clang
       uses: ./.github/actions/install-clang
       with:
-        version: 19
+        version: ${{matrix.clang}}
 
     - name: Configure CMake
       run: |
@@ -115,7 +117,7 @@ jobs:
           -DCMAKE_CXX_STANDARD=${{matrix.std}} \
           -DCMAKE_C_COMPILER=${{env.CC}} \
           -DCMAKE_CXX_COMPILER=${{env.CXX}} \
-          -DCMAKE_CXX_STDLIB_MODULES_JSON=/usr/lib/llvm-19/lib/libc++.modules.json \
+          -DCMAKE_CXX_STDLIB_MODULES_JSON=/usr/lib/llvm-${{matrix.clang}}/lib/libc++.modules.json \
           -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
           -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi" \
           -Dglaze_DISABLE_ALWAYS_INLINE=ON \

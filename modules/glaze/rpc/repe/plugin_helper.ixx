@@ -31,7 +31,8 @@ export namespace glz::repe
    // Thread-local response buffer for plugin implementations
    // Note: This buffer grows as needed but does not shrink during the thread's lifetime
 
-#if !defined(GLZ_BUILDING_MODULES)
+   // Clang 22 on ELF also emits the buffer and its initialiser in importing translation units.
+#if !defined(GLZ_BUILDING_MODULES) || (defined(__clang__) && __clang_major__ == 22 && defined(__ELF__))
    inline
 #endif
    thread_local std::string plugin_response_buffer;

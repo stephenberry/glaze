@@ -18,6 +18,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -219,6 +220,7 @@ jobs:
         run: |
           set -euo pipefail
           source /tmp/emsdk/emsdk_env.sh
+          python3 tools/glz_generate_headers.py --include-root build/include
           # Both configurations escape with SWAR: Glaze has no WASM escape helper. Pinning the
           # backend in the same compile that builds the suite means a toolchain change that quietly
           # drops SIMD128 fails to build, rather than running the scalar path twice and passing.
@@ -228,7 +230,7 @@ jobs:
             em++ -std=c++23 -O2 $flags \
               -DGLZ_EXPECT_DETECTED=$label -DGLZ_EXPECT_UTF8_VALIDATION=$label \
               -DGLZ_EXPECT_STRING_ESCAPE=SWAR \
-              -I include -I tests \
+              -I build/include -I tests \
               tests/json_test/utf8_validation_test.cpp \
               -o /tmp/utf8_wasm.js -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1 -sTOTAL_STACK=8MB
             node /tmp/utf8_wasm.js

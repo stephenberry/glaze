@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # TODO: todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        clang: [19]
+        clang: [23]
         build_type: [Debug]
         std: [23]
 

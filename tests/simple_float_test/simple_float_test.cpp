@@ -767,7 +767,7 @@ inline exact_decimal to_exact_decimal(uint64_t odd, int exp2)
    }
 
    exact_decimal result{std::to_string(limbs.back()), (exp2 >= 0) ? 0 : exp2};
-   for (size_t i = limbs.size() - 1; i-- > 0;) {
+   for (std::size_t i = limbs.size() - 1; i-- > 0;) {
       const std::string limb = std::to_string(limbs[i]);
       result.digits += std::string(9 - limb.size(), '0') + limb;
    }

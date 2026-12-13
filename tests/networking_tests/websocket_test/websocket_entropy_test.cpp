@@ -1,3 +1,9 @@
+// Declare aligned operator new before importing libc++ on Clang 22 (llvm/llvm-project#184957).
+// Remove once Clang 22 is no longer supported
+#if defined(__clang__) && __clang_major__ == 22
+#include <new>
+#endif
+
 import std;
 
 import glaze.base64;
