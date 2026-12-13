@@ -20,6 +20,7 @@ target_sources(glaze_glaze
     FILE_SET CXX_MODULES
     FILES
       modules/glaze/glaze.ixx
+      modules/glaze/forward.ixx
       modules/glaze/json.ixx
       modules/glaze/jsonb.ixx
       modules/glaze/cbor.ixx
@@ -139,6 +140,7 @@ target_sources(glaze_glaze
     modules/glaze/util/progress_bar.ixx
     modules/glaze/util/key_transformers.ixx
     modules/glaze/util/memory_pool.ixx
+    modules/glaze/util/murmur.ixx
     modules/glaze/util/uuid.ixx
     modules/glaze/util/zmij.ixx
 )
@@ -288,12 +290,32 @@ target_sources(glaze_glaze
     modules/glaze/beve/write.ixx
 )
 
+# eetf
+if(glaze_EETF_FORMAT)
+  target_sources(glaze_glaze
+    PUBLIC
+      FILE_SET CXX_MODULES
+      FILES
+        modules/glaze/eetf.ixx
+        modules/glaze/eetf/cmp.ixx
+        modules/glaze/eetf/defs.ixx
+        modules/glaze/eetf/eetf_to_json.ixx
+        modules/glaze/eetf/ei.ixx
+        modules/glaze/eetf/opts.ixx
+        modules/glaze/eetf/read.ixx
+        modules/glaze/eetf/types.ixx
+        modules/glaze/eetf/wrappers.ixx
+        modules/glaze/eetf/write.ixx
+  )
+endif()
+
 # file
 target_sources(glaze_glaze
   PUBLIC
     FILE_SET CXX_MODULES
     FILES
     modules/glaze/file/file_ops.ixx
+    modules/glaze/file/file_watch.ixx
     modules/glaze/file/raw_or_file.ixx
     modules/glaze/file/read_directory.ixx
     modules/glaze/file/write_directory.ixx

@@ -1,13 +1,37 @@
-#pragma once
+// Glaze Library
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/write.hpp"
+// glz:header std=<cstddef>
+// glz:header std=<cstdint>
+// glz:header std=<string>
+// glz:header std=<tuple>
+// glz:header std=<type_traits>
+// glz:header std=<utility>
+// glz:header std=<variant>
+export module glaze.eetf.write;
 
-#include "defs.hpp"
-#include "ei.hpp"
-#include "glaze/core/buffer_traits.hpp"
-#include "glaze/core/chrono.hpp"
-#include "glaze/core/reflect.hpp"
-#include "glaze/core/write.hpp"
-#include "glaze/util/variant.hpp"
-#include "opts.hpp"
+import std;
+
+import glaze.concepts.container_concepts;
+import glaze.core.buffer_traits;
+import glaze.core.chrono;
+import glaze.core.common;
+import glaze.core.context;
+import glaze.core.opts;
+import glaze.core.reflect;
+import glaze.core.tuple;
+import glaze.core.write;
+import glaze.eetf.defs;
+import glaze.eetf.ei;
+import glaze.eetf.opts;
+import glaze.reflection.to_tuple;
+import glaze.util.expected;
+import glaze.util.for_each;
+import glaze.util.string_literal;
+import glaze.util.tuple;
+import glaze.util.variant;
+
+#include "glaze/util/inline.hpp"
 
 using std::uint8_t;
 using std::size_t;
@@ -320,14 +344,14 @@ namespace glz
       // empty for compilation error if use unsupported value type
    };
 
-   template <uint8_t layout = glz::eetf::map_layout, write_supported<EETF> T, output_buffer Buffer>
+   export template <uint8_t layout = glz::eetf::map_layout, write_supported<EETF> T, output_buffer Buffer>
    [[nodiscard]] error_ctx write_term(T&& value, Buffer&& buffer) noexcept
    {
       return write<eetf::eetf_opts{.format = EETF, .layout = layout}>(std::forward<T>(value),
                                                                       std::forward<Buffer>(buffer));
    }
 
-   template <uint8_t layout = glz::eetf::map_layout, write_supported<EETF> T, raw_buffer Buffer>
+   export template <uint8_t layout = glz::eetf::map_layout, write_supported<EETF> T, raw_buffer Buffer>
    [[nodiscard]] expected<size_t, error_ctx> write_term(T&& value, Buffer&& buffer) noexcept
    {
       // Unpack explicitly: converting error_ctx to expected<size_t> goes through operator bool, which reports
@@ -340,11 +364,10 @@ namespace glz
       return ec.count;
    }
 
-   template <write_supported<EETF> T>
+   export template <write_supported<EETF> T>
    [[nodiscard]] expected<std::string, error_ctx> write_term(T&& value) noexcept
    {
       return write<eetf::eetf_opts{.format = EETF}>(std::forward<T>(value));
    }
 
 } // namespace glz
-

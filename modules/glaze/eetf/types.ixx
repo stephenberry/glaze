@@ -1,16 +1,22 @@
-#pragma once
+// Glaze Library
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/types.hpp"
+// glz:header std=<compare>
+// glz:header std=<cstddef>
+// glz:header std=<string>
+module;
 
 #include <ei.h>
 
-#include <array>
-#include <cstdint>
-#include <string>
+export module glaze.eetf.types;
 
-#include "cmp.hpp"
+import std;
+
+import glaze.eetf.cmp;
 
 using std::size_t;
 
-namespace glz::eetf
+export namespace glz::eetf
 {
    struct tag_atom
    {};

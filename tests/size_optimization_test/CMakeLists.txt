@@ -8,6 +8,10 @@ target_compile_features(glz_size_modules PUBLIC cxx_std_23)
 target_compile_options(glz_size_modules PRIVATE "$<TARGET_PROPERTY:glaze_glaze,COMPILE_OPTIONS>")
 target_compile_definitions(glz_size_modules PRIVATE GLZ_BUILDING_MODULES PUBLIC GLZ_DEFAULT_OPTIMIZATION_SIZE)
 target_link_libraries(glz_size_modules PRIVATE glaze::asio)
+if(glaze_EETF_FORMAT)
+  target_link_libraries(glz_size_modules PUBLIC Erlang::EI)
+  target_compile_definitions(glz_size_modules PUBLIC GLZ_ENABLE_EETF)
+endif()
 
 # Compile-time wiring checks for the default optimization level seam, built in BOTH modes:
 # the normal default, and the size default (GLZ_DEFAULT_OPTIMIZATION_SIZE). The static_asserts

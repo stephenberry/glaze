@@ -1,29 +1,14 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/forward.hpp"
+// glz:header std=<cstdint>
+export module glaze.forward;
 
-// Lightweight forward declarations of Glaze's customization points.
-//
-// Include this header alone when you need to specialize glz::meta,
-// glz::to<Format, T>, glz::from<Format, T>, or construct glz::custom_t in
-// widely-included user headers. It pulls in no Glaze internals and only
-// <cstdint> from the standard library, so it's cheap to include broadly and
-// lets user code defer inclusion of the full Glaze headers (glaze/glaze.hpp,
-// glaze/json.hpp, glaze/core/common.hpp) to the translation units that
-// actually call read/write.
-//
-// Builders like glz::object(...), glz::array(...), and glz::enumerate(...),
-// along with the full definitions of glz::meta and the per-format glz::to /
-// glz::from specializations, live in glaze/core/meta.hpp, glaze/core/common.hpp,
-// and the respective format headers. glz::custom_t is fully defined below.
-//
-// For the same lightweight-header pattern applied to glz::generic, see
-// glaze/json/generic_fwd.hpp.
+import std;
 
-#pragma once
+export import glaze.core.meta_fwd;
 
-#include <cstdint>
-
-namespace glz
+export namespace glz
 {
    // Format identifiers.
    // Built-in formats are < 65536; user-defined formats may use 65536..2^32-1.
@@ -90,10 +75,6 @@ namespace glz
    inline constexpr bool format_is_binary<MSGPACK> = true;
    template <>
    inline constexpr bool format_is_binary<EETF> = true;
-
-   // Reflection metadata customization point.
-   template <class T>
-   struct meta;
 
    // Per-(format, type) serializer/deserializer specializations.
    // Primary templates are left incomplete so that the write_supported /

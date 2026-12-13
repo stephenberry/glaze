@@ -1,15 +1,33 @@
-#pragma once
+// Glaze Library
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/ei.hpp"
+// glz:header std=<algorithm>
+// glz:header std=<concepts>
+// glz:header std=<cstddef>
+// glz:header std=<cstdint>
+// glz:header std=<iterator>
+// glz:header std=<string>
+// glz:header std=<type_traits>
+// glz:header std=<utility>
+// glz:header std=<vector>
+module;
 
 #include <ei.h>
 
-#include <glaze/concepts/container_concepts.hpp>
-#include <glaze/core/common.hpp>
-#include <glaze/core/context.hpp>
+export module glaze.eetf.ei;
 
-#include "defs.hpp"
-#include "types.hpp"
+import std;
 
-namespace glz
+import glaze.concepts.container_concepts;
+import glaze.core.context;
+import glaze.core.opts;
+import glaze.eetf.types;
+
+#include "glaze/util/inline.hpp"
+
+using std::size_t;
+
+export namespace glz
 {
 
    template <class Ctx, class It0, class It1>

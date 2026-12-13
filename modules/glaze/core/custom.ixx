@@ -11,6 +11,8 @@ export module glaze.core.custom;
 
 import std;
 
+export import glaze.forward;
+
 import glaze.core.context;
 import glaze.core.opts;
 import glaze.core.read;
@@ -222,9 +224,6 @@ export namespace glz::detail
 
 namespace glz
 {
-   export template <class T, class From, class To>
-   struct custom_t;
-
    template <uint32_t Format, class T>
       requires(is_specialization_v<T, custom_t>)
    struct from<Format, T>
@@ -299,22 +298,6 @@ namespace glz
          return opts_wrapper_t<V, OptsMemPtr>{val.*MemPtr};
       };
    }
-
-   // custom_t allows a user to register member functions, std::function members, and member variables
-   // to implement custom reading and writing
-   export template <class T, class From, class To>
-   struct custom_t final
-   {
-      static constexpr auto glaze_reflect = false;
-      using from_t = From;
-      using to_t = To;
-      T& val;
-      From from;
-      To to;
-   };
-
-   export template <class T, class From, class To>
-   custom_t(T&, From, To) -> custom_t<T, From, To>;
 
    template <auto From, auto To>
    constexpr auto custom_impl() noexcept

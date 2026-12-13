@@ -1,11 +1,19 @@
-#pragma once
+// Glaze Library
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/wrappers.hpp"
+// glz:header std=<type_traits>
+export module glaze.eetf.wrappers;
 
-#include <glaze/core/custom.hpp>
+import std;
 
-#include "opts.hpp"
-#include "read.hpp"
-#include "types.hpp"
-#include "write.hpp"
+import glaze.core.common;
+import glaze.core.context;
+import glaze.core.custom;
+import glaze.core.opts;
+import glaze.eetf.read;
+import glaze.eetf.types;
+import glaze.eetf.write;
+import glaze.util.type_traits;
 
 namespace glz
 {
@@ -24,7 +32,7 @@ namespace glz
       }
    };
 
-   template <class T>
+   export template <class T>
    struct atom_as_string_t
    {
       static constexpr bool glaze_wrapper = true;
@@ -63,6 +71,6 @@ namespace glz
    }
 
    // Read and write atoms as string
-   template <auto MemPtr>
-   constexpr auto atom_as_string = aas_impl<MemPtr>();
+   export template <auto MemPtr>
+   inline constexpr auto atom_as_string = aas_impl<MemPtr>();
 }

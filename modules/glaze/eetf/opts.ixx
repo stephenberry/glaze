@@ -1,8 +1,17 @@
-#pragma once
+// Glaze Library
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/opts.hpp"
+// glz:header std=<cstdint>
+export module glaze.eetf.opts;
 
-#include "glaze/core/opts.hpp"
+import std;
 
-namespace glz
+import glaze.core.opts;
+
+using std::uint8_t;
+using std::uint32_t;
+
+export namespace glz
 {
    namespace eetf
    {

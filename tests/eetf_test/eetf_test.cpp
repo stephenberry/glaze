@@ -1,24 +1,19 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
 
-#define UT_RUN_TIME_ONLY
+#include <ei.h>
 
-#include <array>
-#include <cstdint>
-#include <format>
-#include <map>
-#include <string>
-#include <variant>
+import std;
 
-#include "glaze/eetf/eetf_to_json.hpp"
-#include "glaze/eetf/read.hpp"
-#include "glaze/eetf/wrappers.hpp"
-#include "glaze/eetf/write.hpp"
+import glaze.eetf;
 import glaze.json.read;
+import glaze.json.write;
 import glaze.trace;
 import glaze.tests.scratch_directory;
 import ut;
 
+using std::int32_t;
+using std::size_t;
 using std::uint8_t;
 using std::uint64_t;
 
@@ -316,7 +311,7 @@ suite etf_tests = [] {
       std::string buffer{};
       expect(not glz::write_term(v, buffer));
 
-      // can't parse into std::variant (see comment in eetf/read.cpp)
+      // can't parse into std::variant (see comment in eetf/read.ixx)
       Doubles res;
       expect(not glz::read_term(res, buffer));
       expect(res == std::get<Doubles>(v));

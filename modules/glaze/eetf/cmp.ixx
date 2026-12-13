@@ -1,8 +1,12 @@
-#pragma once
+// Glaze Library
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/cmp.hpp"
+// glz:header std=<utility>
+export module glaze.eetf.cmp;
 
-#include <utility>
+import std;
 
-#include "glaze/concepts/container_concepts.hpp"
+import glaze.concepts.container_concepts;
 
 namespace glz::eetf
 {
@@ -37,10 +41,10 @@ namespace glz::eetf
 
    } // namespace detail
 
-   template <typename T>
+   export template <typename T>
    using in = detail::in_impl<T>;
 
-   namespace cmp
+   export namespace cmp
    {
 
       template <template <class> class Op, int... Vs, typename T>
@@ -49,6 +53,6 @@ namespace glz::eetf
          return Op<std::integer_sequence<int, Vs...>>(val).value;
       }
 
-   };
+   } // namespace cmp
 
-} // namespace erlterm
+} // namespace glz::eetf

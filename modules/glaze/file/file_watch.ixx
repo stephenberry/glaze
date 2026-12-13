@@ -1,18 +1,20 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/file/file_watch.hpp"
+// glz:header std=<atomic>
+// glz:header std=<chrono>
+// glz:header std=<filesystem>
+// glz:header std=<future>
+// glz:header std=<memory>
+// glz:header std=<stdexcept>
+// glz:header std=<string>
+// glz:header std=<thread>
+// glz:header std=<utility>
+export module glaze.file.file_watch;
 
-#pragma once
+import std;
 
-#include <atomic>
-#include <chrono>
-#include <filesystem>
-#include <future>
-#include <memory>
-#include <stdexcept>
-#include <thread>
-#include <utility>
-
-namespace glz
+export namespace glz
 {
    struct thread_handler final
    {

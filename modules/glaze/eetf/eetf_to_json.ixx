@@ -1,15 +1,36 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/eetf_to_json.hpp"
+// glz:header std=<cstddef>
+// glz:header std=<cstdint>
+// glz:header std=<iterator>
+// glz:header std=<string_view>
+module;
 
-#pragma once
+#include <ei.h>
 
-#include <cstdint>
-#include <cstring>
+export module glaze.eetf.eetf_to_json;
 
-#include "glaze/base64/base64.hpp"
-#include "glaze/eetf/ei.hpp"
-#include "glaze/eetf/opts.hpp"
-#include "glaze/json/write.hpp"
+import std;
+
+import glaze.base64;
+import glaze.beve.header;
+import glaze.concepts.container_concepts;
+import glaze.core.context;
+import glaze.core.opts;
+import glaze.eetf.defs;
+import glaze.eetf.ei;
+import glaze.eetf.opts;
+import glaze.eetf.types;
+import glaze.json.write;
+import glaze.util.dump;
+import glaze.util.string_literal;
+
+#include "glaze/util/inline.hpp"
+
+using std::uint8_t;
+using std::uint32_t;
+using std::size_t;
 
 namespace glz
 {
@@ -324,7 +345,7 @@ namespace glz
       }
    } // namespace detail
 
-   template <auto Opts = eetf::eetf_opts{}, contiguous EETFBuffer, class JSONBuffer>
+   export template <auto Opts = eetf::eetf_opts{}, contiguous EETFBuffer, class JSONBuffer>
       requires has_value_type<EETFBuffer> && (sizeof(typename EETFBuffer::value_type) == sizeof(char))
    [[nodiscard]] inline error_ctx eetf_to_json(const EETFBuffer& term, JSONBuffer& out)
    {

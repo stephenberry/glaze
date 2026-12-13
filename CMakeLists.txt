@@ -84,6 +84,20 @@ set_property(TARGET ${PROJECT_NAME}_${PROJECT_NAME} PROPERTY EXPORT_NAME glaze)
 target_compile_features(glaze_glaze ${GLAZE_LIB_TYPE} cxx_std_23)
 include(cmake/glaze-asio.cmake)
 
+option(glaze_EETF_FORMAT "Enable Erlang external term format parsing" OFF)
+
+if(glaze_EETF_FORMAT)
+  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+  find_package(Erlang REQUIRED)
+  target_link_libraries(
+    glaze_glaze
+    ${GLAZE_LIB_TYPE}
+      Erlang::EI
+      Erlang::Erlang
+  )
+  target_compile_definitions(glaze_glaze ${GLAZE_LIB_TYPE} GLZ_ENABLE_EETF)
+endif(glaze_EETF_FORMAT)
+
 if(GLAZE_GENERATE_HEADERS)
   include(cmake/generate-headers.cmake)
 else()
@@ -119,20 +133,6 @@ option(glaze_BUILD_EXAMPLES "Build GLAZE examples" OFF)
 if(glaze_BUILD_EXAMPLES)
   add_subdirectory(examples)
 endif()
-
-option(glaze_EETF_FORMAT "Enable Erlang external term format parsing" OFF) # TODO: Convert
-
-if(glaze_EETF_FORMAT)
-  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-  find_package(Erlang REQUIRED)
-  target_link_libraries(
-    glaze_glaze
-    INTERFACE
-      Erlang::EI
-      Erlang::Erlang
-  )
-  target_compile_definitions(glaze_glaze INTERFACE GLZ_ENABLE_EETF)
-endif(glaze_EETF_FORMAT)
 
 option(glaze_ENABLE_SSL "Enable SSL/TLS support for HTTPS servers" OFF)
 

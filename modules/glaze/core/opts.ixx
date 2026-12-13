@@ -13,6 +13,8 @@ export module glaze.core.opts;
 
 import std;
 
+export import glaze.forward;
+
 import glaze.core.context;
 import glaze.core.optimization_level;
 
@@ -26,69 +28,6 @@ using std::size_t;
 
 export namespace glz
 {
-   template <std::uint32_t Format, class T>
-   inline constexpr bool top_level_supported = true;
-
-   // Formats
-   // Built in formats must be less than 65536
-   // User defined formats can be 65536 to 4294967296
-   inline constexpr uint32_t INVALID = 0;
-   inline constexpr uint32_t BEVE = 1;
-   inline constexpr uint32_t CBOR = 2; // RFC 8949 - Concise Binary Object Representation
-   inline constexpr uint32_t JSONB = 3; // SQLite JSONB binary JSON format - https://sqlite.org/jsonb.html
-   inline constexpr uint32_t BSON = 4; // MongoDB BSON 1.1 - https://bsonspec.org/spec.html
-   inline constexpr uint32_t JSON = 10;
-   inline constexpr uint32_t JSON_PTR = 20;
-   inline constexpr uint32_t MSGPACK = 30;
-   inline constexpr uint32_t NDJSON = 100; // new line delimited JSON
-   inline constexpr uint32_t TOML = 400;
-   inline constexpr uint32_t YAML = 450;
-   inline constexpr uint32_t STENCIL = 500;
-   inline constexpr uint32_t MUSTACHE = 501;
-   inline constexpr uint32_t CSV = 10000;
-   inline constexpr uint32_t EETF = 20000;
-
-   // Protocol formats
-   inline constexpr uint32_t REPE = 30000;
-   inline constexpr uint32_t REST = 30100;
-   inline constexpr uint32_t JSONRPC = 30200;
-
-   // Whether a format's reader can refill from an input stream mid-parse, and so read a document
-   // larger than the buffer window. The binary readers cannot: each sees one window and stops at
-   // its edge. Reading a longer document through such a format fails with
-   // error_code::streaming_unsupported rather than silently returning what fit.
-   //
-   // This is a property of the reader, not of the format's grammar. A user-defined format that
-   // gives its reader refill points specializes this.
-   template <uint32_t Format>
-   inline constexpr bool format_supports_streaming = false;
-
-   template <>
-   inline constexpr bool format_supports_streaming<JSON> = true;
-
-   // The NDJSON reader refills between records. A single record still has to fit in the window,
-   // since nothing refills inside one; a record that does not reports streaming_unsupported.
-   template <>
-   inline constexpr bool format_supports_streaming<NDJSON> = true;
-
-   // Whether a format's documents may contain zero bytes. glz::read rejects a null-terminated C string
-   // for such a format, since strlen would truncate it. A user-defined binary format specializes this.
-   template <std::uint32_t Format>
-   inline constexpr bool format_is_binary = false;
-
-   template <>
-   inline constexpr bool format_is_binary<BEVE> = true;
-   template <>
-   inline constexpr bool format_is_binary<CBOR> = true;
-   template <>
-   inline constexpr bool format_is_binary<JSONB> = true;
-   template <>
-   inline constexpr bool format_is_binary<BSON> = true;
-   template <>
-   inline constexpr bool format_is_binary<MSGPACK> = true;
-   template <>
-   inline constexpr bool format_is_binary<EETF> = true;
-
    // layout
    inline constexpr uint8_t rowwise = 0;
    inline constexpr uint8_t colwise = 1;
@@ -1692,20 +1631,6 @@ export namespace glz
 
 export namespace glz
 {
-   template <uint32_t Format = INVALID, class T = void>
-   struct to;
-
-   template <uint32_t Format = INVALID, class T = void>
-   struct from;
-
-   // Note: specified and is_specified are defined in glaze/core/traits.hpp
-
-   template <uint32_t Format = INVALID, class T = void>
-   struct to_partial;
-
-   template <uint32_t Format = INVALID>
-   struct skip_value;
-
    template <class T, uint32_t Format>
    concept write_supported =
       requires { to<Format, std::remove_cvref_t<T>>{}; } && top_level_supported<Format, std::remove_cvref_t<T>>;
@@ -1713,17 +1638,6 @@ export namespace glz
    template <class T, uint32_t Format>
    concept read_supported =
       requires { from<Format, std::remove_cvref_t<T>>{}; } && top_level_supported<Format, std::remove_cvref_t<T>>;
-
-   // These templates save typing by determining the core type used to select the proper to/from specialization
-   // Long term I would like to remove these detail indirections.
-
-   template <uint32_t Format>
-   struct parse
-   {};
-
-   template <uint32_t Format>
-   struct serialize
-   {};
 
    // Default context type for a format.
    // Formats that need a richer context (e.g. YAML) specialize this.
@@ -1735,10 +1649,6 @@ export namespace glz
 
    template <uint32_t Format>
    using format_context_t = typename format_context<Format>::type;
-
-   template <uint32_t Format>
-   struct serialize_partial
-   {};
 
    // Preset options for size-optimized builds (embedded systems)
    struct opts_size : opts

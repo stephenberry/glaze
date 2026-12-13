@@ -1,20 +1,22 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/util/murmur.hpp"
+// glz:header std=<bit>
+// glz:header std=<cstddef>
+// glz:header std=<cstdint>
+// glz:header std=<cstring>
+// glz:header std=<string>
+// glz:header std=<string_view>
+export module glaze.util.murmur;
 
-#pragma once
-
-#include <bit>
-#include <cstdint>
-#include <cstring>
-#include <string>
-#include <string_view>
+import std;
 
 // Modified from: https://en.wikipedia.org/wiki/MurmurHash
 
 using std::uint32_t;
 using std::size_t;
 
-namespace glz
+export namespace glz
 {
    constexpr uint32_t to_uint32(const auto* bytes) noexcept
    {

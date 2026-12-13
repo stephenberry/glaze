@@ -1,13 +1,37 @@
-#pragma once
+// Glaze Library
+// For the license information refer to glaze.ixx
+// glz:header path="glaze/eetf/read.hpp"
+// glz:header std=<cstddef>
+// glz:header std=<cstdint>
+// glz:header std=<iterator>
+// glz:header std=<tuple>
+// glz:header std=<type_traits>
+// glz:header std=<utility>
+export module glaze.eetf.read;
 
-#include <glaze/core/chrono.hpp>
-#include <glaze/core/context.hpp>
-#include <glaze/core/read.hpp>
-#include <glaze/core/reflect.hpp>
+import std;
 
-#include "defs.hpp"
-#include "ei.hpp"
-#include "opts.hpp"
+import glaze.beve.header;
+import glaze.concepts.container_concepts;
+import glaze.core.chrono;
+import glaze.core.common;
+import glaze.core.context;
+import glaze.core.opts;
+import glaze.core.read;
+import glaze.core.reflect;
+import glaze.core.tuple;
+import glaze.eetf.defs;
+import glaze.eetf.ei;
+import glaze.eetf.opts;
+import glaze.eetf.types;
+import glaze.reflection.to_tuple;
+import glaze.util.compare;
+import glaze.util.expected;
+import glaze.util.for_each;
+import glaze.util.string_literal;
+import glaze.util.tuple;
+
+#include "glaze/util/inline.hpp"
 
 using std::uint8_t;
 using std::size_t;
@@ -68,7 +92,7 @@ namespace glz
       };
 
       template <auto Opts, is_context Ctx, class It0, class It1>
-      static auto make_term_iterator(Ctx&& ctx, It0&& it, It1&& end)
+      auto make_term_iterator(Ctx&& ctx, It0&& it, It1&& end)
       {
          using fi = field_iterator<Ctx, It0, It1>;
          const auto tag = get_type(ctx, it);
@@ -438,13 +462,13 @@ namespace glz
    // But this approach can (and would) add a place for errors - because underlying data can hold "similar" types in
    // EETF terms
 
-   template <uint8_t layout = glz::eetf::map_layout, read_supported<EETF> T, class Buffer>
+   export template <uint8_t layout = glz::eetf::map_layout, read_supported<EETF> T, class Buffer>
    [[nodiscard]] inline error_ctx read_term(T&& value, Buffer&& buffer) noexcept
    {
       return read<eetf::eetf_opts{.format = EETF, .layout = layout}>(value, std::forward<Buffer>(buffer));
    }
 
-   template <uint8_t layout = glz::eetf::map_layout, read_supported<EETF> T, is_buffer Buffer>
+   export template <uint8_t layout = glz::eetf::map_layout, read_supported<EETF> T, is_buffer Buffer>
    [[nodiscard]] expected<T, error_ctx> read_term(Buffer&& buffer) noexcept
    {
       T value{};
@@ -458,4 +482,3 @@ namespace glz
    }
 
 } // namespace glz
-
