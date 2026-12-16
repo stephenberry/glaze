@@ -148,8 +148,10 @@ namespace glz
       template <class InputIt>
       void insert(InputIt first, InputIt last)
       {
-         if (first == last) return;
-         data_.reserve(data_.size() + std::distance(first, last));
+         // Only a multi-pass range can be measured: std::distance would consume a single-pass range
+         if constexpr (std::forward_iterator<InputIt>) {
+            data_.reserve(data_.size() + static_cast<size_type>(std::distance(first, last)));
+         }
          for (; first != last; ++first) {
             insert(*first);
          }
