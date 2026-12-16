@@ -1398,6 +1398,43 @@ suite non_trivial_element_tests = [] {
       expect(w == strings{str('b'), str('b'), str('a'), str('b')});
    };
 
+   "erase"_test = [] {
+      strings v{str('a'), str('b'), str('c'), str('d')};
+      auto it = v.erase(v.begin() + 1);
+      expect(it == v.begin() + 1);
+      expect(v == strings{str('a'), str('c'), str('d')});
+
+      v.erase(v.end() - 1);
+      expect(v == strings{str('a'), str('c')});
+
+      strings w{str('a'), str('b'), str('c'), str('d')};
+      it = w.erase(w.begin() + 1, w.begin() + 3);
+      expect(it == w.begin() + 1);
+      expect(w == strings{str('a'), str('d')});
+
+      w.erase(w.begin(), w.end());
+      expect(w.empty());
+
+      strings x{str('a'), str('b'), str('a'), str('c')};
+      expect(glz::erase(x, str('a')) == 2u);
+      expect(x == strings{str('b'), str('c')});
+      expect(glz::erase_if(x, [](const std::string& e) { return e == str('c'); }) == 1u);
+      expect(x == strings{str('b')});
+   };
+
+   "copy_and_move_without_assignment"_test = [] {
+      using entry = std::pair<const std::string, int>;
+      inplace_vector<entry, 4> src;
+      src.emplace_back(str('a'), 1);
+      src.emplace_back(str('b'), 2);
+
+      inplace_vector<entry, 4> copy = src;
+      expect(copy.size() == 2u && copy[0].first == str('a') && copy[1].second == 2);
+
+      inplace_vector<entry, 4> moved = std::move(copy);
+      expect(moved.size() == 2u && moved[1].first == str('b'));
+   };
+
    "swap_different_sizes"_test = [] {
       strings a{str('a')};
       strings b{str('x'), str('y'), str('z')};
@@ -1405,7 +1442,7 @@ suite non_trivial_element_tests = [] {
       expect(a == strings{str('x'), str('y'), str('z')});
       expect(b == strings{str('a')});
 
-      swap(a, b);
+      glz::swap(a, b);
       expect(a == strings{str('a')});
       expect(b == strings{str('x'), str('y'), str('z')});
 

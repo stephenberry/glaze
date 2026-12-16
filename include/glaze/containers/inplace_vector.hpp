@@ -91,8 +91,9 @@ namespace glz
             }
          }
 
-         // Replaces the contents with the n elements starting at first. Live elements are assigned over and the
-         // remainder is constructed or destroyed. Pass move iterators to move the source elements.
+         // Replaces the contents with the n elements starting at first, for the assignment operators. Live elements are
+         // assigned over and the remainder is constructed or destroyed. Pass move iterators to move the source
+         // elements.
          template <class InputIt>
          constexpr void assign_n(InputIt first, size_type n)
          {
@@ -125,7 +126,9 @@ namespace glz
          constexpr inplace_vector_base(const inplace_vector_base& other)
             requires(!std::is_trivially_copyable_v<T>)
          {
-            assign_n(other.begin(), other.storage_size());
+            // Construct directly: copy construction must not require T to be assignable
+            std::uninitialized_copy_n(other.begin(), other.storage_size(), this->data_ptr());
+            set_storage_size(other.storage_size());
          }
 
          // Trivially copyable move constructor
@@ -139,7 +142,9 @@ namespace glz
                                                                              std::is_nothrow_move_constructible_v<T>)
             requires(!std::is_trivially_copyable_v<T>)
          {
-            assign_n(std::make_move_iterator(other.begin()), other.storage_size());
+            // Construct directly: move construction must not require T to be assignable
+            std::uninitialized_copy_n(std::make_move_iterator(other.begin()), other.storage_size(), this->data_ptr());
+            set_storage_size(other.storage_size());
             other.clear();
          }
 
@@ -353,62 +358,30 @@ namespace glz
          constexpr reference unchecked_push_back(T&& x) { return *try_push_back(std::move(x)); }
 
          // Erase operations
-         constexpr iterator erase(const_iterator position)
-         {
-            size_type pos_idx = position - cbegin();
-
-            // Destroy element at position
-            std::destroy_at(this->data_ptr() + pos_idx);
-
-            if constexpr (std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>) {
-               if (pos_idx < storage_size() - 1) {
-                  std::memmove(this->data_ptr() + pos_idx, this->data_ptr() + pos_idx + 1,
-                               (storage_size() - pos_idx - 1) * sizeof(T));
-               }
-            }
-            else {
-               // Move elements after position one position to the left
-               for (size_type i = pos_idx; i < storage_size() - 1; ++i)
-                  this->data_ptr()[i] = std::move(this->data_ptr()[i + 1]);
-
-               // Destroy the last element that was moved from
-               std::destroy_at(this->data_ptr() + storage_size() - 1);
-            }
-
-            set_storage_size(storage_size() - 1);
-
-            return begin() + pos_idx;
-         }
+         constexpr iterator erase(const_iterator position) { return erase(position, position + 1); }
 
          constexpr iterator erase(const_iterator first, const_iterator last)
          {
-            size_type first_idx = first - cbegin();
-            size_type last_idx = last - cbegin();
-            size_type count = last_idx - first_idx;
-
+            const auto first_idx = static_cast<size_type>(first - cbegin());
+            const auto last_idx = static_cast<size_type>(last - cbegin());
+            const size_type count = last_idx - first_idx;
             if (count == 0) return begin() + first_idx;
 
-            // Destroy elements in range [first, last)
-            for (size_type i = first_idx; i < last_idx; ++i) std::destroy_at(this->data_ptr() + i);
-
+            const size_type old_size = storage_size();
             if constexpr (std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>) {
-               if (last_idx < storage_size()) {
+               if (last_idx < old_size) {
                   std::memmove(this->data_ptr() + first_idx, this->data_ptr() + last_idx,
-                               (storage_size() - last_idx) * sizeof(T));
+                               (old_size - last_idx) * sizeof(T));
                }
             }
             else {
-               // Move elements after last count positions to the left
-               for (size_type i = first_idx; i < storage_size() - count; ++i)
-                  this->data_ptr()[i] = std::move(this->data_ptr()[i + count]);
-
-               // Destroy the last elements that were moved from
-               for (size_type i = storage_size() - count; i < storage_size(); ++i)
-                  std::destroy_at(this->data_ptr() + i);
+               // Shift the tail left over the erased elements, then destroy the moved-from leftovers at the end.
+               // Every element stays alive until it is destroyed exactly once.
+               std::move(begin() + last_idx, end(), begin() + first_idx);
+               destroy_range(old_size - count, old_size);
             }
 
-            set_storage_size(storage_size() - count);
-
+            set_storage_size(old_size - count);
             return begin() + first_idx;
          }
 
