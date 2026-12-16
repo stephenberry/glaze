@@ -69,8 +69,11 @@ namespace glz
       {
          static constexpr auto hash = glz::hash<T>();
          auto p = get(path);
-         if (p.first && p.second == hash) {
-            return static_cast<T*>(p.first);
+         if (p.first) {
+            if (p.second == hash) {
+               return static_cast<T*>(p.first);
+            }
+            error = "mismatching types, requested: " + std::string(glz::name_v<T>);
          }
          return nullptr;
       }
