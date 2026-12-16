@@ -142,6 +142,25 @@ void tests()
       expect(f.value()(7, 2) == 14);
    };
 
+   "failed lookup does not poison later lookups"_test = [&] {
+      expect(io->get<int>("/does_not_exist") == nullptr);
+      expect(!io->last_error().empty());
+
+      auto* x = io->get<int>("/x");
+      expect(x != nullptr);
+      expect(*x == 7);
+      expect(io->last_error().empty());
+
+      expect(!io->get_fn<int>("/does_not_exist").has_value());
+      auto func = io->get_fn<std::function<int()>>("/func");
+      expect(func.has_value());
+      expect(func.value()() == 5);
+
+      expect(!io->call<int>("/does_not_exist").has_value());
+      expect(io->call<int>("/func").value() == 5);
+      expect(io->last_error().empty());
+   };
+
    "bool type name"_test = [] {
       {
          std::string_view b = glz::name_v<bool>;

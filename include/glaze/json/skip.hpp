@@ -340,6 +340,9 @@ namespace glz
                return;
             }
          }
+         // Bare tokens (numbers, true, false, null) are consumed one character at a time, so a
+         // delimiter only ends the value once at least one such character has been consumed.
+         bool started = false;
          while (true) {
             switch (*it) {
             case '{':
@@ -374,11 +377,19 @@ namespace glz
             case ',':
             case '}':
             case ']':
+               // A delimiter ends a bare token, but a value cannot start with one. Treating a
+               // leading delimiter as a value let malformed documents such as {"a":1,"z":}
+               // be skipped successfully.
+               if (!started) {
+                  ctx.error = error_code::syntax_error;
+                  return;
+               }
                break;
             case '\0':
                ctx.error = error_code::unexpected_end;
                return;
             default: {
+               started = true;
                ++it;
                if constexpr (not Opts.null_terminated) {
                   if (it == end) [[unlikely]] {

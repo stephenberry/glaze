@@ -1229,4 +1229,25 @@ suite ordered_small_map_tests = [] {
 #endif
 };
 
+suite ordered_small_map_bloom_tests = [] {
+   "no duplicate key after erase invalidates the index"_test = [] {
+      glz::ordered_small_map<int> map;
+      for (int i = 0; i < 20; ++i) {
+         map[std::to_string(i)] = i;
+      }
+      for (int i = 0; i < 12; ++i) {
+         expect(map.erase(std::to_string(i)) == 1);
+      }
+      expect(map.size() == 8);
+
+      // Erasing invalidates the index but leaves the bloom filter populated; inserting back at
+      // the linear-search size and then growing used to append a duplicate.
+      map["fresh"] = 1;
+      map["fresh"] = 2;
+      expect(map.size() == 9);
+      expect(map.count("fresh") == 1);
+      expect(map["fresh"] == 2);
+   };
+};
+
 int main() { return 0; }

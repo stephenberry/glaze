@@ -22,6 +22,7 @@ namespace glz
    [[nodiscard]] inline auto get_view_json(contiguous auto&& buffer)
    {
       static constexpr auto S = chars<JsonPointer>;
+      static_assert(glz::detail::valid_json_pointer(S), "a JSON pointer must be empty or start with '/' and escape '~' as ~0 or ~1");
       static constexpr auto tokens = split_json_ptr<S>();
       static constexpr auto N = tokens.size();
 
@@ -299,6 +300,10 @@ namespace glz
       // Empty pointer means return the whole document
       if (json_ptr.empty()) {
          return result_t{span_t{it, end}};
+      }
+
+      if (!detail::valid_json_pointer(json_ptr)) [[unlikely]] {
+         return result_t{unexpected(error_ctx{0, error_code::invalid_json_pointer})};
       }
 
       sv remaining_ptr = json_ptr;

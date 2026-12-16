@@ -323,6 +323,16 @@ suite factories = [] {
       expect(glz::get<1>(t) == 7);
    };
 
+   "tuple_cat accepts lvalue tuples"_test = [] {
+      auto a = glz::tuple{1, 2};
+      auto t = glz::tuple_cat(a, a);
+      static_assert(std::same_as<decltype(t), glz::tuple<int, int, int, int>>);
+      expect(glz::get<0>(t) == 1);
+      expect(glz::get<1>(t) == 2);
+      expect(glz::get<2>(t) == 1);
+      expect(glz::get<3>(t) == 2);
+   };
+
    "convert"_test = [] {
       struct target
       {

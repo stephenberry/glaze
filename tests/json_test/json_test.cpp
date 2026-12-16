@@ -2585,6 +2585,20 @@ suite json_pointer = [] {
       expect(glz::get_if<char>(thing, "/thing_ptr/a") == nullptr);
       expect(glz::get<double>(thing, "/thing_ptr/c").has_value() == false);
       expect(glz::get_if<double>(thing, "/thing_ptr/c") == nullptr);
+
+      // Float-keyed maps resolve through the same pointer syntax
+      std::map<double, int> double_map{{1.5, 42}, {-2.25, -7}};
+      expect(glz::get<int>(double_map, "/1.5").value().get() == 42);
+      expect(glz::get<int>(double_map, "/-2.25").value().get() == -7);
+      expect(!glz::get<int>(double_map, "/3.5").has_value());
+
+      std::map<float, int> float_map{{0.5f, 3}};
+      expect(glz::get<int>(float_map, "/0.5").value().get() == 3);
+
+      // A type mismatch is reported as get_wrong_type, not as a missing path
+      auto wrong_type = glz::get<int>(thing, "/thing_ptr/b");
+      expect(!wrong_type.has_value());
+      expect(wrong_type.error().ec == glz::error_code::get_wrong_type);
    };
 
    "set"_test = [] {
@@ -10904,6 +10918,25 @@ suite bitset = [] {
    };
 };
 
+// libc++ has no long double std::to_chars overload, so writing long double JSON is not
+// supported there (it is on libstdc++ and MSVC, including 12-byte long double on i386).
+#if !defined(_LIBCPP_VERSION)
+suite long_double_buffer_tests = [] {
+   "long double writes into fixed size buffers"_test = [] {
+      {
+         char buffer[64]{};
+         expect(not glz::write_json(3.5L, buffer));
+         expect(std::string_view{buffer} == "3.5");
+      }
+      {
+         std::array<char, 64> buffer{};
+         expect(not glz::write_json(3.5L, buffer));
+         expect(std::string_view{buffer.data()} == "3.5");
+      }
+   };
+};
+#endif
+
 // MinGW defines __STDCPP_FLOAT128_T__ but its <charconv> has no std::float128_t overloads
 #if defined(__STDCPP_FLOAT128_T__) && !defined(__APPLE__) && !defined(__MINGW32__)
 suite float128_test = [] {
@@ -13033,6 +13066,19 @@ suite volatile_tests = [] {
       expect(!glz::read_json(i, "42"));
       expect(*ptr == 42);
       expect(i == 42);
+   };
+
+   "volatile array ignores extra initializers"_test = [] {
+      glz::volatile_array<uint16_t, 2> a{1, 2, 3, 4};
+      expect(a[0] == 1);
+      expect(a[1] == 2);
+
+      glz::volatile_array<uint16_t, 2> b{5, 6};
+      a.swap(b);
+      expect(a[0] == 5);
+      expect(a[1] == 6);
+      expect(b[0] == 1);
+      expect(b[1] == 2);
    };
 
    "volatile struct_for_volatile"_test = [] {
@@ -15746,6 +15792,11 @@ suite glaze_error_category_tests = [] {
       }
    };
 
+   "unknown error codes have a fallback message"_test = [] {
+      expect(glz::error_category.message(-1) == "unknown glaze error code -1");
+      expect(glz::error_category.message(1 << 30) == "unknown glaze error code 1073741824");
+   };
+
    "error_ctx_compatibility"_test = [] {
       glz::error_ctx ctx{};
       ctx.ec = glz::error_code::expected_comma;
@@ -17434,6 +17485,93 @@ suite buffer_without_member_empty = [] {
       const read_only_buffer empty{};
       expect(glz::read_json(value, empty).ec == glz::error_code::no_read_input);
       expect(glz::format_error(glz::read_json(value, empty), empty).size() > 0);
+   };
+};
+
+suite json_pointer_validation_tests = [] {
+   "pointers without a leading slash are rejected"_test = [] {
+      std::string doc = R"({"0":42,"action":[1]})";
+      expect(glz::get_view_json("0", doc).error().ec == glz::error_code::invalid_json_pointer);
+      expect(glz::get_view_json("action", doc).error().ec == glz::error_code::invalid_json_pointer);
+
+      std::string number = "42";
+      expect(glz::write_at("0", "99", number).ec == glz::error_code::invalid_json_pointer);
+      expect(number == "42");
+   };
+
+   "bad escapes are rejected"_test = [] {
+      std::string doc = R"({"a":1,"a~2b":2,"b":3})";
+      expect(glz::get_view_json("/a~2b", doc).error().ec == glz::error_code::invalid_json_pointer);
+      expect(glz::get_view_json("/b~", doc).error().ec == glz::error_code::invalid_json_pointer);
+
+      std::string out = doc;
+      expect(glz::write_at("/a~2b", "0", out).ec == glz::error_code::invalid_json_pointer);
+      expect(out == doc);
+
+      // The valid escapes still resolve.
+      expect(glz::get_view_json("/a~1b", std::string{R"({"a/b":7})"}).has_value());
+      expect(glz::get_view_json("/a~0b", std::string{R"({"a~b":8})"}).has_value());
+   };
+};
+
+suite json_reader_strictness_tests = [] {
+   "skip_value rejects a leading delimiter"_test = [] {
+      struct lax_struct
+      {
+         int a{};
+         int b{};
+      };
+      constexpr auto lax = glz::opts{.error_on_unknown_keys = false};
+
+      for (const char* doc : {R"({"a":1,"z":})", R"({"a":1,"z":,"b":2})"}) {
+         lax_struct value{};
+         expect(glz::read<lax>(value, std::string(doc)).ec == glz::error_code::syntax_error) << doc;
+      }
+
+      std::vector<glz::skip> skips{};
+      expect(glz::read_json(skips, std::string("[,]")).ec == glz::error_code::syntax_error);
+
+      // A real value after an unknown key still skips cleanly.
+      lax_struct control{};
+      expect(not glz::read<lax>(control, std::string(R"({"a":1,"z":7})")));
+   };
+
+   "truncated input reports unexpected_end"_test = [] {
+      constexpr auto terminated = glz::opts{};
+      constexpr auto bounded = glz::opts{.null_terminated = false};
+
+      for (const char* doc : {"[", "[1", "[1,", "[1,2", "[1,2,", "[1,2,3"}) {
+         std::vector<int> terminated_value{};
+         expect(glz::read<terminated>(terminated_value, std::string(doc)).ec ==
+                glz::error_code::unexpected_end)
+            << doc;
+         std::vector<int> bounded_value{};
+         expect(glz::read<bounded>(bounded_value, std::string(doc)).ec == glz::error_code::unexpected_end) << doc;
+      }
+
+      struct two_members
+      {
+         int a{};
+         int b{};
+      };
+      for (const char* doc : {R"({"a":1)", R"({"a":1,"b":2)", R"({"a":1,)"}) {
+         two_members value{};
+         expect(glz::read<terminated>(value, std::string(doc)).ec == glz::error_code::unexpected_end) << doc;
+      }
+   };
+
+   "array<char, N> accepts exactly N characters"_test = [] {
+      std::array<char, 8> source{'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'};
+      std::string json{};
+      expect(not glz::write_json(source, json));
+      expect(json == R"("abcdefgh")") << json;
+
+      std::array<char, 8> destination{};
+      expect(not glz::read_json(destination, json));
+      expect(destination == source);
+
+      expect(glz::read_json(destination, std::string{R"("abcdefghi")"}).ec ==
+             glz::error_code::unexpected_end);
    };
 };
 

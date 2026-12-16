@@ -40,7 +40,8 @@ namespace glz
          auto first = init_list.begin();
          auto last = init_list.end();
          auto* it = data_;
-         for (; first != last; (void)++first, (void)++it) {
+         // Extra initializers are ignored rather than written past the storage.
+         for (; first != last && it != data_ + N; (void)++first, (void)++it) {
             *it = *first;
          }
       }
@@ -48,6 +49,7 @@ namespace glz
       volatile_array(volatile_array&&) noexcept = default;
 
       template <is_volatile_array Other>
+         requires(Other::length == N)
       constexpr volatile volatile_array& operator=(const Other& other) volatile
       {
          for (size_type i = 0; i < N; ++i) {
@@ -110,10 +112,13 @@ namespace glz
       }
 
       template <is_volatile_array Other>
+         requires(Other::length == N)
       void swap(Other& other) volatile noexcept(std::is_nothrow_swappable_v<Other>)
       {
          for (size_type i = 0; i < N; ++i) {
-            std::swap(data_[i], other.data_[i]);
+            T temp = data_[i];
+            data_[i] = other.data_[i];
+            other.data_[i] = temp;
          }
       }
 

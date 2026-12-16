@@ -4,6 +4,7 @@
 #include <limits>
 
 #include "glaze/containers/ordered_small_map.hpp"
+#include "glaze/file/file_ops.hpp"
 #include "glaze/glaze_exceptions.hpp"
 #include "glaze/thread/async.hpp"
 #include "glaze/thread/async_string.hpp"
@@ -464,6 +465,49 @@ suite ordered_small_map_overflow_tests = [] {
          // 32-bit size_t cannot represent > uint32_t, so this overflow path is unreachable.
          expect(true);
       }
+   };
+};
+
+struct csv_wrapper_row
+{
+   std::vector<int> id{};
+   std::vector<std::string> name{};
+
+   bool operator==(const csv_wrapper_row&) const = default;
+};
+
+suite wrapper_recursion_tests = [] {
+   "buffer_to_file wrapper writes the file once"_test = [] {
+      const std::string contents = R"({"a":1})";
+      glz::ex::buffer_to_file(contents, "exceptions_buffer_to_file.json");
+      std::string written{};
+      expect(glz::file_to_buffer(written, std::string_view{"exceptions_buffer_to_file.json"}) ==
+             glz::error_code::none);
+      expect(written == contents);
+   };
+
+   "csv wrappers call the non-throwing functions"_test = [] {
+      csv_wrapper_row row{.id = {1, 2}, .name = {"a", "b"}};
+
+      std::string expected{};
+      expect(not glz::write_csv(row, expected));
+
+      std::string buffer{};
+      glz::ex::write_csv(row, buffer);
+      expect(buffer == expected);
+
+      const std::string from_value = glz::ex::write_csv(row);
+      expect(from_value == expected);
+
+      glz::ex::write_file_csv(row, "exceptions_wrapper.csv", std::string{});
+      std::string written{};
+      expect(glz::file_to_buffer(written, std::string_view{"exceptions_wrapper.csv"}) ==
+             glz::error_code::none);
+      expect(written == expected);
+
+      csv_wrapper_row back{};
+      glz::ex::read_file_csv(back, "exceptions_wrapper.csv", std::string{});
+      expect(back == row);
    };
 };
 

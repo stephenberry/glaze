@@ -31,7 +31,11 @@ namespace glz
    {
       UserType user{};
 
-      std::pair<void*, glz::hash_t> get(const sv path) noexcept override { return get_void(user, path); }
+      std::pair<void*, glz::hash_t> get(const sv path) noexcept override
+      {
+         error.clear();
+         return get_void(user, path);
+      }
 
       [[nodiscard]] bool contains(const sv path) noexcept override
       {
@@ -72,6 +76,7 @@ namespace glz
 
       std::unique_ptr<void, void (*)(void*)> get_fn(const sv path, const glz::hash_t type_hash) noexcept override
       {
+         error.clear();
          return get_void_fn(user, path, type_hash);
       }
 

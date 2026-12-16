@@ -795,9 +795,12 @@ namespace glz
             }
          }
          else {
-// float128_t requires std::from_chars for floating-point, unavailable on older Apple platforms (iOS < 16.3)
-#if !defined(_LIBCPP_VERSION) || defined(_LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT)
-            if constexpr (is_float128<V>) {
+// Every floating-point type that is not float or double is read with std::from_chars: 12-byte
+// long double on i386, 16-byte long double elsewhere, and the 8-byte long double of MSVC/ARM,
+// which is a distinct type even though it matches double's precision. libc++ has no long double
+// overload, so there the type keeps the existing double path instead.
+#if !defined(_LIBCPP_VERSION)
+            if constexpr (std::floating_point<V> && not is_any_of<V, float, double>) {
                auto [ptr, ec] = std::from_chars(it, end, value);
                if (ec != std::errc()) {
                   ctx.error = error_code::parse_number_failure;
@@ -1585,12 +1588,15 @@ namespace glz
             value[n] = '\0';
          }
          else if constexpr (array_char_t<T>) {
-            if ((n + 1) > value.size()) {
+            if (n > value.size()) {
                ctx.error = error_code::unexpected_end;
                return;
             }
             std::memcpy(value.data(), start, n);
-            value[n] = '\0';
+            // JSON strings carry their length; zero the unused tail like the binary formats do.
+            if (n < value.size()) {
+               std::memset(value.data() + n, 0, value.size() - n);
+            }
          }
          else if constexpr (static_string_t<T>) {
             if (n > value.capacity()) {
@@ -1649,12 +1655,14 @@ namespace glz
          }
          else if constexpr (array_char_t<T>) {
             const size_t n = it - start;
-            if ((n + 1) > value.size()) {
+            if (n > value.size()) {
                ctx.error = error_code::unexpected_end;
                return;
             }
             std::memcpy(value.data(), start, n);
-            value[n] = '\0';
+            if (n < value.size()) {
+               std::memset(value.data() + n, 0, value.size() - n);
+            }
          }
          else if constexpr (static_string_t<T>) {
             const size_t n = it - start;
@@ -2217,6 +2225,16 @@ namespace glz
                      return;
                   }
                   else [[unlikely]] {
+                     if constexpr (Opts.null_terminated) {
+                        if (*it == '\0') {
+                           ctx.error = error_code::unexpected_end;
+                           return;
+                        }
+                     }
+                     else if (it == end) {
+                        ctx.error = error_code::unexpected_end;
+                        return;
+                     }
                      ctx.error = error_code::expected_bracket;
                      return;
                   }
@@ -3119,6 +3137,17 @@ namespace glz
                }
                else if constexpr (reflection_type) {
                   static_assert(bool(hash_info<T>.type));
+
+                  if constexpr (Opts.null_terminated) {
+                     if (*it == '\0') [[unlikely]] {
+                        ctx.error = error_code::unexpected_end;
+                        return;
+                     }
+                  }
+                  else if (it == end) [[unlikely]] {
+                     ctx.error = error_code::unexpected_end;
+                     return;
+                  }
 
                   if (*it != '"') [[unlikely]] {
                      ctx.error = error_code::expected_quote;
