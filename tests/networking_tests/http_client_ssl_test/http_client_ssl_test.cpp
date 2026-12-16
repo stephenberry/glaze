@@ -19,6 +19,7 @@
 #include "glaze/net/http_client.hpp"
 #include "glaze/net/http_server.hpp"
 #include "glaze/util/env.hpp"
+#include "scratch_directory.hpp"
 #include "ut/ut.hpp"
 
 // OpenSSL includes for certificate generation
@@ -376,6 +377,12 @@ class TestHTTPSServer
       });
    }
 };
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede g_server, which writes its
+// certificates during static initialization, and the first suite, which ut runs from
+// its constructor.
+const glz_test::scratch_directory scratch{"http_client_ssl_test"};
 
 // Global test server - initialized before tests run
 static TestHTTPSServer g_server;

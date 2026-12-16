@@ -42,12 +42,14 @@ jobs:
       CXX: g++-${{matrix.gcc}}
 
     steps:
+    - uses: actions/checkout@v7
+
+    - name: Update apt package lists
+      uses: ./.github/actions/apt-update
+
     - name: Install Dependencies
       run: |
-          sudo apt-get update
           sudo apt-get install erlang-dev
-
-    - uses: actions/checkout@v7
 
     - name: Configure CMake
       run: |

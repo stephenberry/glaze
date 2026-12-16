@@ -44,9 +44,11 @@ jobs:
       steps:
          - uses: actions/checkout@v7
 
+         - name: Update apt package lists
+           uses: ./.github/actions/apt-update
+
          - name: Setup environment
            run: |
-              sudo apt update
               sudo apt-get install -y gcc-${{matrix.gcc}}-multilib g++-${{matrix.gcc}}-multilib libc6-dev-i386
               
          - name: Configure CMake
