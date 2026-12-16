@@ -95,7 +95,6 @@ namespace glz
       }
 
      public:
-
       // Read with non-void return value.
       template <class Callable>
          requires(const_callable<T, Callable> && !void_return<const T&, Callable>)
