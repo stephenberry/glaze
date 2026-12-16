@@ -66,16 +66,22 @@
 #else
 #define ZMIJ_USE_SSE 0
 #endif
-#if ZMIJ_USE_SSE
-#include <immintrin.h>
-#endif
-
 #ifdef ZMIJ_USE_SSE4_1
 static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE);
 #elif defined(__SSE4_1__) || defined(__AVX__)
 #define ZMIJ_USE_SSE4_1 ZMIJ_USE_SSE
 #else
 #define ZMIJ_USE_SSE4_1 0
+#endif
+
+#if ZMIJ_USE_SSE
+#if defined(_MSC_VER)
+#include <immintrin.h>
+#elif ZMIJ_USE_SSE4_1
+#include <smmintrin.h>
+#else
+#include <emmintrin.h>
+#endif
 #endif
 
 #ifdef __aarch64__
