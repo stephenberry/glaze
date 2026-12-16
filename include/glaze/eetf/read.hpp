@@ -20,13 +20,21 @@ namespace glz
          template <typename F>
          field_iterator(F&& header_parser, Ctx&& ctx, It0&& it, It1&& end)
          {
-            term_header = header_parser(ctx, it);
+            term_header = header_parser(ctx, it, end);
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
 
             if (check_invalid_offset(ctx, it, end, term_header.second)) return;
             std::advance(it, term_header.second);
+
+            // A map entry is a key term and a value term and a proplist entry a tuple, so each
+            // needs at least two bytes. A count the remaining buffer cannot hold is truncated
+            // input, and reporting it here keeps the entry loops below from iterating a wire
+            // count of times over a buffer that has already run out.
+            if (term_header.first > static_cast<size_t>(end - it) / 2) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+            }
          }
 
          field_iterator(error_code ec, Ctx&& ctx) : term_header{-1ull, -1ull} { ctx.error = ec; }
@@ -39,7 +47,7 @@ namespace glz
             }
 
             if constexpr (Opts.layout == glz::eetf::proplist_layout) {
-               const auto header = decode_tuple_header(ctx, it);
+               const auto header = decode_tuple_header(ctx, it, end);
                if (bool(ctx.error)) [[unlikely]] {
                   return false;
                }
@@ -68,16 +76,16 @@ namespace glz
       static auto make_term_iterator(Ctx&& ctx, It0&& it, It1&& end)
       {
          using fi = field_iterator<Ctx, It0, It1>;
-         const auto tag = get_type(ctx, it);
+         const auto tag = get_type(ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return fi(ctx.error, ctx);
          }
 
          if (eetf::is_map(tag) && Opts.layout == glz::eetf::map_layout) {
-            return fi(decode_map_header<Ctx, It0>, ctx, it, end);
+            return fi(decode_map_header<Ctx, It0, It1>, ctx, it, end);
          }
          else if (eetf::is_list(tag) && Opts.layout == glz::eetf::proplist_layout) {
-            return fi(decode_list_header<Ctx, It0>, ctx, it, end);
+            return fi(decode_list_header<Ctx, It0, It1>, ctx, it, end);
          }
 
          return fi(error_code::invalid_header, ctx);
@@ -101,7 +109,7 @@ namespace glz
          requires(not check_no_header(Opts))
       GLZ_ALWAYS_INLINE static void op(T&& value, Ctx&& ctx, It0&& it, It1&& end) noexcept
       {
-         const auto version = decode_version(ctx, it);
+         const auto version = decode_version(ctx, it, end);
          // This version number is not in public headers - use as magic number
          if (version != eetf_magic_version) {
             ctx.error = error_code::version_mismatch;
@@ -143,9 +151,8 @@ namespace glz
 
    // Recursion depth: a nested EETF term costs a handful of bytes, so input alone can drive the
    // readers arbitrarily deep and overflow the stack. Every container reader below takes one level
-   // with glz::depth_guard, bounding the descent at max_recursive_depth_limit. Note that skipping is
-   // delegated to ei_skip_term, whose own recursion happens inside erl_interface and cannot be
-   // bounded from here.
+   // with glz::depth_guard, bounding the descent at max_recursive_depth_limit. Skipping is done by
+   // glz::skip_term, whose term_extent walk is iterative, so it needs no depth of its own.
    template <readable_array_t T>
    struct from<EETF, T> final
    {
@@ -173,6 +180,7 @@ namespace glz
          }
 
          if (it == end) {
+            ctx.error = error_code::unexpected_end;
             return;
          }
 
@@ -191,6 +199,7 @@ namespace glz
          }
 
          if (it == end) {
+            ctx.error = error_code::unexpected_end;
             return;
          }
 
@@ -211,6 +220,7 @@ namespace glz
          value.clear();
 
          if (it == end) {
+            ctx.error = error_code::unexpected_end;
             return;
          }
 
@@ -231,6 +241,7 @@ namespace glz
          value.clear();
 
          if (it == end) {
+            ctx.error = error_code::unexpected_end;
             return;
          }
 
@@ -250,6 +261,7 @@ namespace glz
          }
 
          if (it == end) {
+            ctx.error = error_code::unexpected_end;
             return;
          }
 
@@ -258,7 +270,7 @@ namespace glz
             return;
          }
 
-         auto [fields_count, index] = decode_tuple_header(ctx, it);
+         auto [fields_count, index] = decode_tuple_header(ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
