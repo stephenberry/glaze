@@ -49,11 +49,12 @@ namespace glz
 
                      (*work)(thread_number);
 
-                     // Notify that work is finished
-                     --working;
+                     // Notify that work is finished. Every thread blocked in wait() must wake,
+                     // including the destructor, so notify all of them.
                      lock.lock();
+                     --working;
                      if (queue.empty() && (working == 0)) {
-                        done_cv.notify_one();
+                        done_cv.notify_all();
                      }
                   }
                }

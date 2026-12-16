@@ -48,19 +48,17 @@ namespace glz
       async(U&& initial_value) : data(std::forward<U>(initial_value))
       {}
 
+      // The copy and move constructors construct `data` directly from the other value while
+      // its lock is held, so they need only copy or move construction, matching their constraints.
       async(const async& other)
          requires(std::copy_constructible<T>)
-      {
-         std::shared_lock lock(other.mtx);
-         data = other.data;
-      }
+         : data(other.copy())
+      {}
 
       async(async&& other) noexcept(std::is_nothrow_move_constructible_v<T>)
          requires(std::move_constructible<T>)
-      {
-         std::unique_lock lock(other.mtx);
-         data = std::move(other.data);
-      }
+         : data(std::move(other).take())
+      {}
 
       async& operator=(const async& other)
          requires(std::is_copy_assignable_v<T>)
@@ -87,6 +85,16 @@ namespace glz
          std::shared_lock lock(mtx);
          return data;
       }
+
+     private:
+      // Move the value out under the lock; used by the move constructor.
+      T take() &&
+      {
+         std::unique_lock lock(mtx);
+         return std::move(data);
+      }
+
+     public:
 
       // Read with non-void return value.
       template <class Callable>
