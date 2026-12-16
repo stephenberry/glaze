@@ -25,6 +25,7 @@
 
 #include "glaze/json/generic.hpp"
 #include "glaze/json/ptr.hpp"
+#include "scratch_directory.hpp"
 #include "speculation_guard.hpp"
 #include "ut/ut.hpp"
 
@@ -467,6 +468,11 @@ struct mp_char_array_rec
    std::array<char, 8> name{};
    int id{};
 };
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede the first suite: ut runs a
+// suite from its constructor, during static initialization.
+const glz_test::scratch_directory scratch{"msgpack_test"};
 
 suite msgpack_char_array_tests = [] {
    "msgpack std::array<char, N> round trips"_test = [] {
