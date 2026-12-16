@@ -308,6 +308,67 @@ suite read_file_test = [] {
    };
 };
 
+struct csv_columns
+{
+   std::vector<int> num{};
+   std::vector<std::string> name{};
+
+   bool operator==(const csv_columns&) const = default;
+};
+
+suite csv_and_file_wrapper_tests = [] {
+   "ex::buffer_to_file"_test = [] {
+      const std::string file_name = "ex_buffer_to_file.txt";
+      glz::ex::buffer_to_file(std::string{"hello"}, file_name);
+      std::string contents{};
+      expect(glz::file_to_buffer(contents, file_name) == glz::error_code::none);
+      expect(contents == "hello") << contents;
+
+      expect(throws([] { glz::ex::buffer_to_file(std::string{"x"}, "missing_directory/file.txt"); }));
+   };
+
+   "ex::write_csv and ex::read_csv"_test = [] {
+      const csv_columns value{{1, 2, 3}, {"a", "b", "c"}};
+
+      const std::string csv = glz::ex::write_csv(value);
+      expect(not csv.empty());
+      expect(glz::ex::read_csv<glz::rowwise, csv_columns>(csv) == value);
+
+      std::string buffer{};
+      const size_t count = glz::ex::write_csv(value, buffer);
+      expect(buffer == csv) << buffer;
+      expect(count == buffer.size());
+
+      csv_columns read_back{};
+      glz::ex::read_csv(read_back, buffer);
+      expect(read_back == value);
+
+      expect(throws([] { std::ignore = glz::ex::read_csv<glz::rowwise, csv_columns>(std::string{"num,1,x"}); }));
+      expect(throws([] {
+         csv_columns v{};
+         glz::ex::read_csv(v, std::string{"num,1,x"});
+      }));
+   };
+
+   "ex::write_file_csv and ex::read_file_csv"_test = [] {
+      const csv_columns value{{4, 5}, {"d", "e"}};
+      const std::string file_name = "ex_csv_columns.csv";
+
+      std::string buffer{};
+      glz::ex::write_file_csv(value, file_name, buffer);
+
+      csv_columns read_back{};
+      glz::ex::read_file_csv(read_back, file_name, std::string{});
+      expect(read_back == value);
+
+      expect(throws([] {
+         csv_columns v{};
+         glz::ex::read_file_csv(v, "missing_file.csv", std::string{});
+      }));
+      expect(throws([&] { glz::ex::write_file_csv(value, "missing_directory/file.csv", std::string{}); }));
+   };
+};
+
 suite thread_pool = [] {
    "thread pool throw"_test = [] {
       glz::pool pool{1};
