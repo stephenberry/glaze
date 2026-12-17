@@ -124,6 +124,20 @@ cmake ..
 sudo make install
 ```
 
+#### SLES/openSUSE (Manual)
+```bash
+# Install dependencies
+sudo zypper refresh
+sudo zypper install gcc gcc-c++ make cmake git
+
+# Clone and install
+git clone https://github.com/stephenberry/glaze.git
+cd glaze
+mkdir build && cd build
+cmake ..
+sudo make install
+```
+
 ### 5. Manual Installation
 
 #### Download and Extract
