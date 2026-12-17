@@ -253,6 +253,43 @@ void tests()
       io->read(glz::BEVE, "", buffer);
       expect(*io->get<int>("/x") == 5);
    };
+
+   "failed lookups do not affect later ones"_test = [&] {
+      expect(io->get<int>("/missing") == nullptr);
+      expect(not io->last_error().empty());
+      expect(io->get<int>("/x") != nullptr);
+      expect(io->last_error().empty()) << io->last_error();
+
+      expect(io->get<double>("/x") == nullptr);
+      expect(io->last_error().starts_with("mismatching types")) << io->last_error();
+      expect(io->get<int>("/x") != nullptr);
+      expect(io->last_error().empty()) << io->last_error();
+
+      expect(not io->call<int>("/missing").has_value());
+      expect(not io->last_error().empty());
+      expect(io->call<int>("/func").value() == 5);
+      expect(io->last_error().empty()) << io->last_error();
+
+      expect(not io->get_fn<std::function<int()>>("/missing").has_value());
+      expect(not io->last_error().empty());
+      expect(io->get_fn<std::function<int()>>("/func").value()() == 5);
+      expect(io->last_error().empty()) << io->last_error();
+
+      expect(not io->read(glz::JSON, "/missing", "1"));
+      expect(io->last_error() == "invalid path") << io->last_error();
+      expect(not io->read(glz::JSON, "/x", "not json"));
+      expect(not io->last_error().empty());
+      expect(io->read(glz::JSON, "/x", "3"));
+      expect(io->last_error().empty()) << io->last_error();
+      expect(*io->get<int>("/x") == 3);
+
+      std::string out{};
+      expect(not io->write(glz::JSON, "/missing", out));
+      expect(io->last_error() == "invalid path") << io->last_error();
+      expect(io->write(glz::JSON, "/x", out));
+      expect(io->last_error().empty()) << io->last_error();
+      expect(out == "3") << out;
+   };
 }
 
 int main()

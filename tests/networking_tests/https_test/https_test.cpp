@@ -17,6 +17,7 @@
 #include "glaze/glaze.hpp"
 #include "glaze/net/http_client.hpp"
 #include "glaze/net/http_server.hpp"
+#include "scratch_directory.hpp"
 #include "ut/ut.hpp"
 
 // OpenSSL includes for certificate generation
@@ -546,6 +547,11 @@ bool file_exists(const std::string& filename)
 }
 
 bool certificates_exist() { return file_exists("test_cert.pem") && file_exists("test_key.pem"); }
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede the first suite: ut runs a
+// suite from its constructor, during static initialization.
+const glz_test::scratch_directory scratch{"https_test"};
 
 // Test suites (unchanged)
 suite certificate_tests = [] {

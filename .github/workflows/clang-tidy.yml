@@ -28,9 +28,11 @@ jobs:
         fetch-depth: 0 # Fetch all history for git diff
         token: ${{ secrets.GITHUB_TOKEN }} # Use GITHUB_TOKEN for pushing changes
 
+    - name: Update apt package lists
+      uses: ./.github/actions/apt-update
+
     - name: Install Clang-Tidy
       run: |
-        sudo apt-get update
         sudo apt-get install -y clang-tools-19
 
     - name: Run Clang-Tidy Include Cleaner
