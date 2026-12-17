@@ -655,7 +655,15 @@ namespace glz
 
          // Check if server wants to validate this connection
          if (auto srv = server_.lock()) {
-            if (!srv->validate_connection(req)) {
+            // A validator that throws rejects the connection, as one that returns false does.
+            bool accepted = false;
+            try {
+               accepted = srv->validate_connection(req);
+            }
+            catch (...) {
+               report_callback_exception(srv);
+            }
+            if (!accepted) {
                do_close();
                return;
             }
@@ -693,9 +701,7 @@ namespace glz
                            [self, req, response_buffer, socket](std::error_code ec, std::size_t) {
                               if (ec) {
                                  self->is_closing_ = true;
-                                 if (auto srv = self->server_.lock()) {
-                                    srv->notify_error(self, ec);
-                                 }
+                                 self->dispatch_error(ec);
                                  self->do_close();
                                  return;
                               }
@@ -705,7 +711,7 @@ namespace glz
                               // Register with server for clean shutdown tracking
                               if (auto srv = self->server_.lock()) {
                                  srv->register_connection(self);
-                                 srv->notify_open(self, req);
+                                 self->run_server_callback(srv, [&] { srv->notify_open(self, req); });
                               }
 
                               // Start reading frames
@@ -1400,11 +1406,48 @@ namespace glz
          }
       }
 
+      // Server callbacks are application code. One that throws must neither leave the connection
+      // stuck (a throw out of on_read skips re-arming the read, so the peer waits forever) nor
+      // escape into the server's worker thread. The exception is reported through the server's
+      // on_error, and the connection is failed with 1011 Internal Error (RFC 6455 7.4.1).
+      // Client callbacks are not wrapped: a client application runs its own io_context and
+      // receives its own exceptions there.
+      template <class Callback>
+      void run_server_callback(const std::shared_ptr<websocket_server>& srv, Callback&& callback)
+      {
+         try {
+            callback();
+         }
+         catch (...) {
+            report_callback_exception(srv);
+            fail_connection(ws_close_code::internal_error, "Internal Error");
+         }
+      }
+
+      // Reports an exception thrown by a server callback through the server's on_error. Called
+      // inside the catch, so on_error can inspect std::current_exception(). If on_error throws
+      // as well there is no channel left to report on; the caller still closes the connection.
+      void report_callback_exception(const std::shared_ptr<websocket_server>& srv) noexcept
+      {
+         try {
+            srv->notify_error(this->shared_from_this(), std::make_error_code(std::errc::invalid_argument));
+         }
+         catch (...) {
+         }
+      }
+
       // Helper to dispatch error notifications to server or client handler
       void dispatch_error(std::error_code ec)
       {
          if (auto srv = server_.lock()) {
-            srv->notify_error(this->shared_from_this(), ec);
+            // Every caller closes the connection next. A server on_error that throws is the
+            // reporting channel itself, so nothing is left to report on, but the close must
+            // still happen.
+            try {
+               srv->notify_error(this->shared_from_this(), ec);
+            }
+            catch (...) {
+            }
             return;
          }
          if (client_error_handler_) {
@@ -1416,7 +1459,7 @@ namespace glz
       void dispatch_message(std::string_view message, ws_opcode opcode)
       {
          if (auto srv = server_.lock()) {
-            srv->notify_message(this->shared_from_this(), message, opcode);
+            run_server_callback(srv, [&] { srv->notify_message(this->shared_from_this(), message, opcode); });
             return;
          }
          if (client_message_handler_) {
@@ -1428,7 +1471,14 @@ namespace glz
       void dispatch_close()
       {
          if (auto srv = server_.lock()) {
-            srv->notify_close(this->shared_from_this(), close_code_, close_reason_);
+            // Called from do_close, which must go on to close the socket. The connection is
+            // already closing, so a throwing on_close is reported and nothing more.
+            try {
+               srv->notify_close(this->shared_from_this(), close_code_, close_reason_);
+            }
+            catch (...) {
+               report_callback_exception(srv);
+            }
             return;
          }
          if (client_close_handler_) {
