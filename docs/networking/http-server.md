@@ -101,7 +101,7 @@ server.on_error([](std::error_code ec, std::source_location loc) {
 });
 ```
 
-An exception never takes the server down. An exception of any type thrown by a handler, middleware, or request hook is reported here and the request is answered with `500 Internal Server Error`; one thrown by a response hook is reported and the response still goes out. A request that cannot be stored is answered with `400 Bad Request`, and one whose `Content-Length` cannot be allocated (with the body limit disabled) with `413 Payload Too Large`. An exception that escapes some other completion handler, such as a WebSocket callback, is reported with `std::errc::operation_canceled`; that operation is abandoned and the worker thread keeps running. With `start(0)` your own threads run the `io_context`, so catching there is up to you.
+An exception never takes the server down. An exception of any type thrown by a handler, middleware, request hook, or route constraint validator is reported here and the request is answered with `500 Internal Server Error`; one thrown by a response hook is reported and the response still goes out. Exceptions are reported from inside the `catch`, so the error handler can inspect `std::current_exception()`. When the body limit is disabled, a `Content-Length` larger than a string can hold is answered with `413 Payload Too Large`; a smaller one that still exceeds available memory may fail differently depending on the platform, so keep a body limit for untrusted clients. A WebSocket `on_open` or `on_message` callback that throws is reported through the WebSocket server's `on_error`, and that connection is closed with `1011 Internal Error`; a throwing `on_validate` rejects the upgrade. An exception that escapes any other completion handler, such as one posted by the application, is reported, its operation is abandoned, and the worker thread keeps running. With `start(0)` your own threads run the `io_context`, so catching there is up to you.
 
 ### Using an External io_context via its executor
 
@@ -204,7 +204,7 @@ Captured parameters are percent-decoded. A `+` stays a literal plus, since `+` o
 
 A request whose path has no route answers `404 Not Found`. A request whose path has routes, but none for its method, answers `405 Method Not Allowed` with an `Allow` header listing the routed methods (normal, streaming, and WebSocket, which counts as `GET`), plus `HEAD` wherever `GET` is listed and `OPTIONS`, which the server answers itself for any routed path. See [CORS preflight handling](advanced-networking.md#automatic-preflight-handling) for `OPTIONS`. A `GET` to a WebSocket route that does not ask to upgrade answers `426 Upgrade Required` with `Upgrade: websocket`.
 
-`OPTIONS *` asks about the server as a whole (RFC 9110 9.3.7) and answers `200 OK` with an `Allow` header listing every method any route answers, plus `HEAD` where `GET` is listed and `OPTIONS`.
+`OPTIONS *` asks about the server as a whole (RFC 9110 9.3.7) and answers `200 OK` with an `Allow` header listing every method any route answers, plus `HEAD` where `GET` is listed and `OPTIONS`. An `OPTIONS` whose absolute-form target has no path or query (`OPTIONS http://example.com HTTP/1.1`) is the same request (RFC 9112 3.2.4) and is answered the same way.
 
 These responses are built where a route's handler would run: after request hooks and middleware (such as CORS), and before response hooks, so headers those add are kept and hooks see every response. Wrapping middleware only wraps route handlers.
 

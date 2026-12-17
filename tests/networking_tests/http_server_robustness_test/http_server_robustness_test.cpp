@@ -2,12 +2,17 @@
 // server running; it must never terminate the process. Request targets in absolute-form
 // (RFC 9112 3.2.2) and asterisk-form (RFC 9112 3.2.4) must reach the server like origin-form ones.
 
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <ut/ut.hpp>
+#include <vector>
 
 #include "glaze/net/http_server.hpp"
 
@@ -99,6 +104,82 @@ namespace
    {
       int code{};
    };
+
+   // A raw WebSocket client: the upgrade request and masked frames written by hand, so the test
+   // sees exactly the bytes the server sends back.
+   struct ws_client
+   {
+      asio::io_context io{};
+      asio::ip::tcp::socket socket{io};
+      std::string handshake_response{};
+
+      bool connect(uint16_t port, std::string_view path)
+      {
+         asio::error_code ec;
+         socket.connect({asio::ip::make_address(test_host), port}, ec);
+         if (ec) return false;
+         std::string request = "GET ";
+         request.append(path);
+         request.append(
+            " HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+         asio::write(socket, asio::buffer(request), ec);
+         if (ec) return false;
+         asio::streambuf buf;
+         asio::read_until(socket, buf, "\r\n\r\n", ec);
+         handshake_response.assign(asio::buffers_begin(buf.data()), asio::buffers_end(buf.data()));
+         return handshake_response.starts_with("HTTP/1.1 101 ");
+      }
+
+      void send_text(std::string_view payload)
+      {
+         std::string frame;
+         frame.push_back(char(0x81)); // FIN + text
+         frame.push_back(char(0x80 | payload.size())); // masked, payload < 126 bytes
+         constexpr char mask[4] = {1, 2, 3, 4};
+         frame.append(mask, 4);
+         for (size_t i = 0; i < payload.size(); ++i) {
+            frame.push_back(char(payload[i] ^ mask[i % 4]));
+         }
+         asio::error_code ec;
+         asio::write(socket, asio::buffer(frame), ec);
+      }
+
+      // Reads until the server closes the connection, or until `limit` passes, and returns
+      // everything the server sent. The limit turns a connection the server leaves open into a
+      // failed expectation rather than a hung test.
+      std::string read_until_closed(std::chrono::seconds limit = std::chrono::seconds(5))
+      {
+         std::string received;
+         std::array<char, 1024> buf{};
+         std::function<void()> read_more = [&] {
+            socket.async_read_some(asio::buffer(buf), [&](asio::error_code ec, std::size_t n) {
+               received.append(buf.data(), n);
+               if (!ec) read_more();
+            });
+         };
+         read_more();
+         io.restart();
+         io.run_for(limit);
+         asio::error_code ignored;
+         socket.close(ignored); // cancels a read still pending after the limit
+         io.restart();
+         io.run(); // runs the cancelled read's handler while `received` and `buf` are alive
+         return received;
+      }
+   };
+
+   // Whether `bytes` holds an unmasked server Close frame carrying status code `code`.
+   bool has_close_frame(const std::string& bytes, uint16_t code)
+   {
+      for (size_t i = 0; i + 4 <= bytes.size(); ++i) {
+         if (uint8_t(bytes[i]) == 0x88 && (uint8_t(bytes[i + 1]) & 0x7F) >= 2 &&
+             ((uint16_t(uint8_t(bytes[i + 2])) << 8) | uint8_t(bytes[i + 3])) == code) {
+            return true;
+         }
+      }
+      return false;
+   }
 }
 
 suite http_server_robustness = [] {
@@ -126,6 +207,43 @@ suite http_server_robustness = [] {
    server.stream_get("/stream-throw-other", [](glz::request&, glz::streaming_response&) { throw thrown_value{7}; });
    server.route(glz::http_method::PUT, "/upload", [](const glz::request&, glz::response& res) { res.status(200); });
 
+   // A route constraint's validator is user code that runs while the request is matched, before
+   // any handler: std::stoi throws for a non-numeric id.
+   std::unordered_map<std::string, glz::param_constraint> id_constraint;
+   id_constraint["id"] =
+      glz::param_constraint{.description = "positive integer",
+                            .validation = [](std::string_view value) { return std::stoi(std::string(value)) > 0; }};
+   server.route(glz::http_method::GET, "/users/:id",
+                [](const glz::request& req, glz::response& res) { res.status(200).body(req.params.at("id")); },
+                {.constraints = id_constraint});
+
+   // WebSocket servers whose callbacks throw
+   std::atomic<int> ws_errors{0};
+   std::atomic<int> ws_messages{0};
+   auto ws_message_throws = std::make_shared<glz::websocket_server>();
+   std::mutex ws_held_mutex;
+   std::vector<std::shared_ptr<glz::websocket_connection_interface>> ws_held; // a broadcast list
+   ws_message_throws->on_open([&](auto conn, const glz::request&) {
+      std::lock_guard lock(ws_held_mutex);
+      ws_held.push_back(conn);
+   });
+   ws_message_throws->on_message([&](auto, std::string_view message, glz::ws_opcode) {
+      ++ws_messages;
+      if (message == "boom") throw thrown_value{11};
+   });
+   ws_message_throws->on_error([&](auto, std::error_code) { ++ws_errors; });
+   server.websocket("/ws-message-throws", ws_message_throws);
+
+   auto ws_open_throws = std::make_shared<glz::websocket_server>();
+   ws_open_throws->on_open([](auto, const glz::request&) { throw thrown_value{12}; });
+   ws_open_throws->on_error([&](auto, std::error_code) { ++ws_errors; });
+   server.websocket("/ws-open-throws", ws_open_throws);
+
+   auto ws_validate_throws = std::make_shared<glz::websocket_server>();
+   ws_validate_throws->on_validate([](const glz::request&) -> bool { throw thrown_value{13}; });
+   ws_validate_throws->on_error([&](auto, std::error_code) { ++ws_errors; });
+   server.websocket("/ws-validate-throws", ws_validate_throws);
+
    // Hooks and middleware apply to every request, so they throw only when a request asks them to.
    const auto asks_to_throw = [](const glz::request& req, std::string_view where) {
       auto it = req.headers.find("x-throw");
@@ -140,6 +258,10 @@ suite http_server_robustness = [] {
    server.on_response([&](const glz::request& req, const glz::response&) {
       if (asks_to_throw(req, "response-hook")) throw thrown_value{3};
    });
+
+   // No body limit, so Content-Length alone sizes the body allocation (configured before the
+   // worker threads start, since they read it).
+   server.max_request_body_size(0);
 
    server.bind(test_host, 0);
    const uint16_t port = server.port();
@@ -159,6 +281,20 @@ suite http_server_robustness = [] {
    "absolute-form target with no path is the root"_test = [&] {
       expect(body_of(get(port, "http://127.0.0.1")) == "/");
       expect(body_of(get(port, "http://127.0.0.1:8080")) == "/");
+   };
+
+   "absolute-form target with an IPv6 literal authority"_test = [&] {
+      const auto response = get(port, "http://[::1]:8080/host");
+      expect(has_status(response, 200)) << response;
+      expect(body_of(response) == "[::1]:8080") << response;
+   };
+
+   "absolute-form request is followed by another on the same connection"_test = [&] {
+      const auto response = send_raw(port,
+                                     "GET http://127.0.0.1/hello HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                                     "GET /target?x=1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+      expect(response.find("hello") != std::string::npos) << response;
+      expect(response.find("/target?x=1") != std::string::npos) << response;
    };
 
    "absolute-form target with a query but no path is the root with that query"_test = [&] {
@@ -191,6 +327,19 @@ suite http_server_robustness = [] {
       expect(header_of(response, "Allow") == "GET, POST, PUT, HEAD, OPTIONS") << response;
       expect(header_of(response, "Content-Length") == "0") << response;
       expect(body_of(response).empty()) << response;
+   };
+
+   "OPTIONS with an absolute-form target and no path describes the whole server"_test = [&] {
+      // RFC 9112 3.2.4: a proxy forwards this request as OPTIONS *.
+      const auto response =
+         send_raw(port, "OPTIONS http://127.0.0.1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+      expect(has_status(response, 200)) << response;
+      expect(header_of(response, "Allow") == "GET, POST, PUT, HEAD, OPTIONS") << response;
+
+      // With a path it is about that resource
+      const auto path_response =
+         send_raw(port, "OPTIONS http://127.0.0.1/hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+      expect(header_of(path_response, "Allow") == "GET, POST, HEAD, OPTIONS") << path_response;
    };
 
    "asterisk-form is only for OPTIONS"_test = [&] { expect(has_status(get(port, "*"), 400)); };
@@ -231,20 +380,62 @@ suite http_server_robustness = [] {
    };
 
    "a Content-Length too large to allocate is refused"_test = [&] {
-      // With the body limit disabled the server sizes the body from Content-Length. A length no
-      // allocation can satisfy must be answered rather than thrown out of the completion handler.
-      server.max_request_body_size(0);
+      // The body limit is disabled for this server, so Content-Length alone sizes the body. A
+      // length no string can hold must be answered rather than thrown out of the completion handler.
       const auto response = send_raw(port,
                                      "PUT /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 18446744073709551615"
                                      "\r\nConnection: close\r\n\r\n");
-      server.max_request_body_size(glz::http_default_max_body_size);
       expect(has_status(response, 413)) << response;
       expect(has_status(get(port, "/hello"), 200));
    };
 
+   "a route constraint validator that throws answers 500"_test = [&] {
+      const auto response = get(port, "/users/abc");
+      expect(has_status(response, 500)) << response;
+      expect(body_of(get(port, "/users/7")) == "7");
+      // Matching runs for an absolute-form target and for unrouted methods too
+      expect(has_status(get(port, "http://127.0.0.1/users/abc"), 500));
+      expect(
+         has_status(send_raw(port, "DELETE /users/abc HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"), 500));
+   };
+
+   "a WebSocket on_message that throws closes that connection with 1011"_test = [&] {
+      const int errors_before = ws_errors.load();
+      ws_client client;
+      expect(client.connect(port, "/ws-message-throws")) << client.handshake_response;
+      client.send_text("boom");
+      client.send_text("after");
+      const auto received = client.read_until_closed();
+      expect(has_close_frame(received, 1011)) << "bytes received: " << received.size();
+      expect(ws_messages.load() == 1) << ws_messages.load(); // nothing is dispatched after the failure
+      expect(ws_errors.load() > errors_before);
+      std::lock_guard lock(ws_held_mutex);
+      expect(ws_held.size() == 1u);
+      // The connection the application still holds was failed, not left waiting
+      expect(ws_held.front()->get_close_code() == glz::ws_close_code::internal_error);
+   };
+
+   "a WebSocket on_open that throws closes that connection with 1011"_test = [&] {
+      const int errors_before = ws_errors.load();
+      ws_client client;
+      expect(client.connect(port, "/ws-open-throws")) << client.handshake_response;
+      expect(has_close_frame(client.read_until_closed(), 1011));
+      expect(ws_errors.load() > errors_before);
+   };
+
+   "a WebSocket on_validate that throws rejects the upgrade"_test = [&] {
+      const int errors_before = ws_errors.load();
+      ws_client client;
+      expect(not client.connect(port, "/ws-validate-throws"));
+      expect(client.read_until_closed().empty());
+      expect(ws_errors.load() > errors_before);
+      expect(has_status(get(port, "/hello"), 200));
+   };
+
    "an exception escaping a completion handler leaves the server running"_test = [&] {
-      // Stands in for a throw the request pipeline does not catch, such as one from a WebSocket
-      // handler. Without the guard in the worker threads it reaches std::terminate.
+      // Stands in for a throw nothing else catches, such as from a handler the application posts
+      // to the server's io_context. Without the guard in the worker threads it reaches
+      // std::terminate.
       const int before = reported_errors.load();
       for (int i = 0; i < 4; ++i) {
          asio::post(*io_ctx, [] { throw thrown_value{99}; });

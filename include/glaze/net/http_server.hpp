@@ -1889,12 +1889,14 @@ namespace glz
          }
       }
 
-      // Runs the io_context on a worker thread until it stops. An exception escaping a
-      // completion handler (a WebSocket callback, say) unwinds out of run(), and from a
-      // std::thread that is std::terminate: one connection's failure would end the process.
-      // The exception is reported and run() resumes instead, which asio permits without a
-      // restart(); the failed handler's connection is released as it unwinds. With zero
-      // worker threads the application runs the io_context and owns this choice.
+      // Runs the io_context on a worker thread until it stops. The request pipeline and the
+      // WebSocket callbacks catch what they call, so this is the last line of defense: an
+      // exception that still escapes a completion handler (one posted by the application, or an
+      // allocation failure in connection setup) unwinds out of run(), and from a std::thread that
+      // is std::terminate. It is reported and run() resumes instead, which asio permits without a
+      // restart(). The handler that threw is abandoned, along with whatever operation it would
+      // have started next. With zero worker threads the application runs the io_context and owns
+      // this choice.
       inline void run_worker()
       {
          for (;;) {
@@ -1903,8 +1905,9 @@ namespace glz
                return;
             }
             catch (...) {
-               // The operation whose handler threw is abandoned; the server keeps running.
-               error_handler(std::make_error_code(std::errc::operation_canceled), std::source_location::current());
+               // Reported inside the catch, so the error handler can inspect std::current_exception().
+               // Not a cancellation code: handlers commonly filter those out as routine.
+               error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
             }
          }
       }
@@ -2677,6 +2680,16 @@ namespace glz
       inline void do_accept()
       {
          acceptor->async_accept([this](std::error_code ec, asio::ip::tcp::socket socket) {
+            // Accept the next connection before setting this one up. Setup can throw (an
+            // allocation, the TLS stream's constructor); re-arming first means a failure there
+            // loses this connection only, never the accept loop.
+            {
+               std::lock_guard<std::mutex> lock(shutdown_mutex);
+               if (running) {
+                  do_accept();
+               }
+            }
+
             if (!ec) {
                asio::error_code endpoint_ec;
                auto remote_endpoint = socket.remote_endpoint(endpoint_ec);
@@ -2713,12 +2726,6 @@ namespace glz
             else if (running) {
                // Only report errors if we're still running (not shutting down)
                error_handler(ec, std::source_location::current());
-            }
-
-            // Continue accepting if still running
-            std::lock_guard<std::mutex> lock(shutdown_mutex);
-            if (running) {
-               do_accept();
             }
          });
       }
@@ -2771,7 +2778,7 @@ namespace glz
             if (result.status == parse_status::complete) {
                cancel_idle_timer(conn);
                conn->request_count++;
-               finish_request(conn, result);
+               serve_guarded(conn, [&] { finish_request(conn, result); });
                return;
             }
             else if (result.status == parse_status::error) {
@@ -2819,7 +2826,7 @@ namespace glz
                                    if (result.status == parse_status::complete) {
                                       conn->request_count++;
 
-                                      finish_request(conn, result);
+                                      serve_guarded(conn, [&] { finish_request(conn, result); });
                                    }
                                    else if (result.status == parse_status::error) {
                                       // error response already sent by try_parse_request
@@ -2832,17 +2839,39 @@ namespace glz
       }
 
       // Parses the buffered request. Parsing throws only when storing the request fails (an
-      // allocation); the request is then answered with 400 and its connection closed, instead of
-      // the exception escaping the completion handler.
+      // allocation, which header size limits keep from being the client's doing); the request is
+      // then answered with 500 and its connection closed, instead of the exception escaping the
+      // completion handler.
       inline parse_result parse_request(const std::shared_ptr<connection_state>& conn)
       {
          try {
             return try_parse_request(conn);
          }
          catch (...) {
-            error_handler(std::make_error_code(std::errc::bad_message), std::source_location::current());
-            send_error_response_with_close(conn, 400, "Bad Request");
+            error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
+            send_error_response_with_close(conn, 500, "Internal Server Error");
             return parse_result{.status = parse_status::error};
+         }
+      }
+
+      // Runs one stage of serving a parsed request. Handlers, hooks and middleware have their own
+      // try blocks; this covers what runs outside them: route matching, which calls route
+      // constraint validators (user code that remote input reaches), WebSocket route matching,
+      // query parsing, and allocations. The request is answered with 500 and its connection
+      // closed, instead of the exception escaping the completion handler and leaving the client
+      // without a response. A connection already handed to a streaming or WebSocket handler has
+      // given its socket away (the moved-from socket reports closed), so no 500 is sent on it.
+      template <class Stage>
+      void serve_guarded(const std::shared_ptr<connection_state>& conn, Stage&& stage)
+      {
+         try {
+            stage();
+         }
+         catch (...) {
+            error_handler(std::make_error_code(std::errc::invalid_argument), std::source_location::current());
+            if (conn->socket.lowest_layer().is_open()) {
+               send_error_response_with_close(conn, 500, "Internal Server Error");
+            }
          }
       }
 
@@ -2875,11 +2904,17 @@ namespace glz
 
          // RFC 9112 3.2.2: a server MUST accept the absolute-form. Routing, the handler's
          // request.target, and every later lookup use the origin-form it carries, so a request
-         // reaches its route however it named it. An empty path is the root (RFC 9112 3.3).
+         // reaches its route however it named it. An empty path is the root, except that an
+         // OPTIONS with neither path nor query asks about the server as a whole: RFC 9112 3.2.4
+         // has a proxy forward exactly that request as OPTIONS *, and 3.3 gives both forms the
+         // same target URI.
          const auto absolute_form = detail::split_absolute_form(request_line->target);
          if (absolute_form) {
             const std::string_view origin = absolute_form->path_and_query;
-            if (origin.starts_with('/')) {
+            if (origin.empty() && request_line->method == http_method::OPTIONS) {
+               conn->request_.target.assign(1, '*');
+            }
+            else if (origin.starts_with('/')) {
                conn->request_.target = origin;
             }
             else {
@@ -3085,7 +3120,7 @@ namespace glz
                                       error_handler(ec, std::source_location::current());
                                       return;
                                    }
-                                   process_full_request_with_conn(conn);
+                                   serve_guarded(conn, [&] { process_full_request_with_conn(conn); });
                                 });
             }
             else {
