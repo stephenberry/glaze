@@ -293,6 +293,35 @@ suite async_string_tests = [] {
       expect(s == s) << "operator==(self)";
    };
 
+   "async_string comparisons only take shared locks"_test = [] {
+      // A comparison must not wait for a reader to finish: both sides only read.
+      glz::async_string a("abc");
+      glz::async_string b("abd");
+      std::atomic<bool> done{false};
+      int cmp{};
+      bool less{};
+      bool greater{};
+      std::thread comparer;
+      {
+         auto reading = a.read(); // hold a shared lock on `a` while another thread compares it
+         comparer = std::thread([&] {
+            cmp = a.compare(b);
+            less = a < b;
+            greater = a > b;
+            done = true;
+         });
+         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+         while (!done && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+         }
+         expect(done.load()) << "compare and operator< blocked behind a reader";
+      }
+      comparer.join();
+      expect(cmp < 0);
+      expect(less);
+      expect(!greater);
+   };
+
    "async_string copy constructor"_test = [] {
       glz::async_string original("Copy me");
       glz::async_string copy(original);
