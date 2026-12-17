@@ -376,23 +376,13 @@ namespace glz
       template <auto Opts>
       [[nodiscard]] GLZ_ALWAYS_INLINE static size_t op(auto&& value, size_t = 0)
       {
-         const sv str = [&]() -> const sv {
-            if constexpr (!char_array_t<T> && std::is_pointer_v<std::decay_t<T>>) {
-               return value ? value : "";
-            }
-            else {
-               return sv{value};
-            }
-         }();
-
-         const auto n = str.size();
-         return 1 + compressed_int_size(n) + n; // tag + length + data
+         return 1 + no_header<Opts>(value); // tag + length + data
       }
 
       template <auto Opts>
       [[nodiscard]] GLZ_ALWAYS_INLINE static size_t no_header(auto&& value, size_t = 0)
       {
-         const auto n = value.size();
+         const auto n = str_view<T>(value).size(); // matches what to<BEVE, T> writes
          return compressed_int_size(n) + n; // length + data
       }
 
@@ -576,6 +566,8 @@ namespace glz
       template <auto Options>
       [[nodiscard]] static size_t op(auto&& value, size_t offset = 0)
       {
+         check_beve_obj_keys<T>();
+
          using V = std::decay_t<decltype(value.value)>;
          static constexpr auto N = glz::tuple_size_v<V> / 2;
 
