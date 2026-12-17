@@ -7,6 +7,7 @@
 #include <chrono>
 #include <functional>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -112,6 +113,7 @@ namespace
       asio::io_context io{};
       asio::ip::tcp::socket socket{io};
       std::string handshake_response{};
+      std::string after_handshake{}; // frames that arrived in the same read as the handshake
 
       bool connect(uint16_t port, std::string_view path)
       {
@@ -126,8 +128,12 @@ namespace
          asio::write(socket, asio::buffer(request), ec);
          if (ec) return false;
          asio::streambuf buf;
-         asio::read_until(socket, buf, "\r\n\r\n", ec);
-         handshake_response.assign(asio::buffers_begin(buf.data()), asio::buffers_end(buf.data()));
+         const auto handshake_size = asio::read_until(socket, buf, "\r\n\r\n", ec);
+         const std::string received(asio::buffers_begin(buf.data()), asio::buffers_end(buf.data()));
+         handshake_response = received.substr(0, handshake_size);
+         // read_until can read past the delimiter: a frame the server sends right after the
+         // handshake (a close frame from a failed on_open) may already be here.
+         after_handshake = received.substr((std::min)(handshake_size, received.size()));
          return handshake_response.starts_with("HTTP/1.1 101 ");
       }
 
@@ -150,7 +156,7 @@ namespace
       // failed expectation rather than a hung test.
       std::string read_until_closed(std::chrono::seconds limit = std::chrono::seconds(5))
       {
-         std::string received;
+         std::string received = std::move(after_handshake);
          std::array<char, 1024> buf{};
          std::function<void()> read_more = [&] {
             socket.async_read_some(asio::buffer(buf), [&](asio::error_code ec, std::size_t n) {
@@ -382,9 +388,11 @@ suite http_server_robustness = [] {
    "a Content-Length too large to allocate is refused"_test = [&] {
       // The body limit is disabled for this server, so Content-Length alone sizes the body. A
       // length no string can hold must be answered rather than thrown out of the completion handler.
-      const auto response = send_raw(port,
-                                     "PUT /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 18446744073709551615"
-                                     "\r\nConnection: close\r\n\r\n");
+      // The largest size_t is such a length on every platform (a larger number is a 400: it does not
+      // parse as a size).
+      const auto response =
+         send_raw(port, "PUT /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: " +
+                           std::to_string((std::numeric_limits<std::size_t>::max)()) + "\r\nConnection: close\r\n\r\n");
       expect(has_status(response, 413)) << response;
       expect(has_status(get(port, "/hello"), 200));
    };
