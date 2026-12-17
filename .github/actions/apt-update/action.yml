@@ -1,0 +1,25 @@
+name: Update apt package lists
+description: >
+  Refreshes the apt package lists on a GitHub-hosted Ubuntu runner. The runner image
+  ships apt sources for packages.microsoft.com, which no job here installs from, and
+  apt-get update fails the whole job when any source is unreachable. Those sources are
+  removed first so an outage there cannot fail a build that never needed them.
+
+runs:
+  using: composite
+  steps:
+    - name: Update apt package lists
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # Match by URL rather than file name: images have shipped these as both
+        # one-line .list files and deb822 .sources files under several names.
+        for source in /etc/apt/sources.list.d/*; do
+          if grep -qs 'packages\.microsoft\.com' "$source"; then
+            echo "Removing unused apt source: $source"
+            sudo rm -f -- "$source"
+          fi
+        done
+
+        sudo apt-get update -o Acquire::Retries=3

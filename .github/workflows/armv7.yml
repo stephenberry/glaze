@@ -34,9 +34,11 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    - name: Update apt package lists
+      uses: ./.github/actions/apt-update
+
     - name: Install cross-compiler and QEMU
       run: |
-        sudo apt-get update
         sudo apt-get install -y \
           gcc-13-arm-linux-gnueabihf \
           g++-13-arm-linux-gnueabihf \

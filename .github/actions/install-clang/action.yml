@@ -18,6 +18,9 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Update apt package lists
+      uses: ./.github/actions/apt-update
+
     - name: Install Clang ${{ inputs.version }}
       shell: bash
       env:
@@ -27,7 +30,6 @@ runs:
         set -euo pipefail
         packages="${CLANG_PACKAGES:-clang-$CLANG_VERSION libc++-$CLANG_VERSION-dev libc++abi-$CLANG_VERSION-dev}"
 
-        sudo apt-get update
         if apt-cache show "clang-$CLANG_VERSION" > /dev/null 2>&1; then
           echo "Installing Clang $CLANG_VERSION from the Ubuntu archive"
         else
@@ -37,7 +39,7 @@ runs:
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor --yes -o /etc/apt/keyrings/llvm.gpg
           echo "deb [signed-by=/etc/apt/keyrings/llvm.gpg] https://apt.llvm.org/$codename/ llvm-toolchain-$codename-$CLANG_VERSION main" \
             | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
+          sudo apt-get update -o Acquire::Retries=3
         fi
 
         # Word splitting of the package list is intended

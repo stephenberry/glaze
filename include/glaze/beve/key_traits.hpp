@@ -9,19 +9,6 @@
 
 namespace glz
 {
-   template <class Member, bool = is_cast<std::remove_cvref_t<Member>>>
-   struct beve_member_resolver
-   {
-      using type = std::remove_cvref_t<Member>;
-   };
-
-   template <class Member>
-   struct beve_member_resolver<Member, true>
-   {
-      using cast_member = std::remove_cvref_t<Member>;
-      using type = std::remove_cvref_t<typename cast_member::cast_type>;
-   };
-
    // Resolves a BEVE map key to the arithmetic type that drives its numeric header
    // and key tag. Enums unwrap to their underlying integer; durations and count-based
    // time points (steady_clock / high_resolution_clock) unwrap to their `rep` so such a
@@ -53,6 +40,10 @@ namespace glz
       using type = typename std::remove_cvref_t<T>::rep;
    };
 
+   // Resolves a BEVE map key to the type whose header-less encoding forms the key bytes. The writer and
+   // reader forward through every glz::meta value wrapper and glz::cast, so this unwraps through all of
+   // them until a type that is neither is reached. Stopping early would leave a wrapper type, which the
+   // object header declares as a string key while the bytes written are those of the innermost type.
    template <class T, class = void>
    struct beve_underlying_member
    {
@@ -64,7 +55,14 @@ namespace glz
    {
       using key_t = std::remove_cvref_t<T>;
       using member = std::remove_cvref_t<member_t<key_t, decltype(meta_wrapper_v<key_t>)>>;
-      using type = typename beve_member_resolver<member>::type;
+      using type = typename beve_underlying_member<member>::type;
+   };
+
+   template <class T>
+   struct beve_underlying_member<
+      T, std::enable_if_t<is_cast<std::remove_cvref_t<T>> && !glaze_value_t<std::remove_cvref_t<T>>>>
+   {
+      using type = typename beve_underlying_member<typename std::remove_cvref_t<T>::cast_type>::type;
    };
 
    // A type with its own header-less BEVE encoding, which an object key requires.
@@ -81,18 +79,31 @@ namespace glz
       using underlying = std::remove_cvref_t<underlying_member>;
       using numeric_type = typename beve_numeric_type<underlying>::type;
 
-      static constexpr bool numeric = std::is_arithmetic_v<numeric_type>;
+      // The BEVE object header declares one of three key types: string, signed integer, or unsigned integer.
+      static constexpr bool integer = std::is_integral_v<numeric_type> && !std::is_same_v<numeric_type, bool>;
+
+      // A number BEVE has no key type for: floating-point, bool, or a complex number. Floating-point and
+      // complex values have a header-less encoding, but their raw bytes would be declared as integer or
+      // string keys and read back as a different value, so they must be rejected explicitly.
+      static constexpr bool unkeyable_number =
+         !integer && (std::is_arithmetic_v<numeric_type> || complex_t<underlying>);
 
       // BEVE object keys carry no header of their own; the object header declares the key type for all of
-      // them. So a key must be a string or a number (possibly through glz::meta), or a type that provides
-      // a header-less encoding.
-      static constexpr bool valid = numeric || str_t<underlying> || beve_headerless_writable<underlying>;
-      static_assert(valid,
-                    "BEVE map keys and std::pair first types must be strings or numbers. Map the key type to "
-                    "a string or number with glz::meta, or specialize glz::to/glz::from for the container. "
+      // them. So a key must be a string or an integer (possibly through glz::meta), or a type whose
+      // header-less encoding is a string body, since any other key type is declared as a string.
+      static constexpr bool valid =
+         integer || (!unkeyable_number && (str_t<underlying> || beve_headerless_writable<underlying>));
+      static_assert(!unkeyable_number,
+                    "BEVE map keys and std::pair first types must be strings or integers; the BEVE spec has no "
+                    "floating-point, complex, or bool key type. Map the key type to a string or integer with "
+                    "glz::meta, use a struct or std::tuple in place of std::pair, or specialize glz::to/glz::from "
+                    "for the container. See docs/binary.md.");
+      static_assert(valid || unkeyable_number,
+                    "BEVE map keys and std::pair first types must be strings or integers. Map the key type to "
+                    "a string or integer with glz::meta, or specialize glz::to/glz::from for the container. "
                     "See docs/binary.md.");
 
-      static constexpr bool as_string = str_t<underlying> || !numeric;
+      static constexpr bool as_string = str_t<underlying> || !integer;
       static constexpr bool as_number = !as_string;
 
       static constexpr uint8_t type =
