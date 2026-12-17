@@ -81,18 +81,31 @@ namespace glz
       using underlying = std::remove_cvref_t<underlying_member>;
       using numeric_type = typename beve_numeric_type<underlying>::type;
 
-      static constexpr bool numeric = std::is_arithmetic_v<numeric_type>;
+      // The BEVE object header declares one of three key types: string, signed integer, or unsigned integer.
+      static constexpr bool integer = std::is_integral_v<numeric_type> && !std::is_same_v<numeric_type, bool>;
+
+      // A number BEVE has no key type for: floating-point, bool, or a complex number. Floating-point and
+      // complex values have a header-less encoding, but their raw bytes would be declared as integer or
+      // string keys and read back as a different value, so they must be rejected explicitly.
+      static constexpr bool unkeyable_number =
+         !integer && (std::is_arithmetic_v<numeric_type> || complex_t<underlying>);
 
       // BEVE object keys carry no header of their own; the object header declares the key type for all of
-      // them. So a key must be a string or a number (possibly through glz::meta), or a type that provides
-      // a header-less encoding.
-      static constexpr bool valid = numeric || str_t<underlying> || beve_headerless_writable<underlying>;
-      static_assert(valid,
-                    "BEVE map keys and std::pair first types must be strings or numbers. Map the key type to "
-                    "a string or number with glz::meta, or specialize glz::to/glz::from for the container. "
+      // them. So a key must be a string or an integer (possibly through glz::meta), or a type whose
+      // header-less encoding is a string body, since any other key type is declared as a string.
+      static constexpr bool valid =
+         integer || (!unkeyable_number && (str_t<underlying> || beve_headerless_writable<underlying>));
+      static_assert(!unkeyable_number,
+                    "BEVE map keys and std::pair first types must be strings or integers; the BEVE spec has no "
+                    "floating-point, complex, or bool key type. Map the key type to a string or integer with "
+                    "glz::meta, use a struct or std::tuple in place of std::pair, or specialize glz::to/glz::from "
+                    "for the container. See docs/binary.md.");
+      static_assert(valid || unkeyable_number,
+                    "BEVE map keys and std::pair first types must be strings or integers. Map the key type to "
+                    "a string or integer with glz::meta, or specialize glz::to/glz::from for the container. "
                     "See docs/binary.md.");
 
-      static constexpr bool as_string = str_t<underlying> || !numeric;
+      static constexpr bool as_string = str_t<underlying> || !integer;
       static constexpr bool as_number = !as_string;
 
       static constexpr uint8_t type =

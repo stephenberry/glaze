@@ -2802,9 +2802,27 @@ suite beve_custom_key_tests = [] {
 
    "vector pair ModuleID"_test = [] { verify_vector_pair_roundtrip<ModuleID>(); };
    "vector pair CastModuleID"_test = [] { verify_vector_pair_roundtrip<CastModuleID>(); };
+
+   // An enum key encodes as its underlying integer, under the same integer key header. (Floating-point
+   // and bool keys, which have no BEVE key type, are rejected at compile time: see beve_key_rejection.)
+   "map enum key"_test = [] {
+      const std::map<sub, int> src{{sub::END, 1}, {sub::UPDATE_PRICE, 3}};
+
+      std::string buffer{};
+      expect(not glz::write_beve(src, buffer));
+      expect(static_cast<uint8_t>(buffer[0]) == 0x13); // object with 1-byte unsigned integer keys
+
+      std::map<sub, int> dst{};
+      expect(!glz::read_beve(dst, buffer));
+      expect(dst == src);
+
+      std::string json{};
+      expect(!glz::beve_to_json(buffer, json));
+      expect(json == R"({"1":1,"3":3})") << json;
+   };
 };
 
-// A key that is neither a string nor a number cannot be a BEVE object key, so the container is
+// A key that is neither a string nor an integer cannot be a BEVE object key, so the container is
 // given its own to/from specializations (the pattern documented in docs/binary.md).
 struct CompositeKey
 {
