@@ -75,7 +75,7 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE);
 #endif
 
 #if ZMIJ_USE_SSE
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) || defined(__LZCNT__)
 #include <immintrin.h>
 #elif ZMIJ_USE_SSE4_1
 #include <smmintrin.h>
