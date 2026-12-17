@@ -101,6 +101,8 @@ server.on_error([](std::error_code ec, std::source_location loc) {
 });
 ```
 
+An exception never takes the server down. An exception of any type thrown by a handler, middleware, or request hook is reported here and the request is answered with `500 Internal Server Error`; one thrown by a response hook is reported and the response still goes out. A request that cannot be stored is answered with `400 Bad Request`, and one whose `Content-Length` cannot be allocated (with the body limit disabled) with `413 Payload Too Large`. An exception that escapes some other completion handler, such as a WebSocket callback, is reported with `std::errc::operation_canceled`; that operation is abandoned and the worker thread keeps running. With `start(0)` your own threads run the `io_context`, so catching there is up to you.
+
 ### Using an External io_context via its executor
 
 You can provide your own `asio::any_io_executor` to the server, allowing you to share the event loop with other ASIO-based components or manage the lifecycle externally.
@@ -202,6 +204,8 @@ Captured parameters are percent-decoded. A `+` stays a literal plus, since `+` o
 
 A request whose path has no route answers `404 Not Found`. A request whose path has routes, but none for its method, answers `405 Method Not Allowed` with an `Allow` header listing the routed methods (normal, streaming, and WebSocket, which counts as `GET`), plus `HEAD` wherever `GET` is listed and `OPTIONS`, which the server answers itself for any routed path. See [CORS preflight handling](advanced-networking.md#automatic-preflight-handling) for `OPTIONS`. A `GET` to a WebSocket route that does not ask to upgrade answers `426 Upgrade Required` with `Upgrade: websocket`.
 
+`OPTIONS *` asks about the server as a whole (RFC 9110 9.3.7) and answers `200 OK` with an `Allow` header listing every method any route answers, plus `HEAD` where `GET` is listed and `OPTIONS`.
+
 These responses are built where a route's handler would run: after request hooks and middleware (such as CORS), and before response hooks, so headers those add are kept and hooks see every response. Wrapping middleware only wraps route handlers.
 
 ### Query Parameters
@@ -234,6 +238,8 @@ The request object provides:
 - `req.target` - Full URL with query string (`/search?q=hello&page=1`)
 - `req.path` - Path without query string (`/search`)
 - `req.query` - Parsed query parameters map
+
+A request may name its target in absolute-form (`GET http://example.com/search?q=hello HTTP/1.1`), which a server must accept (RFC 9112 3.2.2). It is routed by its path, `req.target` holds the origin-form (`/search?q=hello`, or `/` when the URL has no path), and the `Host` header holds the URL's authority in place of the one the client sent.
 
 See [URL Utilities](url.md) for standalone query string parsing and form data handling.
 
