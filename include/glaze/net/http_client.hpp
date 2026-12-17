@@ -60,10 +60,28 @@ namespace glz
    struct url_parts
    {
       std::string protocol;
-      std::string host;
+      std::string host; // an IPv6 literal is held bare, without its brackets
       uint16_t port;
       std::string path;
    };
+
+   namespace detail
+   {
+      // Writes a url_parts host as it appears in a URI or a Host field: an IPv6 literal, the
+      // only host form containing a colon, goes back inside the brackets parse_url removed
+      // (RFC 3986 3.2.2, RFC 9110 7.2).
+      inline void append_uri_host(std::string& out, std::string_view host)
+      {
+         if (host.find(':') != std::string_view::npos) {
+            out.push_back('[');
+            out.append(host);
+            out.push_back(']');
+         }
+         else {
+            out.append(host);
+         }
+      }
+   }
 
    // Socket type aliases for HTTP client
    using tcp_socket = asio::ip::tcp::socket;
@@ -80,6 +98,7 @@ namespace glz
       unframed_response, // Response Content-Length is malformed or repeats with conflicting values
       too_many_redirects, // Redirect chain exceeded max_redirects()
       invalid_redirect, // A 3xx response's Location is missing, empty, or not resolvable to an HTTP(S) target
+      response_headers_too_large, // Response header section exceeds max_response_header_size
    };
 
    // HTTP client error category for std::error_code integration
@@ -101,6 +120,8 @@ namespace glz
             return "Redirect chain exceeded the configured maximum";
          case http_client_error::invalid_redirect:
             return "Redirect response has a missing or unusable Location";
+         case http_client_error::response_headers_too_large:
+            return "Response header section exceeds configured maximum";
          default:
             return "Unknown HTTP client error";
          }
@@ -259,7 +280,7 @@ namespace glz
             request_str.append(*caller_host);
          }
          else {
-            request_str.append(url.host);
+            detail::append_uri_host(request_str, url.host);
             if (!is_default_port) {
                // A uint16_t port is at most 5 digits; pad so the sizing does not depend on itoa internals
                char port_buf[8];
@@ -339,6 +360,105 @@ namespace glz
       // forever, so every read path refuses the reply as a protocol error after this many.
       // Real servers send one or two (100 Continue, 103 Early Hints).
       inline constexpr size_t max_interim_responses = 16;
+
+      // Reading a response head. asio::read_until bounds what it buffers only by the streambuf's
+      // own max_size, and the streambuf goes on to hold the body, so the header limit is applied
+      // here instead: the search stops once `limit` bytes (0 = unlimited) hold no blank line.
+
+      // Searches the bytes buffered so far for the end of the header section. Returns its size
+      // through the blank line, or 0 while it is incomplete. `scanned` carries how far earlier
+      // calls searched, so each byte is examined about once. Sets `ec` when the section exceeds
+      // `limit`, or when the streambuf is full without one (asio::error::not_found, as
+      // read_until reports it).
+      [[nodiscard]] inline size_t find_header_section_end(const asio::streambuf& buffer, size_t limit, size_t& scanned,
+                                                          asio::error_code& ec)
+      {
+         constexpr std::string_view terminator = "\r\n\r\n";
+         const std::string_view data{static_cast<const char*>(buffer.data().data()), buffer.size()};
+         if (const auto pos = data.find(terminator, scanned); pos != std::string_view::npos) {
+            const size_t size = pos + terminator.size();
+            if (limit > 0 && size > limit) {
+               ec = make_error_code(http_client_error::response_headers_too_large);
+               return 0;
+            }
+            return size;
+         }
+         // The terminator may straddle what has arrived and what is still to come.
+         scanned = data.size() >= terminator.size() ? data.size() - (terminator.size() - 1) : 0;
+         if (limit > 0 && data.size() >= limit) {
+            ec = make_error_code(http_client_error::response_headers_too_large);
+         }
+         else if (buffer.size() >= buffer.max_size()) {
+            ec = asio::error::not_found;
+         }
+         return 0;
+      }
+
+      // How much to read next: a read_until-sized step, never past the streambuf's max_size.
+      [[nodiscard]] inline size_t header_read_size(const asio::streambuf& buffer) noexcept
+      {
+         return (std::min)(size_t{64 * 1024}, buffer.max_size() - buffer.size());
+      }
+
+      // read_until for a response head, bounded by `limit`. Returns the size of the header
+      // section, or 0 with `ec` set. Bytes past the head stay in `buffer` for the body.
+      template <class Stream>
+      size_t read_header_section(Stream& stream, asio::streambuf& buffer, size_t limit, asio::error_code& ec)
+      {
+         ec = {};
+         size_t scanned = 0;
+         while (true) {
+            const size_t size = find_header_section_end(buffer, limit, scanned, ec);
+            if (size > 0 || ec) {
+               return size;
+            }
+            const size_t n = stream.read_some(buffer.prepare(header_read_size(buffer)), ec);
+            buffer.commit(n);
+            if (ec) {
+               return 0;
+            }
+         }
+      }
+
+      template <class Stream, class Handler>
+      void async_read_header_section_step(Stream& stream, asio::streambuf& buffer, size_t limit, size_t scanned,
+                                          Handler&& handler, bool initiating)
+      {
+         asio::error_code ec;
+         const size_t size = find_header_section_end(buffer, limit, scanned, ec);
+         if (size > 0 || ec) {
+            if (initiating) {
+               // A completion handler never runs inside the call that started the operation,
+               // as with asio's own operations, even when the head was already buffered.
+               asio::post(stream.get_executor(),
+                          [handler = std::forward<Handler>(handler), ec, size]() mutable { handler(ec, size); });
+            }
+            else {
+               handler(ec, size);
+            }
+            return;
+         }
+         stream.async_read_some(buffer.prepare(header_read_size(buffer)),
+                                [&stream, &buffer, limit, scanned, handler = std::forward<Handler>(handler)](
+                                   asio::error_code read_ec, std::size_t n) mutable {
+                                   buffer.commit(n);
+                                   if (read_ec) {
+                                      handler(read_ec, std::size_t{0});
+                                      return;
+                                   }
+                                   async_read_header_section_step(stream, buffer, limit, scanned, std::move(handler),
+                                                                  false);
+                                });
+      }
+
+      // async_read_until for a response head, bounded by `limit`. The handler receives
+      // (error_code, header section size). `stream` and `buffer` must outlive the operation,
+      // as with async_read_until; callers keep them alive through the handler's captures.
+      template <class Stream, class Handler>
+      void async_read_header_section(Stream& stream, asio::streambuf& buffer, size_t limit, Handler&& handler)
+      {
+         async_read_header_section_step(stream, buffer, limit, 0, std::forward<Handler>(handler), true);
+      }
 
       // Whether the server ends the connection after this response, so the socket must not
       // go back to the pool. RFC 9112 9.3: before HTTP/1.1 the connection closed after each
@@ -487,16 +607,46 @@ namespace glz
          return std::unexpected(std::make_error_code(std::errc::invalid_argument));
       }
 
-      size_t host_end = url.find_first_of("/:", host_start);
       std::string host;
       std::string port_str;
       std::string path = "/";
 
+      // The host ends where the port or path begins. An IPv6 literal is bracketed, since its
+      // colons would otherwise read as the port separator (RFC 3986 3.2.2); it is stored bare,
+      // the form a resolver takes, and bracketed again wherever it is written into a message.
+      size_t host_end{};
+      if (url[host_start] == '[') {
+         const size_t close = url.find(']', host_start + 1);
+         if (close == std::string_view::npos) {
+            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+         }
+         host = std::string(url.substr(host_start + 1, close - host_start - 1));
+         asio::error_code address_ec;
+         (void)asio::ip::make_address_v6(host, address_ec);
+         if (host.empty() || address_ec) {
+            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+         }
+         host_end = close + 1;
+         if (host_end == url.size()) {
+            host_end = std::string_view::npos;
+         }
+         else if (url[host_end] != ':' && url[host_end] != '/') {
+            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+         }
+      }
+      else {
+         host_end = url.find_first_of("/:", host_start);
+         host = std::string(url.substr(
+            host_start, host_end == std::string_view::npos ? std::string_view::npos : host_end - host_start));
+         if (host.find_first_of("[]") != std::string::npos) {
+            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+         }
+      }
+
       if (host_end == std::string_view::npos) {
-         host = std::string(url.substr(host_start));
+         // host only: the path stays "/"
       }
       else if (url[host_end] == ':') {
-         host = std::string(url.substr(host_start, host_end - host_start));
          size_t port_start = host_end + 1;
          size_t port_end = url.find('/', port_start);
 
@@ -514,11 +664,10 @@ namespace glz
          }
       }
       else if (url[host_end] == '/') {
-         host = std::string(url.substr(host_start, host_end - host_start));
          path = std::string(url.substr(host_end));
       }
 
-      if (host.empty() || host.find_first_of(":/") != std::string::npos) {
+      if (host.empty() || host.find('/') != std::string::npos) {
          return std::unexpected(std::make_error_code(std::errc::invalid_argument));
       }
 
@@ -1795,6 +1944,20 @@ namespace glz
 
       size_t max_response_body_size() const { return max_response_body_size_; }
 
+      // Set the maximum size in bytes of a response's header section: the status line and the
+      // header fields, through the blank line that ends them (0 = unlimited). Each interim (1xx)
+      // response is held to it as well. A larger one returns
+      // http_client_error::response_headers_too_large, so a server cannot grow the client's
+      // buffer without bound. Applies to the sync, async and streaming request methods.
+      // Must be configured before issuing requests; not safe to change while requests are in flight.
+      http_client& max_response_header_size(size_t max_size)
+      {
+         max_response_header_size_ = max_size;
+         return *this;
+      }
+
+      size_t max_response_header_size() const { return max_response_header_size_; }
+
       // Maximum number of 3xx hops to follow automatically (0 = do not follow, the
       // default: the 3xx response is returned to the caller as-is).
       //
@@ -1821,6 +1984,7 @@ namespace glz
 
      private:
       size_t max_response_body_size_ = http_default_max_body_size;
+      size_t max_response_header_size_ = http_default_max_response_header_size;
       size_t max_redirects_ = 0;
       // For async operations only when no io_executor is provided
       std::shared_ptr<asio::io_context> async_io_context;
@@ -1897,9 +2061,26 @@ namespace glz
          connection->on_upload_progress = std::move(on_upload_progress);
          connection->head_request = (method == "HEAD");
 
+         // A stream ends once. Every path that ends it reports on_error at most once and
+         // on_disconnect exactly once, but the guarantee belongs here, where it holds for any path,
+         // rather than in each of them: a duplicate would also run the socket's settlement below
+         // twice. Any error ends the stream, so a second one has nothing left to describe.
+         auto ended = std::make_shared<std::atomic<bool>>(false);
+         if (on_error) {
+            on_error = [error_reported = std::make_shared<std::atomic<bool>>(false),
+                        user_on_error = std::move(on_error)](std::error_code ec) {
+               if (!error_reported->exchange(true)) {
+                  user_on_error(ec);
+               }
+            };
+         }
+
          // Wrap the disconnect handler to return the socket to the pool
          auto internal_on_disconnect = [this, user_on_disconnect = std::move(on_disconnect), on_error, connection, url,
-                                        use_https]() {
+                                        use_https, ended]() {
+            if (ended->exchange(true)) {
+               return;
+            }
             connection->is_connected = false;
             // Settle the socket before telling the caller the stream ended, matching the
             // non-streaming paths, which return the connection and only then run the
@@ -2278,8 +2459,8 @@ namespace glz
          // Use the connection's unified buffer
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read_until(
-                  *sock, *connection->buffer, "\r\n\r\n",
+               detail::async_read_header_section(
+                  *sock, *connection->buffer, max_response_header_size_,
                   [this, connection, on_data = std::move(on_data), on_error = std::move(on_error),
                    on_connect = std::move(on_connect), on_disconnect = std::move(on_disconnect)](
                      asio::error_code ec, std::size_t bytes_transferred) mutable {
@@ -2453,7 +2634,9 @@ namespace glz
                    on_disconnect = std::move(on_disconnect)](asio::error_code ec,
                                                              std::size_t bytes_transferred) mutable {
                      if (ec || connection->should_stop) {
-                        if (ec != asio::error::eof && ec != asio::error::operation_aborted && !connection->should_stop)
+                        // Before the terminal chunk, EOF means the body was cut short: an incomplete
+                        // message (RFC 9112 7.1), reported like a short Content-Length body.
+                        if (ec != asio::error::operation_aborted && !connection->should_stop)
                            if (on_error) on_error(ec);
                         if (on_disconnect) on_disconnect();
                         return;
@@ -2588,7 +2771,9 @@ namespace glz
                   [this, connection, chunk_size, on_data = std::move(on_data), on_error = std::move(on_error),
                    on_disconnect = std::move(on_disconnect)](asio::error_code ec, std::size_t) mutable {
                      if (ec || connection->should_stop) {
-                        if (ec != asio::error::eof && ec != asio::error::operation_aborted && !connection->should_stop)
+                        // Before the terminal chunk, EOF means the body was cut short: an incomplete
+                        // message (RFC 9112 7.1), reported like a short Content-Length body.
+                        if (ec != asio::error::operation_aborted && !connection->should_stop)
                            if (on_error) on_error(ec);
                         if (on_disconnect) on_disconnect();
                         return;
@@ -2806,7 +2991,10 @@ namespace glz
             size_t interim_responses = 0;
             while (true) {
                header_bytes = std::visit(
-                  [&](auto& sock) { return asio::read_until(*sock, response_buffer, "\r\n\r\n", ec); }, socket_var);
+                  [&](auto& sock) {
+                     return detail::read_header_section(*sock, response_buffer, max_response_header_size_, ec);
+                  },
+                  socket_var);
                if (ec) {
                   detail::close_socket(socket_var, connection_pool->graceful_ssl_shutdown());
                   r.outcome = std::unexpected(ec);
@@ -3011,12 +3199,14 @@ namespace glz
                   std::visit(
                      [&](auto& sock) { asio::read(*sock, response_buffer, asio::transfer_at_least(1), read_ec); },
                      socket_var);
-                  if (read_ec) break;
+                  // Checked before the end is: the whole body may have arrived with the head,
+                  // leaving this read nothing but the close.
                   if (max_response_body_size_ > 0 && response_buffer.size() > max_response_body_size_) {
                      detail::close_socket(socket_var, connection_pool->graceful_ssl_shutdown());
                      r.outcome = std::unexpected(make_error_code(http_client_error::response_too_large));
                      return r;
                   }
+                  if (read_ec) break;
                }
 
                if (read_ec != asio::error::eof) {
@@ -3314,8 +3504,8 @@ namespace glz
 
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read_until(
-                  *sock, *buffer, "\r\n\r\n",
+               detail::async_read_header_section(
+                  *sock, *buffer, max_response_header_size_,
                   [this, socket_var, buffer, url, use_https, state, handler = std::forward<CompletionHandler>(handler)](
                      asio::error_code ec, std::size_t bytes_transferred) mutable {
                      if (ec) {
@@ -3581,19 +3771,19 @@ namespace glz
             buffer->consume(header_size);
             std::visit(
                [&, this](auto& sock) {
-                  asio::async_read_until(*sock, *buffer, "\r\n\r\n",
-                                         [this, socket_var, buffer, url, use_https, state,
-                                          handler = std::forward<CompletionHandler>(handler)](
-                                            asio::error_code ec, std::size_t bytes_transferred) mutable {
-                                            if (ec) {
-                                               detail::close_socket(*socket_var,
-                                                                    connection_pool->graceful_ssl_shutdown());
-                                               handler(std::unexpected(ec));
-                                               return;
-                                            }
-                                            parse_and_read_body(socket_var, buffer, bytes_transferred, url, use_https,
-                                                                std::move(state), std::move(handler));
-                                         });
+                  detail::async_read_header_section(
+                     *sock, *buffer, max_response_header_size_,
+                     [this, socket_var, buffer, url, use_https, state,
+                      handler = std::forward<CompletionHandler>(handler)](asio::error_code ec,
+                                                                          std::size_t bytes_transferred) mutable {
+                        if (ec) {
+                           detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+                           handler(std::unexpected(ec));
+                           return;
+                        }
+                        parse_and_read_body(socket_var, buffer, bytes_transferred, url, use_https, std::move(state),
+                                            std::move(handler));
+                     });
                },
                *socket_var);
             return;
