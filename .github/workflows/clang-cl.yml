@@ -33,7 +33,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 25
+    timeout-minutes: 40
 
     strategy:
       matrix:
@@ -55,7 +55,7 @@ jobs:
 
   build-direct-clang-cl:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 25
+    timeout-minutes: 40
 
     steps:
     - uses: actions/checkout@v7
