@@ -71,6 +71,70 @@ struct std::hash<ModuleID>
    size_t operator()(const ModuleID& id) const noexcept { return std::hash<uint64_t>{}(id.value); }
 };
 
+// Keys whose glz::meta value is another meta-wrapped type: the key resolves through every wrapper
+// level (including a glz::cast at the innermost level) to its integer.
+struct NestedModuleID
+{
+   ModuleID inner{};
+
+   auto operator<=>(const NestedModuleID&) const = default;
+};
+
+template <>
+struct glz::meta<NestedModuleID>
+{
+   static constexpr auto value = &NestedModuleID::inner;
+};
+
+template <>
+struct std::hash<NestedModuleID>
+{
+   size_t operator()(const NestedModuleID& id) const noexcept { return std::hash<ModuleID>{}(id.inner); }
+};
+
+struct NestedCastModuleID
+{
+   CastModuleID inner{};
+
+   auto operator<=>(const NestedCastModuleID&) const = default;
+};
+
+template <>
+struct glz::meta<NestedCastModuleID>
+{
+   static constexpr auto value = &NestedCastModuleID::inner;
+};
+
+struct SignedID
+{
+   int32_t value{};
+
+   auto operator<=>(const SignedID&) const = default;
+};
+
+template <>
+struct glz::meta<SignedID>
+{
+   static constexpr auto value = &SignedID::value;
+};
+
+struct NestedSignedID
+{
+   SignedID inner{};
+
+   auto operator<=>(const NestedSignedID&) const = default;
+};
+
+template <>
+struct glz::meta<NestedSignedID>
+{
+   static constexpr auto value = &NestedSignedID::inner;
+};
+
+static_assert(glz::beve_key_traits<NestedModuleID>::header == glz::beve_key_traits<uint64_t>::header);
+static_assert(glz::beve_key_traits<NestedCastModuleID>::header == glz::beve_key_traits<uint64_t>::header);
+static_assert(glz::beve_key_traits<NestedSignedID>::header == glz::beve_key_traits<int32_t>::header);
+
 struct beve_concat_opts : glz::opts
 {
    bool concatenate = true;
@@ -80,6 +144,12 @@ template <>
 struct std::hash<CastModuleID>
 {
    size_t operator()(const CastModuleID& id) const noexcept { return std::hash<uint64_t>{}(id.value); }
+};
+
+template <>
+struct std::hash<NestedCastModuleID>
+{
+   size_t operator()(const NestedCastModuleID& id) const noexcept { return std::hash<CastModuleID>{}(id.inner); }
 };
 
 namespace
@@ -2802,6 +2872,32 @@ suite beve_custom_key_tests = [] {
 
    "vector pair ModuleID"_test = [] { verify_vector_pair_roundtrip<ModuleID>(); };
    "vector pair CastModuleID"_test = [] { verify_vector_pair_roundtrip<CastModuleID>(); };
+
+   // A key whose glz::meta value is itself meta-wrapped resolves through every level to the integer.
+   "map NestedModuleID"_test = [] { verify_map_roundtrip<NestedModuleID>(); };
+   "map NestedCastModuleID"_test = [] { verify_map_roundtrip<NestedCastModuleID>(); };
+
+   "unordered_map NestedModuleID"_test = [] { verify_unordered_map_roundtrip<NestedModuleID>(); };
+   "unordered_map NestedCastModuleID"_test = [] { verify_unordered_map_roundtrip<NestedCastModuleID>(); };
+
+   "vector pair NestedModuleID"_test = [] { verify_vector_pair_roundtrip<NestedModuleID>(); };
+   "vector pair NestedCastModuleID"_test = [] { verify_vector_pair_roundtrip<NestedCastModuleID>(); };
+
+   "map NestedSignedID"_test = [] {
+      const std::map<NestedSignedID, int> src{{NestedSignedID{{-5}}, 1}, {NestedSignedID{{7}}, 2}};
+
+      std::string buffer{};
+      expect(not glz::write_beve(src, buffer));
+      expect(static_cast<uint8_t>(buffer[0]) == 0x4B); // object with 4-byte signed integer keys
+
+      std::map<NestedSignedID, int> dst{};
+      expect(!glz::read_beve(dst, buffer));
+      expect(dst == src);
+
+      std::string json{};
+      expect(!glz::beve_to_json(buffer, json));
+      expect(json == R"({"-5":1,"7":2})") << json;
+   };
 
    // An enum key encodes as its underlying integer, under the same integer key header. (Floating-point
    // and bool keys, which have no BEVE key type, are rejected at compile time: see beve_key_rejection.)
