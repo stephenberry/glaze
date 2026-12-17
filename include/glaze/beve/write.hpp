@@ -297,8 +297,9 @@ namespace glz
          else if constexpr (writable_map_t<T>) {
             // The object header above declares string keys, and JSON pointer segments are strings.
             if constexpr (!beve_key_traits<typename std::decay_t<T>::key_type>::as_string) {
-               static_assert(false_v<T>, "BEVE partial writes of a map require a key type written as a string; "
-                                         "numeric map keys are not supported.");
+               static_assert(false_v<T>,
+                             "BEVE partial writes of a map require a key type written as a string; "
+                             "numeric map keys are not supported.");
             }
             else {
                for_each<N>([&]<auto I>() {
