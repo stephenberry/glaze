@@ -10458,6 +10458,15 @@ suite beve_packed_bool_tests = [] {
       bits5_then_int five{};
       expect(glz::read_beve(five, buffer).ec == glz::error_code::syntax_error);
 
+      // ... and when they spill one bit into a word the bitset does not have
+      expect(not glz::write_beve(std::bitset<65>{}.set(), buffer));
+      std::bitset<64> sixty_four{};
+      expect(glz::read_beve(sixty_four, buffer).ec == glz::error_code::syntax_error);
+      expect(sixty_four.none());
+      expect(not glz::write_beve(std::bitset<64>{}.set(), buffer));
+      expect(not glz::read_beve(sixty_four, buffer));
+      expect(sixty_four.all());
+
       // A declared count the buffer cannot hold
       expect(not glz::write_beve(std::bitset<16>{0xFFFF}, buffer));
       buffer.pop_back();
