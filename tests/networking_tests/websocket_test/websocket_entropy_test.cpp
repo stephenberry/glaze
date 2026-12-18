@@ -1,11 +1,18 @@
-#include <array>
-#include <cstdint>
-#include <string>
-#include <unordered_set>
+// Declare aligned operator new before importing libc++ on Clang 22 (llvm/llvm-project#184957).
+// Remove once Clang 22 is no longer supported
+#if defined(__clang__) && __clang_major__ == 22
+#include <new>
+#endif
 
-#include "glaze/base64/base64.hpp"
-#include "glaze/net/websocket_connection.hpp"
-#include "ut/ut.hpp"
+import std;
+
+import glaze.base64;
+import glaze.net.websocket_connection;
+import ut;
+
+using std::size_t;
+using std::uint8_t;
+using std::uint32_t;
 
 using namespace ut;
 

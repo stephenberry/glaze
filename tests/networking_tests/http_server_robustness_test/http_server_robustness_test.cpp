@@ -2,20 +2,18 @@
 // server running; it must never terminate the process. Request targets in absolute-form
 // (RFC 9112 3.2.2) and asterisk-form (RFC 9112 3.2.4) must reach the server like origin-form ones.
 
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <functional>
-#include <future>
-#include <limits>
-#include <mutex>
-#include <string>
-#include <thread>
-#include <unordered_map>
-#include <ut/ut.hpp>
-#include <vector>
+#include "glaze/ext/asio_include.hpp"
 
-#include "glaze/net/http_server.hpp"
+import std;
+
+import glaze.net.http_router;
+import glaze.net.http_server;
+
+import ut;
+
+using std::size_t;
+using std::uint8_t;
+using std::uint16_t;
 
 #if defined(GLZ_USING_BOOST_ASIO)
 namespace asio

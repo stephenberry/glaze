@@ -36,6 +36,9 @@ jobs:
         msystem: MINGW64
         install: mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja mingw-w64-x86_64-gcc
 
+    - name: Verify MinGW GCC 16.2
+      run: g++ -dumpfullversion | grep '^16[.]2[.]'
+
     # Fuzzers and performance tests add build time without covering anything
     # MinGW-specific; the Windows/libstdc++ surface is in the unit and networking tests.
     - name: Configure CMake

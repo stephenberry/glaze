@@ -1,17 +1,27 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
 
-#include "glaze/api/lib.hpp"
+import std;
 
-#include <iostream>
-#include <tuple>
+import glaze.api.impl;
+import glaze.api.lib;
+import glaze.api.api;
+import glaze.core.meta;
+import glaze.api.std.deque;
+import glaze.api.std.functional;
+import glaze.api.std.span;
+import glaze.api.std.unordered_map;
+import glaze.api.std.vector;
 
-#include "glaze/api/api.hpp"
-#include "glaze/api/std/unordered_map.hpp"
-#include "interface.hpp"
-#include "ut/ut.hpp"
+import ut;
 
-glz::iface_fn glz_iface() noexcept { return glz::make_iface<>(); }
+import glaze.tests.interface;
+
+using std::uint32_t;
+using std::uint64_t;
+using std::size_t;
+
+extern "C" glz::iface_fn glz_iface() noexcept { return glz::make_iface<>(); }
 
 void tests()
 {
@@ -90,9 +100,9 @@ void tests()
       auto* x = io->get<int>("/x");
       auto* y = io->get<double>("/y");
       auto* z = io->get<std::vector<double>>("/z");
-      expect(*x == 7);
-      expect(*y == 5.5);
-      expect(*z == std::vector<double>{1.0, 2.0});
+      expect(x && *x == 7);
+      expect(y && *y == 5.5);
+      expect(z && *z == std::vector<double>{1.0, 2.0});
    };
 
    "function type name"_test = [] {
@@ -104,7 +114,7 @@ void tests()
       int x = 7;
       double y = 5.5;
       auto* f = io->get<std::function<double(const int&, const double&)>>("/f");
-      expect((*f)(x, y) == 38.5);
+      expect(f && (*f)(x, y) == 38.5);
    };
 }
 

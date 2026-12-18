@@ -13,14 +13,10 @@
 // What must keep compiling (integer, enum, string, and glz::meta-wrapped integer keys) is covered in
 // beve_test.
 
-#include <chrono>
-#include <complex>
-#include <map>
-#include <string>
-#include <utility>
-#include <vector>
+import std;
 
-#include "glaze/beve.hpp"
+import glaze.beve;
+import glaze.core.cast;
 
 struct price_t
 {

@@ -1,15 +1,19 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
+import std;
 
-#include <iostream>
-#include <tuple>
+import glaze.api.impl;
+import glaze.api.std.deque;
+import glaze.api.std.span;
+import glaze.api.std.unordered_set;
 
-#include "glaze/api/impl.hpp"
-#include "glaze/api/std/deque.hpp"
-#include "glaze/api/std/span.hpp"
-#include "glaze/api/std/unordered_map.hpp"
-#include "glaze/api/std/unordered_set.hpp"
-#include "ut/ut.hpp"
+import glaze.version;
+
+import ut;
+
+using std::uint32_t;
+using std::uint64_t;
+using std::size_t;
 
 struct my_struct
 {
@@ -94,7 +98,7 @@ struct glz::meta<my_api2>
    static constexpr glz::version_t version{0, 0, 1};
 };
 
-glz::iface_fn glz_iface() noexcept { return glz::make_iface<my_api, my_api2>(); }
+extern "C" glz::iface_fn glz_iface() noexcept { return glz::make_iface<my_api, my_api2>(); }
 
 void tests()
 {

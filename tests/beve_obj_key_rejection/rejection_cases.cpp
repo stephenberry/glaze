@@ -6,10 +6,10 @@
 // map likewise write a string-key header, since JSON pointer segments are strings. GLZ_REJECT_CASE_<name>
 // selects the case.
 
-#include <map>
-#include <string>
+import std;
 
-#include "glaze/beve.hpp"
+import glaze.beve;
+import glaze.core.seek;
 
 int main()
 {

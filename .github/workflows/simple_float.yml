@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -33,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        clang: [19]
+        clang: [23]
         build_type: [Release]
         std: [23]
 
@@ -51,11 +52,12 @@ jobs:
 
     - name: Configure CMake
       run: |
-        cmake -B ${{github.workspace}}/build \
+        cmake -G Ninja -B ${{github.workspace}}/build \
           -DCMAKE_BUILD_TYPE=${{matrix.build_type}} \
           -DCMAKE_CXX_STANDARD=${{matrix.std}} \
           -DCMAKE_C_COMPILER=${{env.CC}} \
           -DCMAKE_CXX_COMPILER=${{env.CXX}} \
+          -DCMAKE_CXX_STDLIB_MODULES_JSON=/usr/lib/llvm-${{matrix.clang}}/lib/libc++.modules.json \
           -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
           -Dglaze_SIMPLE_FLOAT_TEST=ON
 
@@ -68,28 +70,23 @@ jobs:
 
   gcc:
     runs-on: ubuntu-26.04
+    container: gcc:16.2
 
     strategy:
       fail-fast: false
       matrix:
-        gcc: [14]
         build_type: [Release]
         std: [23]
 
-    env:
-      CC: gcc-${{matrix.gcc}}
-      CXX: g++-${{matrix.gcc}}
-
     steps:
     - uses: actions/checkout@v7
+    - uses: lukka/get-cmake@latest # no CMake 4.5 in the container
 
     - name: Configure CMake
       run: |
-        cmake -B ${{github.workspace}}/build \
+        cmake -G Ninja -B build \
           -DCMAKE_BUILD_TYPE=${{matrix.build_type}} \
           -DCMAKE_CXX_STANDARD=${{matrix.std}} \
-          -DCMAKE_C_COMPILER=${{env.CC}} \
-          -DCMAKE_CXX_COMPILER=${{env.CXX}} \
           -Dglaze_SIMPLE_FLOAT_TEST=ON
 
     - name: Build

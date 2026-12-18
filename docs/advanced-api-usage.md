@@ -36,12 +36,12 @@ struct custom_api : glz::api {
     return path == "/count";
   }
 
-  bool read(const uint32_t format, const sv path, const sv data) noexcept override {
+  bool read(const std::uint32_t format, const sv path, const sv data) noexcept override {
     // Custom deserialization logic
     return true;
   }
 
-  bool write(const uint32_t format, const sv path, std::string& data) noexcept override {
+  bool write(const std::uint32_t format, const sv path, std::string& data) noexcept override {
     // Custom serialization logic
     return true;
   }
@@ -471,7 +471,7 @@ glz::name_v<const int*>    // "const int32_t*"
 // Containers
 glz::name_v<std::vector<int>>                           // "std::vector<int32_t>"
 glz::name_v<std::map<std::string, int>>                 // "std::map<std::string,int32_t>"
-glz::name_v<std::unordered_map<uint64_t, std::string>>  // "std::unordered_map<uint64_t,std::string>"
+glz::name_v<std::unordered_map<std::uint64_t, std::string>>  // "std::unordered_map<uint64_t,std::string>"
 
 // Functions
 glz::name_v<std::function<int(double)>>                 // "std::function<int32_t(double)>"

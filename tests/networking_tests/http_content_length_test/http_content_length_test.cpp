@@ -21,16 +21,17 @@
 //      Transfer-Encoding - has a body that runs to the connection close (RFC 9112 6.3),
 //      whether or not it also said Connection: close.
 
-#include <atomic>
-#include <chrono>
-#include <future>
-#include <memory>
-#include <string>
-#include <thread>
-#include <vector>
+#include "glaze/ext/asio_include.hpp"
 
-#include "glaze/net/http_client.hpp"
-#include "ut/ut.hpp"
+import std;
+
+import glaze.net.http_client;
+import glaze.net.http_router;
+
+import ut;
+
+using std::size_t;
+using std::uint16_t;
 
 #if defined(GLZ_USING_BOOST_ASIO)
 namespace asio

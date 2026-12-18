@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -29,37 +30,26 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-26.04
-
-    strategy:
-      fail-fast: false
-      matrix:
-        gcc: [13, 14]
-        build_type: [Debug]
-        std: [23]
-
-    env:
-      CC: gcc-${{matrix.gcc}}
-      CXX: g++-${{matrix.gcc}}
+    container: gcc:16.2
 
     steps:
     - uses: actions/checkout@v7
+    - uses: lukka/get-cmake@latest
 
-    - name: Update apt package lists
-      uses: ./.github/actions/apt-update
-
-    - name: Install Dependencies
+    - name: Install Erlang
       run: |
-          sudo apt-get install erlang-dev
+        apt-get update
+        apt-get install -y --no-install-recommends erlang-dev
 
     - name: Configure CMake
       run: |
-        CXXFLAGS="-g3" cmake -B ${{github.workspace}}/build \
-          -DCMAKE_BUILD_TYPE=${{matrix.build_type}} \
-          -DCMAKE_CXX_STANDARD=${{matrix.std}} \
+        CXXFLAGS="-g3" cmake -G Ninja -B build \
+          -DCMAKE_BUILD_TYPE=Debug \
+          -DCMAKE_CXX_STANDARD=23 \
           -Dglaze_EETF_FORMAT=ON
 
     - name: Build
       run: cmake --build build -j $(nproc) --target eetf_test
 
     - name: Test
-      run: ctest --output-on-failure --test-dir ${{github.workspace}}/build -R eetf_test
+      run: ctest --output-on-failure --test-dir build -R eetf_test

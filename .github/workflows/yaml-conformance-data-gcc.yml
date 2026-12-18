@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -29,24 +30,21 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-26.04
+    container: gcc:16.2 # GCC 16.2 is required for successful compilation
 
     strategy:
       fail-fast: false
       matrix:
-        gcc: [14]
         build_type: [Debug]
         std: [23]
 
-    env:
-      CC: gcc-${{matrix.gcc}}
-      CXX: g++-${{matrix.gcc}}
-
     steps:
     - uses: actions/checkout@v7
+    - uses: lukka/get-cmake@latest # no CMake 4.5 in the container
 
     - name: Configure CMake
       run: |
-        CXXFLAGS="-g3" cmake -B ${{github.workspace}}/build \
+        CXXFLAGS="-g3" cmake -G Ninja -B build \
           -DCMAKE_BUILD_TYPE=${{matrix.build_type}} \
           -DCMAKE_CXX_STANDARD=${{matrix.std}} \
           -Dglaze_YAML_CONFORMANCE_DATA=ON \
@@ -57,4 +55,4 @@ jobs:
       run: cmake --build build -j $(nproc) --target yaml_conformance_data
 
     - name: Test yaml_conformance_data
-      run: ctest --output-on-failure --test-dir ${{github.workspace}}/build -R '^yaml_conformance_data$'
+      run: ctest --output-on-failure --test-dir build -R '^yaml_conformance_data$'

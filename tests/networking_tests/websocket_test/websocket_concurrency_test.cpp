@@ -1,5 +1,5 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
 
 // A WebSocket connection is used from several threads at once: the application sends from its own
 // threads while the server's threads write replies, and any of them may close the connection.
@@ -7,23 +7,19 @@
 // ThreadSanitizer) and must never touch a socket after it was closed. Control frames must stay
 // within RFC 6455's 125 byte payload limit whatever the application passes.
 
-#include <array>
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
-#include <cstdint>
-#include <functional>
-#include <memory>
-#include <mutex>
-#include <string>
-#include <string_view>
-#include <system_error>
-#include <thread>
-#include <utility>
-#include <vector>
+#include "glaze/ext/asio_include.hpp"
 
-#include "glaze/net/http_server.hpp"
-#include "ut/ut.hpp"
+import std;
+
+import glaze.net.http_router;
+import glaze.net.http_server;
+
+import ut;
+
+using std::size_t;
+using std::uint8_t;
+using std::uint16_t;
+using std::uint64_t;
 
 using namespace ut;
 

@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -33,12 +34,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        clang: [19]
+        clang: [23]
         build_type: [Release]
         std: [23]
 
     env:
-      CC: clang-${{matrix.clang}}
       CXX: clang++-${{matrix.clang}}
 
     steps:
@@ -51,16 +51,14 @@ jobs:
 
     - name: Configure CMake
       run: |
-        cmake -B ${{github.workspace}}/build \
+        cmake -G Ninja -S fuzzing -B build/fuzzing \
           -DCMAKE_BUILD_TYPE=${{matrix.build_type}} \
           -DCMAKE_CXX_STANDARD=${{matrix.std}} \
-          -DCMAKE_C_COMPILER=${{env.CC}} \
           -DCMAKE_CXX_COMPILER=${{env.CXX}} \
-          -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
-          -DBUILD_TESTING=Off
+          -DCMAKE_CXX_FLAGS="-stdlib=libc++"
 
     - name: Build
-      run: cmake --build build -j $(nproc)
+      run: cmake --build build/fuzzing -j $(nproc) --target json_exhaustive_roundtrip_float
 
     - name: Test
       working-directory: build

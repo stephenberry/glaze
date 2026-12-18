@@ -11,6 +11,7 @@ on:
   pull_request:
     branches:
       - main
+      - modules # todo: remove
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -29,34 +30,29 @@ concurrency:
 jobs:
    build:
       runs-on: ubuntu-26.04
-
-      strategy:
-         fail-fast: false
-         matrix:
-            gcc: [13, 14]
-            build_type: [Debug]
-            std: [23]
+      container: ubuntu:26.10
 
       env:
-         CC: gcc-${{matrix.gcc}}
-         CXX: g++-${{matrix.gcc}}
+         CC: gcc-16
+         CXX: g++-16
 
       steps:
-         - uses: actions/checkout@v7
-
-         - name: Update apt package lists
-           uses: ./.github/actions/apt-update
-
-         - name: Setup environment
+         - name: Install GCC 16.2 multilib
            run: |
-              sudo apt-get install -y gcc-${{matrix.gcc}}-multilib g++-${{matrix.gcc}}-multilib libc6-dev-i386
-              
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates git unzip 'g++-16-multilib=16.2.*' libc6-dev-i386
+              # The unversioned gcc-multilib package supplies this link but pulls in GCC 15.
+              ln -s x86_64-linux-gnu/asm /usr/include/asm
+
+         - uses: actions/checkout@v7
+         - uses: lukka/get-cmake@latest
+
          - name: Configure CMake
            run: |
-              CXXFLAGS="-g3 -m32" cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{matrix.build_type}} -DCMAKE_CXX_STANDARD=${{matrix.std}} -Dglaze_BUILD_SSL_TESTS=OFF
-              
+              CXXFLAGS="-g3 -m32" cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_STANDARD=23 -Dglaze_BUILD_SSL_TESTS=OFF
+
          - name: Build
            run: cmake --build build -j $(nproc)
 
          - name: Test
-           run: ctest --output-on-failure --test-dir ${{github.workspace}}/build
+           run: ctest --output-on-failure --test-dir build

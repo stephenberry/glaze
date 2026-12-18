@@ -1,27 +1,23 @@
 // Glaze Library
-// For the license information refer to glaze.hpp
+// For the license information refer to glaze.ixx
 
-#include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <cstdint>
-#include <deque>
-#include <future>
-#include <limits>
-#include <random>
-#include <thread>
-#include <vector>
+import std;
 
-#include "glaze/beve/read.hpp"
-#include "glaze/beve/write.hpp"
-#include "glaze/json/write.hpp"
-#include "glaze/thread/async.hpp"
-#include "glaze/thread/async_string.hpp"
-#include "glaze/thread/async_vector.hpp"
-#include "glaze/thread/guard.hpp"
-#include "glaze/thread/threadpool.hpp"
-#include "glaze/trace/trace.hpp"
-#include "ut/ut.hpp"
+import glaze.json;
+import glaze.beve;
+import glaze.exceptions;
+import glaze.thread.async;
+import glaze.thread.async_string;
+import glaze.thread.async_vector;
+import glaze.thread.guard;
+import glaze.thread.threadpool;
+import glaze.trace;
+
+import ut;
+
+using std::int64_t;
+using std::uint64_t;
+using std::size_t;
 
 using namespace ut;
 

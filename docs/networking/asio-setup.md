@@ -46,7 +46,7 @@ sudo pacman -S asio
 vcpkg install asio
 
 # Conan
-conan install asio/1.28.0@
+conan install --requires=asio/1.39.0
 ```
 
 #### Via CMake FetchContent
@@ -57,13 +57,13 @@ include(FetchContent)
 FetchContent_Declare(
   asio
   GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
-  GIT_TAG asio-1-36-0
+  GIT_TAG asio-1-39-0
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(asio)
 
 # Add include path
-target_include_directories(your_target PRIVATE ${asio_SOURCE_DIR}/asio/include)
+target_include_directories(your_target PRIVATE ${asio_SOURCE_DIR}/include)
 ```
 
 #### Manual Download
@@ -81,7 +81,7 @@ If you're already using Boost in your project, you can use Boost.Asio instead.
 brew install boost
 
 # Ubuntu/Debian
-sudo apt-get install libboost-system-dev
+sudo apt-get install libboost-dev
 
 # Arch Linux
 sudo pacman -S boost
@@ -90,14 +90,15 @@ sudo pacman -S boost
 vcpkg install boost-asio
 
 # Conan
-conan install boost/1.83.0@
+conan install --requires="boost/[>=1.92.0]"
 ```
 
 #### CMake Integration
 
 ```cmake
-find_package(Boost REQUIRED COMPONENTS system)
-target_link_libraries(your_target PRIVATE Boost::system)
+find_package(Boost 1.92 CONFIG REQUIRED)
+target_compile_definitions(your_target PRIVATE GLZ_USE_BOOST_ASIO)
+target_link_libraries(your_target PRIVATE Boost::headers)
 ```
 
 ## CMake Configuration
@@ -120,9 +121,9 @@ target_link_libraries(myapp PRIVATE glaze::glaze glaze::asio)
 
 `glaze_setup_asio()` searches in this order:
 
-1. **Boost.Asio** (`find_package(Boost CONFIG)`) - also defines `GLZ_USE_BOOST_ASIO`
-2. **Standalone Asio** (`find_package(Asio)`, bundled `FindAsio.cmake`)
-3. **Bundled Asio** via `FetchContent`, when `glaze_USE_BUNDLED_ASIO=ON` (the default)
+1. **Boost 1.92 or later** with `GLZ_USE_BOOST_ASIO` enabled
+2. **Standalone Asio 1.39.0** via the bundled `FindAsio.cmake`
+3. **Bundled Asio 1.39.0** via `FetchContent` when `glaze_USE_BUNDLED_ASIO=ON` (the default)
 
 The key benefit: when Boost is selected, `glaze::asio` carries `GLZ_USE_BOOST_ASIO`,
 which pins `glaze/ext/glaze_asio.hpp` to the Boost backend. Without it, a system
@@ -156,14 +157,14 @@ FetchContent_MakeAvailable(glaze)
 FetchContent_Declare(
   asio
   GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
-  GIT_TAG asio-1-36-0
+  GIT_TAG asio-1-39-0
   GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(asio)
 
 add_executable(myapp main.cpp)
 target_link_libraries(myapp PRIVATE glaze::glaze)
-target_include_directories(myapp PRIVATE ${asio_SOURCE_DIR}/asio/include)
+target_include_directories(myapp PRIVATE ${asio_SOURCE_DIR}/include)
 
 # MSVC specific
 if(MSVC)
@@ -174,27 +175,16 @@ endif()
 ### Using System ASIO
 
 ```cmake
-# Try to find system ASIO
-find_package(asio CONFIG QUIET)
-
-if(asio_FOUND)
-    target_link_libraries(myapp PRIVATE asio::asio)
-else()
-    # Fallback: try pkg-config or manual path
-    find_path(ASIO_INCLUDE_DIR asio.hpp)
-    if(ASIO_INCLUDE_DIR)
-        target_include_directories(myapp PRIVATE ${ASIO_INCLUDE_DIR})
-    else()
-        message(FATAL_ERROR "ASIO not found. Install it or use FetchContent.")
-    endif()
-endif()
+find_package(asio 1.39.0 CONFIG REQUIRED)
+target_link_libraries(myapp PRIVATE asio::asio)
 ```
 
 ### Using Boost.Asio
 
 ```cmake
-find_package(Boost REQUIRED COMPONENTS system)
-target_link_libraries(myapp PRIVATE glaze::glaze Boost::system)
+find_package(Boost 1.92 CONFIG REQUIRED)
+target_compile_definitions(myapp PRIVATE GLZ_USE_BOOST_ASIO)
+target_link_libraries(myapp PRIVATE glaze::glaze Boost::headers)
 ```
 
 ## Configuration Options
@@ -321,15 +311,6 @@ ASIO headers are not in your include path. Either:
 
 This static assertion fires when neither ASIO implementation is found. Ensure ASIO is properly installed and the include path is set.
 
-### Linker errors with Boost.Asio
-
-Boost.Asio requires linking against `Boost::system`:
-
-```cmake
-find_package(Boost REQUIRED COMPONENTS system)
-target_link_libraries(myapp PRIVATE Boost::system)
-```
-
 ### SSL handshake failures
 
 Ensure OpenSSL is properly installed and linked. On macOS, verify you're using Homebrew's OpenSSL, not the system LibreSSL.
@@ -388,7 +369,7 @@ FetchContent_Declare(
 FetchContent_Declare(
   asio
   GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
-  GIT_TAG asio-1-36-0
+  GIT_TAG asio-1-39-0
   GIT_SHALLOW TRUE
 )
 
@@ -396,7 +377,7 @@ FetchContent_MakeAvailable(glaze asio)
 
 add_executable(hello_server main.cpp)
 target_link_libraries(hello_server PRIVATE glaze::glaze)
-target_include_directories(hello_server PRIVATE ${asio_SOURCE_DIR}/asio/include)
+target_include_directories(hello_server PRIVATE ${asio_SOURCE_DIR}/include)
 
 if(WIN32)
     target_link_libraries(hello_server PRIVATE ws2_32)
