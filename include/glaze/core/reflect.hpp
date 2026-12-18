@@ -129,25 +129,12 @@ namespace glz
 
    // Named helper instead of IIFE so MSVC's lambda name mangling doesn't alias it
    // against unrelated IIFEs at deeper template instantiation depths.
-   template <size_t N>
-   consteval size_t count_matches(const bool (&matches)[N])
-   {
-      size_t count = 0;
-      for (size_t i = 0; i < N; ++i) {
-         if (matches[i]) {
-            ++count;
-         }
-      }
-      return count;
-   }
-
-   // The matches array and the fill loop are used instead of fold expressions: clang rejects a
-   // fold over more than 256 arguments, and a 300-value enum expands to 600 tuple elements.
+   // A loop rather than fold expressions over Is, which can be wider than clang's fold limit (see fold_chunk_size).
    template <class Tuple, template <class> class Predicate, size_t... Is>
    consteval auto filter_indices_expand(std::index_sequence<Is...>)
    {
       constexpr bool matches[] = {Predicate<glz::tuple_element_t<Is, Tuple>>::value...};
-      constexpr size_t count = count_matches(matches);
+      constexpr size_t count = size_t(std::ranges::count(matches, true));
 
       std::array<size_t, count> indices{};
       size_t index = 0;
@@ -326,31 +313,12 @@ namespace glz
 
       static constexpr auto size = tuple_size_v<decltype(values)>;
 
-      // clang rejects a fold expression with more than 256 arguments, so the key array is
-      // filled in recursive chunks. A 300-value enum otherwise cannot be reflected at all.
-      template <size_t Begin, size_t End>
-      static constexpr void fill_keys(std::array<sv, size>& res)
-      {
-         constexpr size_t count = End - Begin;
-         if constexpr (count <= 128) {
-            [&]<size_t... I>(std::index_sequence<I...>) { //
-               ((res[Begin + I] = get_key_element<T, value_indices[Begin + I]>()), ...);
-            }(std::make_index_sequence<count>{});
-         }
-         else {
-            constexpr size_t middle = Begin + count / 2;
-            fill_keys<Begin, middle>(res);
-            fill_keys<middle, End>(res);
-         }
-      }
-
-      static constexpr auto key_array = [] {
+      static constexpr auto keys = [] {
          std::array<sv, size> res{};
-         fill_keys<0, size>(res);
+         for_each<size>([&]<size_t I>() { res[I] = get_key_element<T, value_indices[I]>(); });
          return res;
       }();
-      static_assert(keys_are_unique(key_array), "glz::meta contains a duplicate key");
-      static constexpr auto keys = key_array;
+      static_assert(keys_are_unique(keys), "glz::meta contains a duplicate key");
 
       template <size_t I>
       using elem = decltype(get<I>(values));
@@ -430,17 +398,7 @@ namespace glz
          return result;
       }();
 
-      static constexpr bool unique_keys = []() constexpr {
-         for (size_t i = 0; i < size; ++i) {
-            for (size_t j = i + 1; j < size; ++j) {
-               if (keys[i] == keys[j]) {
-                  return false;
-               }
-            }
-         }
-         return true;
-      }();
-      static_assert(unique_keys, "glz::merge sub-types must not have duplicate keys");
+      static_assert(keys_are_unique(keys), "glz::merge sub-types must not have duplicate keys");
 
       // Pre-computed (outer, inner) pair for each flat index. Lets `values`
       // build merge_accessor types via array lookups rather than per-index
@@ -1103,6 +1061,13 @@ namespace glz
       binary_search // Fallback: binary search through sorted values (N > 16)
    };
 
+   // How far an integer key lies above `min`, in uint64_t so that neither the span of a wide key set nor an
+   // out-of-range input overflows: a value below `min` wraps to a large distance, which every caller rejects.
+   constexpr uint64_t key_distance(const auto value, const auto min) noexcept
+   {
+      return static_cast<uint64_t>(value) - static_cast<uint64_t>(min);
+   }
+
    // The narrowest index type that can hold every index of an N entry table plus the "not found" marker N.
    template <size_t N>
    using bucket_value_t = std::conditional_t<(N < 256), uint8_t, std::conditional_t<(N < 65536), uint16_t, uint32_t>>;
@@ -1181,21 +1146,14 @@ namespace glz
 
          constexpr U min_val = min_max.first;
          constexpr U max_val = min_max.second;
-         // Compute the span in the unsigned counterpart: a signed max - min can overflow for an
-         // enum whose range crosses INT_MAX, and that would make the enclosing constant
-         // expression ill-formed.
-         using UnsignedU = std::make_unsigned_t<U>;
-         constexpr auto range = static_cast<size_t>(static_cast<UnsignedU>(max_val) - static_cast<UnsignedU>(min_val));
-         constexpr auto distance_from_min = [](U value) {
-            return static_cast<size_t>(static_cast<UnsignedU>(value) - static_cast<UnsignedU>(min_val));
-         };
+         constexpr auto range = key_distance(max_val, min_val);
 
          // Strategy 1: Dense sequential (most common case)
          constexpr bool is_sequential = [&]() {
             if (range + 1 != N) return false;
             std::array<bool, N> seen{};
             for (const auto v : vals) {
-               const auto idx = distance_from_min(v);
+               const auto idx = key_distance(v, min_val);
                if (idx >= N || seen[idx]) return false;
                seen[idx] = true;
             }
@@ -1258,7 +1216,7 @@ namespace glz
             info.table.fill(static_cast<bucket_value_t<N>>(N));
 
             for (size_t i = 0; i < N; ++i) {
-               info.table[distance_from_min(vals[i])] = static_cast<bucket_value_t<N>>(i);
+               info.table[key_distance(vals[i], min_val)] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
@@ -1386,11 +1344,12 @@ namespace glz
          using enum int_hash_type;
 
          if constexpr (Info.type == direct) {
-            // Bounds check done by caller
-            return static_cast<size_t>(value);
+            // Compared as uint64_t: a negative or wide key must not truncate into range on a 32-bit size_t.
+            return static_cast<uint64_t>(value) < N ? static_cast<size_t>(value) : N;
          }
          else if constexpr (Info.type == offset) {
-            return static_cast<size_t>(value - Info.min_value);
+            const auto idx = key_distance(value, Info.min_value);
+            return idx < N ? static_cast<size_t>(idx) : N;
          }
          else if constexpr (Info.type == two_element) {
             // Compare against first value: if match return 0, else check second
@@ -1417,8 +1376,8 @@ namespace glz
             return Info.table[bit];
          }
          else if constexpr (Info.type == small_range) {
-            const auto idx = static_cast<int64_t>(value) - Info.min_value;
-            if (idx < 0 || static_cast<size_t>(idx) >= Info.table_size) [[unlikely]] {
+            const auto idx = key_distance(value, Info.min_value);
+            if (idx >= Info.table_size) [[unlikely]] {
                return N; // Invalid: out of range
             }
             return Info.table[static_cast<size_t>(idx)]; // Returns N if slot is empty
@@ -2400,14 +2359,14 @@ namespace glz
       return info;
    }
 
-   // glz::meta does not deduplicate keys, and a duplicate makes the object reader and writer
-   // disagree with each other while the document stays syntactically valid. Reject it at compile
-   // time rather than emitting {"a":1,"a":2}. (reflect<T>::keys already asserts this; the check
-   // here also covers the hash table built from it.)
    template <class T>
    constexpr auto keys_info = [] {
-      static_assert(keys_are_unique(reflect<T>::keys), "glz::meta contains a duplicate key");
-      return make_keys_info(reflect<T>::keys);
+      constexpr auto info = make_keys_info(reflect<T>::keys);
+      // Duplicate keys can still arise where reflect<T> does not check them, e.g. through rename_key. Every hash
+      // strategy fails on duplicates, so only a failed build pays for the check.
+      static_assert(info.type != hash_type::invalid || keys_are_unique(reflect<T>::keys),
+                    "the keys of this type contain a duplicate");
+      return info;
    }();
 
    template <class T>
@@ -3167,19 +3126,14 @@ namespace glz
 
          constexpr U min_val = min_max.first;
          constexpr U max_val = min_max.second;
-         // Unsigned subtraction: the span of a wide enum can exceed a signed range.
-         using UnsignedU = std::make_unsigned_t<U>;
-         constexpr auto range = static_cast<size_t>(static_cast<UnsignedU>(max_val) - static_cast<UnsignedU>(min_val));
-         constexpr auto distance_from_min = [](U value) {
-            return static_cast<size_t>(static_cast<UnsignedU>(value) - static_cast<UnsignedU>(min_val));
-         };
+         constexpr auto range = key_distance(max_val, min_val);
 
          // Check for sequential IDs
          constexpr bool is_sequential = [&]() {
             if (range + 1 != N) return false;
             std::array<bool, N> seen{};
             for (const auto v : vals) {
-               const auto idx = distance_from_min(v);
+               const auto idx = key_distance(v, min_val);
                if (idx >= N || seen[idx]) return false;
                seen[idx] = true;
             }
@@ -3239,7 +3193,7 @@ namespace glz
             info.table.fill(static_cast<bucket_value_t<N>>(N));
 
             for (size_t i = 0; i < N; ++i) {
-               info.table[distance_from_min(vals[i])] = static_cast<bucket_value_t<N>>(i);
+               info.table[key_distance(vals[i], min_val)] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
@@ -3383,10 +3337,12 @@ namespace glz
          using enum int_hash_type;
 
          if constexpr (Info.type == direct) {
-            return static_cast<size_t>(id);
+            // Compared as uint64_t: a negative or wide key must not truncate into range on a 32-bit size_t.
+            return static_cast<uint64_t>(id) < N ? static_cast<size_t>(id) : N;
          }
          else if constexpr (Info.type == offset) {
-            return static_cast<size_t>(id - Info.min_value);
+            const auto idx = key_distance(id, Info.min_value);
+            return idx < N ? static_cast<size_t>(idx) : N;
          }
          else if constexpr (Info.type == two_element) {
             // Compare against first value: if match return 0, else check second
@@ -3412,8 +3368,8 @@ namespace glz
             return Info.table[bit];
          }
          else if constexpr (Info.type == small_range) {
-            const auto idx = static_cast<int64_t>(id) - Info.min_value;
-            if (idx < 0 || static_cast<size_t>(idx) >= Info.table_size) [[unlikely]] {
+            const auto idx = key_distance(id, Info.min_value);
+            if (idx >= Info.table_size) [[unlikely]] {
                return N;
             }
             return Info.table[static_cast<size_t>(idx)];

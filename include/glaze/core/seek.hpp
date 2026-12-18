@@ -112,17 +112,13 @@ namespace glz
 
    namespace detail
    {
-      // A plain loop rather than sv::find/rfind: pointers given as template arguments are split at compile time, and
-      // libstdc++'s find (__builtin_memchr) is not a constant expression over a template parameter object once
+      // std::find rather than sv::find: pointers given as template arguments are split at compile time, and
+      // libstdc++'s sv::find (__builtin_memchr) is not a constant expression over a template parameter object once
       // -fsanitize=undefined instruments it.
       constexpr size_t find_slash(const sv s, size_t pos = 0) noexcept
       {
-         for (; pos < s.size(); ++pos) {
-            if (s[pos] == '/') {
-               return pos;
-            }
-         }
-         return sv::npos;
+         const auto it = std::find(s.begin() + (std::min)(pos, s.size()), s.end(), '/');
+         return it == s.end() ? sv::npos : size_t(it - s.begin());
       }
    }
 
@@ -510,14 +506,7 @@ namespace glz
 
 namespace glz
 {
-   constexpr size_t json_ptr_depth(const auto s)
-   {
-      size_t count = 0;
-      for (size_t i = 0; (i = detail::find_slash(sv{s}, i)) != sv::npos; ++i) {
-         ++count;
-      }
-      return count;
-   }
+   constexpr size_t json_ptr_depth(const auto s) { return size_t(std::ranges::count(sv{s}, '/')); }
 
    inline constexpr auto first_key(sv s) { return tokenize_json_ptr(s).first; }
 

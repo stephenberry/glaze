@@ -47,9 +47,7 @@ namespace glz
          char c = sv[i];
          if (c == '_') {
             // Skip underscore and set flag to uppercase next letter
-            if (i + 1 < sv.size() && sv[i + 1] != '_') {
-               upper_next = true;
-            }
+            upper_next = true;
          }
          else {
             if (upper_next) {
@@ -78,10 +76,7 @@ namespace glz
       for (size_t i = 0; i < sv.size(); ++i) {
          char c = sv[i];
          if (c == '_') {
-            // A trailing separator is dropped, matching to_camel_case.
-            if (i + 1 < sv.size()) {
-               upper_next = true;
-            }
+            upper_next = true;
          }
          else {
             if (upper_next) {

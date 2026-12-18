@@ -21,13 +21,15 @@ namespace glz
    // With O0 GCC and Clang produce better assembly using the templated I approach rather than
    // the approach that passes std::integral_constant
 
-   // clang rejects a fold expression with more than 256 arguments, so ranges above that are
-   // split recursively. A 300-value enum expands to 300 indices.
+   // Clang limits how far a fold expression expands by -fbracket-depth (256 by default on older releases), so a wide
+   // range, such as the members of a struct or the values of an enum with hundreds of entries, is folded in chunks.
+   inline constexpr size_t fold_chunk_size = 128;
+
    template <size_t Begin, size_t End>
    inline constexpr void for_each_range(auto&& lambda)
    {
       constexpr size_t count = End - Begin;
-      if constexpr (count <= 128) {
+      if constexpr (count <= fold_chunk_size) {
          [&]<size_t... I>(std::index_sequence<I...>) {
             (void)(lambda.template operator()<Begin + I>(), ...);
          }(std::make_index_sequence<count>{});
@@ -75,7 +77,7 @@ namespace glz
    inline constexpr bool for_each_short_circuit_range(auto&& lambda)
    {
       constexpr size_t count = End - Begin;
-      if constexpr (count <= 128) {
+      if constexpr (count <= fold_chunk_size) {
          return [&]<size_t... I>(std::index_sequence<I...>) {
             return (lambda.template operator()<Begin + I>() || ...);
          }(std::make_index_sequence<count>{});
@@ -97,26 +99,11 @@ namespace glz
       }
    }
 
-   template <size_t Begin, size_t End, class Func, class Tuple>
-   constexpr void for_each_apply_range(Func&& f, Tuple&& t)
-   {
-      constexpr size_t count = End - Begin;
-      if constexpr (count <= 128) {
-         [&]<size_t... I>(std::index_sequence<I...>) { (f(std::get<Begin + I>(t)), ...); }(
-            std::make_index_sequence<count>{});
-      }
-      else {
-         constexpr size_t middle = Begin + count / 2;
-         for_each_apply_range<Begin, middle>(f, t);
-         for_each_apply_range<middle, End>(f, t);
-      }
-   }
-
    template <class Func, class Tuple>
    constexpr void for_each_apply(Func&& f, Tuple&& t)
    {
       constexpr size_t N = std::tuple_size_v<std::decay_t<Tuple>>;
-      for_each_apply_range<0, N>(f, t);
+      for_each<N>([&]<size_t I>() { f(std::get<I>(t)); });
    }
 
    template <size_t I, class Lambda>

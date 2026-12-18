@@ -470,19 +470,18 @@ namespace glz
    {
       // There is no character to match at the end of the input, so report the truncation
       // rather than the character that was expected there.
-      if constexpr (Opts.null_terminated) {
-         if (*it == '\0') [[unlikely]] {
+      if constexpr (not Opts.null_terminated) {
+         if (it == end) [[unlikely]] {
             ctx.error = error_code::unexpected_end;
             return true;
          }
       }
-      else if (it == end) [[unlikely]] {
-         ctx.error = error_code::unexpected_end;
-         return true;
-      }
 
       if (*it != C) [[unlikely]] {
-         if constexpr (C == '"') {
+         if (Opts.null_terminated && *it == '\0') {
+            ctx.error = error_code::unexpected_end;
+         }
+         else if constexpr (C == '"') {
             ctx.error = error_code::expected_quote;
          }
          else if constexpr (C == ',') {

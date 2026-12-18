@@ -113,7 +113,7 @@ namespace glz
 
       template <is_volatile_array Other>
          requires(Other::length == N)
-      void swap(Other& other) volatile noexcept(std::is_nothrow_swappable_v<Other>)
+      void swap(Other& other) volatile noexcept
       {
          for (size_type i = 0; i < N; ++i) {
             T temp = data_[i];

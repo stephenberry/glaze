@@ -492,7 +492,7 @@ namespace glz
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(key);
             if (it != end()) return it->second;
-            linear_append(key, append_fn);
+            linear_append(append_fn);
             return data_[size_ - 1].second;
          }
 
@@ -521,30 +521,23 @@ namespace glz
 
       // --- Insert helpers ---
 
+      // Appends a key the linear search found absent. Once the bloom filter exists the key must set its bit, or
+      // try_bloom_insert would later take it for new and append a duplicate.
+      template <class F>
+      void linear_append(F&& append_fn)
+      {
+         append_fn();
+         if (index_) bloom_set(hash_key(data_[size_ - 1].first));
+      }
+
       // Try the bloom filter fast path for insert.
       // Returns true if the key is definitely new and was appended (caller is done).
       // Returns false if the bloom says "maybe present" (caller must do full search).
-      // Appends a key that the linear search found absent. Once the bloom filter exists the key must set its bit, or
-      // try_bloom_insert would later take it for new and append a duplicate. It is hashed first, as the append may move
-      // it.
-      template <class K, class F>
-      void linear_append(const K& key, F&& append_fn)
-      {
-         if (index_) {
-            const uint32_t h = hash_key(key);
-            append_fn();
-            bloom_set(h);
-         }
-         else {
-            append_fn();
-         }
-      }
-
+      // Sound only while every key in the map has its bit set: erase leaves bits behind, which can only cause a false
+      // "maybe present", and linear_append sets the bit whenever the filter exists.
       template <class F>
       bool try_bloom_insert(uint32_t h, F&& append_fn)
       {
-         // Sound only while every key in the map has its bit set. Erase leaves bits behind, which can only cause a
-         // false "maybe present", and the linear insert paths set the bit whenever the filter exists.
          if (index_ && size_ <= bloom_threshold && !bloom_maybe_contains(h)) {
             // Definitely not present — skip the search
             append_fn();
@@ -723,7 +716,7 @@ namespace glz
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(value.first);
             if (it != end()) return {it, false};
-            linear_append(value.first, [&] { push_back_impl(value); });
+            linear_append([&] { push_back_impl(value); });
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(value.first);
@@ -738,7 +731,7 @@ namespace glz
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(value.first);
             if (it != end()) return {it, false};
-            linear_append(value.first, [&] { push_back_impl(std::move(value)); });
+            linear_append([&] { push_back_impl(std::move(value)); });
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(value.first);
@@ -771,7 +764,7 @@ namespace glz
          if (size_ <= linear_search_threshold) {
             auto it = linear_find(key);
             if (it != end()) return {it, false};
-            linear_append(key, [&] { emplace_back_kv(std::forward<K>(key), std::forward<Args>(args)...); });
+            linear_append([&] { emplace_back_kv(std::forward<K>(key), std::forward<Args>(args)...); });
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(key);
@@ -805,7 +798,7 @@ namespace glz
                it->second = std::forward<M>(obj);
                return {it, false};
             }
-            linear_append(key, [&] { emplace_back_kv(key, std::forward<M>(obj)); });
+            linear_append([&] { emplace_back_kv(key, std::forward<M>(obj)); });
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(key);
@@ -842,7 +835,7 @@ namespace glz
                it->second = std::forward<M>(obj);
                return {it, false};
             }
-            linear_append(key, [&] { emplace_back_kv(std::move(key), std::forward<M>(obj)); });
+            linear_append([&] { emplace_back_kv(std::move(key), std::forward<M>(obj)); });
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(key);

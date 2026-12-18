@@ -33,36 +33,27 @@ namespace glz
          tokenization_error error;
       };
 
+      // std::find rather than std::string_view::find/rfind: expressions given as template arguments are tokenized at
+      // compile time, and libstdc++'s string_view::find (__builtin_memchr) is not a constant expression over a
+      // template parameter object once -fsanitize=undefined instruments it.
+      inline constexpr size_t find_char(std::string_view s, char c, size_t pos = 0) noexcept
+      {
+         const auto it = std::find(s.begin() + (std::min)(pos, s.size()), s.end(), c);
+         return it == s.end() ? std::string_view::npos : size_t(it - s.begin());
+      }
+
+      inline constexpr size_t rfind_char(std::string_view s, char c) noexcept
+      {
+         const auto it = std::find(s.rbegin(), s.rend(), c);
+         return it == s.rend() ? std::string_view::npos : size_t(s.rend() - it) - 1;
+      }
+
       /**
        * @brief Trims leading whitespace characters from a string_view.
        *
        * @param s The input string_view to trim.
        * @return A string_view with leading whitespace removed.
        */
-      // Character searches written as plain loops rather than std::string_view::find/rfind. Expressions given as
-      // template arguments are tokenized at compile time, and libstdc++ implements find with __builtin_memchr,
-      // which is not a constant expression over a template parameter object once -fsanitize=undefined
-      // instruments it.
-      inline constexpr size_t find_char(std::string_view s, char c, size_t pos = 0) noexcept
-      {
-         for (size_t i = pos; i < s.size(); ++i) {
-            if (s[i] == c) {
-               return i;
-            }
-         }
-         return std::string_view::npos;
-      }
-
-      inline constexpr size_t rfind_char(std::string_view s, char c) noexcept
-      {
-         for (size_t i = s.size(); i > 0; --i) {
-            if (s[i - 1] == c) {
-               return i - 1;
-            }
-         }
-         return std::string_view::npos;
-      }
-
       inline constexpr std::string_view trim_left(std::string_view s)
       {
          size_t start = 0;

@@ -2225,17 +2225,8 @@ namespace glz
                      return;
                   }
                   else [[unlikely]] {
-                     if constexpr (Opts.null_terminated) {
-                        if (*it == '\0') {
-                           ctx.error = error_code::unexpected_end;
-                           return;
-                        }
-                     }
-                     else if (it == end) {
-                        ctx.error = error_code::unexpected_end;
-                        return;
-                     }
-                     ctx.error = error_code::expected_bracket;
+                     ctx.error = (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end
+                                                                       : error_code::expected_bracket;
                      return;
                   }
                }
@@ -3138,19 +3129,9 @@ namespace glz
                else if constexpr (reflection_type) {
                   static_assert(bool(hash_info<T>.type));
 
-                  if constexpr (Opts.null_terminated) {
-                     if (*it == '\0') [[unlikely]] {
-                        ctx.error = error_code::unexpected_end;
-                        return;
-                     }
-                  }
-                  else if (it == end) [[unlikely]] {
-                     ctx.error = error_code::unexpected_end;
-                     return;
-                  }
-
                   if (*it != '"') [[unlikely]] {
-                     ctx.error = error_code::expected_quote;
+                     ctx.error = (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end
+                                                                       : error_code::expected_quote;
                      return;
                   }
                   ++it;

@@ -22,7 +22,8 @@ namespace glz
    [[nodiscard]] inline auto get_view_json(contiguous auto&& buffer)
    {
       static constexpr auto S = chars<JsonPointer>;
-      static_assert(glz::detail::valid_json_pointer(S), "a JSON pointer must be empty or start with '/' and escape '~' as ~0 or ~1");
+      static_assert(glz::detail::valid_json_pointer(S),
+                    "a JSON pointer must be empty or start with '/' and escape '~' as ~0 or ~1");
       static constexpr auto tokens = split_json_ptr<S>();
       static constexpr auto N = tokens.size();
 
@@ -309,18 +310,8 @@ namespace glz
       sv remaining_ptr = json_ptr;
 
       while (!remaining_ptr.empty()) {
+         // valid_json_pointer above has rejected bad escapes, so every token parses.
          auto [token, next_remaining] = parse_json_ptr_token(remaining_ptr);
-         // RFC 6901 3: '~' must be followed by '0' or '1'. On "~2" or a trailing '~' the token
-         // holds only the characters before the '~' and the rest of the pointer is gone, so
-         // carrying on would resolve "/a~2/b" to "/a".
-         if (next_remaining.data() == nullptr) [[unlikely]] {
-            return result_t{unexpected(error_ctx{size_t(it - start), error_code::invalid_json_pointer})};
-         }
-         if (token.empty() && remaining_ptr.size() > 0 && remaining_ptr[0] == '/') {
-            // Empty token after '/' is valid (represents empty string key)
-            // But if we got here with no token and remaining_ptr doesn't start with '/',
-            // it's an error
-         }
          remaining_ptr = next_remaining;
          const bool is_last = remaining_ptr.empty();
 

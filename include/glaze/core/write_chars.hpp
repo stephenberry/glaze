@@ -293,7 +293,8 @@ namespace glz
                constexpr auto max_precision = uint8_t(check_float_max_write_precision(Opts));
                constexpr bool narrows = max_precision > 0 && max_precision < sizeof(V);
 #if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
-               constexpr bool has_full_precision_writer = is_any_of<V, float, double> || is_float128<V>;
+               constexpr bool has_full_precision_writer =
+                  true; // float/double via glz::to_chars, the rest via std::to_chars
 #else
                constexpr bool has_full_precision_writer = is_any_of<V, float, double>;
 #endif

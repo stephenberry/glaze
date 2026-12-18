@@ -12,6 +12,17 @@
 
 namespace glz
 {
+   // A value cannot start with a delimiter. The skippers below consume bare tokens up to the next delimiter, so
+   // without this check `{"a":1,"z":}` and `[,]` would skip an empty value and parse successfully.
+   GLZ_ALWAYS_INLINE bool skip_rejects_leading_delimiter(is_context auto& ctx, const char c) noexcept
+   {
+      if (c == ',' || c == '}' || c == ']') [[unlikely]] {
+         ctx.error = error_code::syntax_error;
+         return true;
+      }
+      return false;
+   }
+
    template <>
    struct skip_value<JSON>
    {
@@ -217,6 +228,9 @@ namespace glz
       }
 
       const char open = *it;
+      if (skip_rejects_leading_delimiter(ctx, open)) {
+         return;
+      }
       if (open == '{' || open == '[') {
          ++it;
          size_t depth = 1;
@@ -340,9 +354,9 @@ namespace glz
                return;
             }
          }
-         // Bare tokens (numbers, true, false, null) are consumed one character at a time, so a
-         // delimiter only ends the value once at least one such character has been consumed.
-         bool started = false;
+         if (skip_rejects_leading_delimiter(ctx, *it)) {
+            return;
+         }
          while (true) {
             switch (*it) {
             case '{':
@@ -377,19 +391,11 @@ namespace glz
             case ',':
             case '}':
             case ']':
-               // A delimiter ends a bare token, but a value cannot start with one. Treating a
-               // leading delimiter as a value let malformed documents such as {"a":1,"z":}
-               // be skipped successfully.
-               if (!started) {
-                  ctx.error = error_code::syntax_error;
-                  return;
-               }
                break;
             case '\0':
                ctx.error = error_code::unexpected_end;
                return;
             default: {
-               started = true;
                ++it;
                if constexpr (not Opts.null_terminated) {
                   if (it == end) [[unlikely]] {
