@@ -276,7 +276,7 @@ namespace glz
       };
 
       template <has_size V, class It0, class It1>
-      GLZ_ALWAYS_INLINE void mem_copy(glz::eetf_tag type, std::size_t sz, V&& value, is_context auto&& ctx, It0&& it,
+      GLZ_ALWAYS_INLINE void copy_token(glz::eetf_tag type, std::size_t sz, V&& value, is_context auto&& ctx, It0&& it,
                                       It1&& end)
       {
          using Dst = std::remove_cvref_t<V>;
@@ -499,7 +499,7 @@ namespace glz
          return;
       }
 
-      detail::mem_copy(type, sz, std::forward<V>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
+      detail::copy_token(type, sz, std::forward<V>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
                        std::forward<It1>(end));
    }
 
@@ -529,32 +529,31 @@ namespace glz
       if (check_invalid_offset(ctx, it, end, sz * sizeof(std::uint8_t))) return;
 
       using V = range_value_t<std::decay_t<T>>;
+      using Dst = std::remove_cvref_t<T>;
 
-      if constexpr (resizable<T>) {
+      if constexpr (resizable<Dst>) {
          value.resize(sz);
-         if constexpr (check_shrink_to_fit(Opts) && has_shrink_to_fit<T>) {
+         if constexpr (check_shrink_to_fit(Opts) && has_shrink_to_fit<Dst>) {
             value.shrink_to_fit();
          }
       }
       else {
          if (sz > value.size()) {
-            ctx.error = error_code::syntax_error;
+            ctx.error = error_code::constraint_violated;
             return;
          }
       }
 
-      [[maybe_unused]] long szl{};
       if constexpr (sizeof(V) == sizeof(std::uint8_t)) {
-         detail::decode_impl(
-            [&](const char* buf, int* index) { return ei_decode_binary(buf, index, value.data(), &szl); }, ctx, it,
-            end);
+         std::memcpy(value.data(), it, sz);
       }
       else {
          std::vector<std::uint8_t> buff(sz);
-         detail::decode_impl(
-            [&](const char* buf, int* index) { return ei_decode_binary(buf, index, buff.data(), &szl); }, ctx, it, end);
+         std::memcpy(value.data(), it, sz);
          std::copy(buff.begin(), buff.end(), value.begin());
       }
+
+      std::advance(it, sz);
    }
 
    template <is_context Ctx, class It>
