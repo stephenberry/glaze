@@ -82,12 +82,8 @@ namespace glz
             return;
          }
 
-         auto write_sequence = [](size_t arity, size_t index, auto&& ctx, auto&& it, auto&& end, Buffer& out, auto&& ix,
+         auto write_sequence = [](size_t arity, auto&& ctx, auto&& it, auto&& end, Buffer& out, auto&& ix,
                                   auto recursive_depth) {
-            std::advance(it, index);
-            if (invalid_end(ctx, it, end)) [[unlikely]] {
-               return;
-            }
 
             dump('[', out, ix);
             while (arity--) {
@@ -185,11 +181,11 @@ namespace glz
          case ERL_LIST_EXT: {
             // decode_list_header reads the tag plus a 4-byte arity off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, 5u)) return;
-            [[maybe_unused]] auto [arity, idx] = decode_list_header(ctx, it);
+            auto arity = decode_list_header(ctx, it, end);
             if (bool(ctx.error)) {
                return;
             }
-            write_sequence(arity, idx, ctx, it, end, out, ix, recursive_depth + 1);
+            write_sequence(arity, ctx, it, end, out, ix, recursive_depth + 1);
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
@@ -220,23 +216,22 @@ namespace glz
             // decode_tuple_header reads the tag plus the arity (1 byte for SMALL_TUPLE_EXT, 4 for
             // LARGE_TUPLE_EXT) off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, type == ERL_SMALL_TUPLE_EXT ? 2u : 5u)) return;
-            [[maybe_unused]] auto [arity, idx] = decode_tuple_header(ctx, it);
+            auto arity = decode_tuple_header(ctx, it, end);
             if (bool(ctx.error)) {
                return;
             }
-            write_sequence(arity, idx, ctx, it, end, out, ix, recursive_depth + 1);
+            write_sequence(arity, ctx, it, end, out, ix, recursive_depth + 1);
             break;
          }
 
          case ERL_MAP_EXT: {
             // decode_map_header reads the tag plus a 4-byte arity off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, 5u)) return;
-            [[maybe_unused]] auto [arity, idx] = decode_map_header(ctx, it);
+            auto arity = decode_map_header(ctx, it, end);
             if (bool(ctx.error)) {
                return;
             }
 
-            std::advance(it, idx);
             dump('{', out, ix);
             if constexpr (Opts.prettify) {
                ctx.depth += check_indentation_width(Opts);

@@ -26,8 +26,6 @@ namespace glz
       return false;
    }
 
-   using header_pair = std::pair<std::size_t, std::size_t>;
-
    namespace detail
    {
       struct BigEndian
@@ -277,7 +275,7 @@ namespace glz
 
       template <has_size V, class It0, class It1>
       GLZ_ALWAYS_INLINE void copy_token(glz::eetf_tag type, std::size_t sz, V&& value, is_context auto&& ctx, It0&& it,
-                                      It1&& end)
+                                        It1&& end)
       {
          using Dst = std::remove_cvref_t<V>;
          if (eetf::is_atom(type)) {
@@ -500,7 +498,7 @@ namespace glz
       }
 
       detail::copy_token(type, sz, std::forward<V>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
-                       std::forward<It1>(end));
+                         std::forward<It1>(end));
    }
 
    template <class It0, class It1>
@@ -556,17 +554,25 @@ namespace glz
       std::advance(it, sz);
    }
 
-   template <is_context Ctx, class It>
-   GLZ_ALWAYS_INLINE auto decode_list_header(Ctx&& ctx, It&& it) noexcept
+   template <is_context Ctx, class It0, class It1>
+   GLZ_ALWAYS_INLINE std::size_t decode_list_header(Ctx&& ctx, It0&& it, It1&& end) noexcept
    {
-      int arity{};
-      int index{};
-      if (ei_decode_list_header(reinterpret_cast<const char*>(it), &index, &arity) < 0) [[unlikely]] {
-         ctx.error = error_code::syntax_error;
-         return header_pair(-1ull, -1ull);
+      std::size_t sz;
+      const auto type = get_type(sz, ctx, it, end, true);
+      if (bool(ctx.error)) [[unlikely]] {
+         return 0;
       }
 
-      return header_pair(static_cast<std::size_t>(arity), static_cast<std::size_t>(index));
+      if (type == eetf_tag::NIL) {
+         return 0;
+      }
+
+      if (type != eetf_tag::LIST) {
+         ctx.error = error_code::syntax_error;
+         return 0;
+      }
+
+      return sz;
    }
 
    template <auto Opts, class T>
@@ -574,7 +580,7 @@ namespace glz
    {
       using V = range_value_t<std::decay_t<T>>;
 
-      auto [arity, index] = decode_list_header(ctx, it);
+      auto arity = decode_list_header(ctx, it, end);
       if (bool(ctx.error)) {
          return;
       }
@@ -591,9 +597,6 @@ namespace glz
             return;
          }
       }
-
-      if (check_invalid_offset(ctx, it, end, index)) return;
-      std::advance(it, index);
 
       for (std::size_t idx = 0; idx < arity; idx++) {
          V v;
@@ -661,30 +664,38 @@ namespace glz
       }
    }
 
-   template <is_context Ctx, class It>
-   GLZ_ALWAYS_INLINE auto decode_map_header(Ctx&& ctx, It&& it) noexcept
+   template <is_context Ctx, class It0, class It1>
+   GLZ_ALWAYS_INLINE std::size_t decode_map_header(Ctx&& ctx, It0&& it, It1&& end) noexcept
    {
-      int arity{};
-      int index{};
-      if (ei_decode_map_header(reinterpret_cast<const char*>(it), &index, &arity) < 0) [[unlikely]] {
-         ctx.error = error_code::syntax_error;
-         return header_pair(-1ull, -1ull);
+      std::size_t sz;
+      const auto type = get_type(sz, ctx, it, end, true);
+      if (bool(ctx.error)) [[unlikely]] {
+         return 0;
       }
 
-      return header_pair(static_cast<std::size_t>(arity), static_cast<std::size_t>(index));
+      if (type != eetf_tag::MAP) {
+         ctx.error = error_code::syntax_error;
+         return 0;
+      }
+
+      return sz;
    }
 
-   template <is_context Ctx, class It>
-   GLZ_ALWAYS_INLINE auto decode_tuple_header(Ctx&& ctx, It&& it) noexcept
+   template <is_context Ctx, class It0, class It1>
+   GLZ_ALWAYS_INLINE std::size_t decode_tuple_header(Ctx&& ctx, It0&& it, It1&& end) noexcept
    {
-      int arity{};
-      int index{};
-      if (ei_decode_tuple_header(reinterpret_cast<const char*>(it), &index, &arity) < 0) [[unlikely]] {
-         ctx.error = error_code::syntax_error;
-         return header_pair(-1ull, -1ull);
+      std::size_t sz;
+      const auto type = get_type(sz, ctx, it, end, true);
+      if (bool(ctx.error)) [[unlikely]] {
+         return 0;
       }
 
-      return header_pair(static_cast<std::size_t>(arity), static_cast<std::size_t>(index));
+      if (!eetf::is_tuple(type)) {
+         ctx.error = error_code::syntax_error;
+         return 0;
+      }
+
+      return sz;
    }
 
    template <class... Args>

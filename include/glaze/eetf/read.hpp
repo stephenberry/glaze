@@ -19,49 +19,39 @@ namespace glz
         public:
          template <typename F>
          field_iterator(F&& header_parser, Ctx&& ctx, It0&& it, It1&& end)
+         : arity(header_parser(ctx, it, end))
          {
-            term_header = header_parser(ctx, it);
-            if (bool(ctx.error)) [[unlikely]] {
-               return;
-            }
-
-            if (check_invalid_offset(ctx, it, end, term_header.second)) return;
-            std::advance(it, term_header.second);
          }
 
-         field_iterator(error_code ec, Ctx&& ctx) : term_header{-1ull, -1ull} { ctx.error = ec; }
+         field_iterator(error_code ec, Ctx&& ctx) : arity{-1ull} { ctx.error = ec; }
 
          template <auto Opts>
          bool next(Ctx&& ctx, It0&& it, It1&& end)
          {
-            if (term_header.first == 0) {
+            if (arity == 0) {
                return false;
             }
 
             if constexpr (Opts.layout == glz::eetf::proplist_layout) {
-               const auto header = decode_tuple_header(ctx, it);
+               const auto a = decode_tuple_header(ctx, it, end);
                if (bool(ctx.error)) [[unlikely]] {
                   return false;
                }
 
-               if (header.first != 2) [[unlikely]] {
+               if (a != 2) [[unlikely]] {
                   ctx.error = error_code::syntax_error;
                   return false;
                }
-
-               if (check_invalid_offset(ctx, it, end, header.second)) return false;
-
-               std::advance(it, header.second);
             }
 
-            term_header.first -= 1;
+            arity -= 1;
             return true;
          }
 
-         bool empty() const { return term_header.first == 0; }
+         bool empty() const { return arity == 0; }
 
         private:
-         header_pair term_header;
+         std::size_t arity;
       };
 
       template <auto Opts, is_context Ctx, class It0, class It1>
@@ -75,10 +65,10 @@ namespace glz
          }
 
          if (eetf::is_map(tag) && Opts.layout == glz::eetf::map_layout) {
-            return fi(decode_map_header<Ctx, It0>, ctx, it, end);
+            return fi(decode_map_header<Ctx, It0, It1>, ctx, it, end);
          }
          else if (eetf::is_list(tag) && Opts.layout == glz::eetf::proplist_layout) {
-            return fi(decode_list_header<Ctx, It0>, ctx, it, end);
+            return fi(decode_list_header<Ctx, It0, It1>, ctx, it, end);
          }
 
          return fi(error_code::invalid_header, ctx);
