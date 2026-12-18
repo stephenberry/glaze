@@ -1,0 +1,11 @@
+name: Install GCC 16
+description: Install and select GCC 16 on Ubuntu runners
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends g++-16
+        echo "CC=gcc-16" >> "$GITHUB_ENV"
+        echo "CXX=g++-16" >> "$GITHUB_ENV"

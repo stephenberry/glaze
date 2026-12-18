@@ -24,12 +24,9 @@ jobs:
   skip_ws_benchmark:
     runs-on: ubuntu-26.04
 
-    env:
-      CC: gcc-15
-      CXX: g++-15
-
     steps:
     - uses: actions/checkout@v7
+    - uses: ./.github/actions/install-gcc
 
     - name: Verify AVX2 support
       run: grep -q avx2 /proc/cpuinfo && echo "AVX2 is available"
@@ -58,12 +55,9 @@ jobs:
   string_write_benchmark:
     runs-on: ubuntu-26.04
 
-    env:
-      CC: gcc-15
-      CXX: g++-15
-
     steps:
     - uses: actions/checkout@v7
+    - uses: ./.github/actions/install-gcc
 
     - name: Verify AVX2 support
       run: grep -q avx2 /proc/cpuinfo && echo "AVX2 is available"
@@ -92,12 +86,9 @@ jobs:
   beve_variant_depth_benchmark:
     runs-on: ubuntu-26.04
 
-    env:
-      CC: gcc-15
-      CXX: g++-15
-
     steps:
     - uses: actions/checkout@v7
+    - uses: ./.github/actions/install-gcc
 
     - name: Configure CMake
       run: |

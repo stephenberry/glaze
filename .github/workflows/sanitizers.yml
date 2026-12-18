@@ -30,8 +30,7 @@ concurrency:
 jobs:
   asan:
     runs-on: ubuntu-26.04
-    container:
-      image: gcc:15
+    container: gcc:16.2
 
     strategy:
       fail-fast: false
@@ -44,20 +43,7 @@ jobs:
       CXX: g++
 
     steps:
-    - name: Install build dependencies
-      env:
-        DEBIAN_FRONTEND: noninteractive
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends \
-          ca-certificates \
-          git \
-          libssl-dev \
-          python3
-        update-ca-certificates
-
     - uses: actions/checkout@v7
-
     - uses: lukka/get-cmake@latest
 
     - name: Configure CMake

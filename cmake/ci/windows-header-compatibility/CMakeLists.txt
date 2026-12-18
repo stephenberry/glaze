@@ -224,7 +224,8 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE GLZ_ENABLE_EETF ASIO_STANDALO
 target_include_directories(${PROJECT_NAME} PRIVATE "${ERLANG_EI_INCLUDE_DIR}")
 
 find_package(Eigen3 CONFIG REQUIRED)
-find_package(asio CONFIG REQUIRED)
-target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen asio::asio)
+set(CMAKE_DISABLE_FIND_PACKAGE_Boost ON)
+glaze_setup_asio()
+target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen glaze::asio)
 
 target_link_libraries(${PROJECT_NAME} PRIVATE glaze::glaze)

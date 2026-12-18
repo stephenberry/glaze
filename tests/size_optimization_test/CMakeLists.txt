@@ -5,7 +5,8 @@ target_sources(glz_size_modules PUBLIC FILE_SET CXX_MODULES BASE_DIRS "${glaze_S
   FILES ${glaze_library_modules})
 target_include_directories(glz_size_modules PUBLIC "${glaze_SOURCE_DIR}/modules")
 target_compile_features(glz_size_modules PUBLIC cxx_std_23)
-target_compile_options(glz_size_modules PRIVATE "$<TARGET_PROPERTY:glaze_glaze,COMPILE_OPTIONS>")
+target_compile_options(glz_size_modules PRIVATE
+  "$<FILTER:$<TARGET_PROPERTY:glaze_glaze,COMPILE_OPTIONS>,EXCLUDE,^-fsanitize>")
 target_compile_definitions(glz_size_modules PRIVATE GLZ_BUILDING_MODULES PUBLIC GLZ_DEFAULT_OPTIMIZATION_SIZE)
 target_link_libraries(glz_size_modules PRIVATE glaze::asio)
 if(glaze_EETF_FORMAT)

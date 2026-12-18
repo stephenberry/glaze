@@ -1,6 +1,6 @@
 project(http_benchmark)
 
-find_package(Boost QUIET CONFIG)
+find_package(Boost 1.92 QUIET CONFIG)
 if(NOT Boost_FOUND)
     message(STATUS "[bench] Boost not found — skipping HTTP benchmark (requires Boost.Beast)")
     return()

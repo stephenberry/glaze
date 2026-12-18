@@ -47,9 +47,9 @@ function(glaze_setup_asio)
     endif()
 
     # 1. Boost.Asio
-    find_package(Boost QUIET CONFIG)
+    find_package(Boost 1.92 QUIET CONFIG)
     if(Boost_FOUND)
-        message(STATUS "glaze: using Boost.Asio")
+        message(STATUS "glaze: using Boost.Asio ${Boost_VERSION}")
         # Pin glaze/ext/glaze_asio.hpp to the Boost backend it would not otherwise
         # select when standalone <asio.hpp> is also visible (issue #2599).
         target_compile_definitions(glaze_asio INTERFACE GLZ_USE_BOOST_ASIO BOOST_ASIO_NO_DEPRECATED)
@@ -65,7 +65,7 @@ function(glaze_setup_asio)
 
     # 2. Standalone Asio (FindAsio.cmake ships next to this module)
     list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
-    find_package(Asio QUIET)
+    find_package(Asio 1.39.0 EXACT QUIET)
     if(Asio_FOUND)
         message(STATUS "glaze: using standalone Asio ${Asio_VERSION}")
         target_link_libraries(glaze_asio INTERFACE Asio::Asio)
@@ -74,23 +74,23 @@ function(glaze_setup_asio)
 
     # 3. Bundled Asio via FetchContent
     if(glaze_USE_BUNDLED_ASIO)
-        message(STATUS "glaze: fetching standalone Asio via FetchContent")
+        message(STATUS "glaze: fetching standalone Asio 1.39.0 via FetchContent")
         FetchContent_Declare(
             asio
             GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
-            GIT_TAG asio-1-36-0
+            GIT_TAG asio-1-39-0
             GIT_SHALLOW TRUE
         )
         FetchContent_MakeAvailable(asio)
-        target_include_directories(glaze_asio INTERFACE ${asio_SOURCE_DIR}/asio/include)
+        target_include_directories(glaze_asio INTERFACE ${asio_SOURCE_DIR}/include)
         return()
     endif()
 
     message(FATAL_ERROR
         "Asio not found and bundling is disabled (glaze_USE_BUNDLED_ASIO=OFF).\n"
         "Options:\n"
-        "  - Install Boost with headers\n"
-        "  - Install standalone Asio (headers in a standard location)\n"
+        "  - Install Boost 1.92 or later with headers\n"
+        "  - Install standalone Asio 1.39.0 (headers in a standard location)\n"
         "  - Set Asio_INCLUDE_DIR to your Asio headers location\n"
         "  - Set glaze_USE_BUNDLED_ASIO=ON to download via FetchContent"
     )

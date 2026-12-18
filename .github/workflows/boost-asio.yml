@@ -36,8 +36,7 @@ jobs:
         compiler:
           - { name: clang, version: 22 }
           - { name: clang, version: 23 }
-          - { name: gcc, version: 15 }
-        boost_version: [1.88.0, 1.86.0]
+          - { name: gcc, version: 16 }
 
     env:
       CC: ${{matrix.compiler.name}}-${{matrix.compiler.version}}
@@ -45,6 +44,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install GCC
+        if: matrix.compiler.name == 'gcc'
+        uses: ./.github/actions/install-gcc
 
       - name: Install Clang
         if: matrix.compiler.name == 'clang'
@@ -56,7 +59,8 @@ jobs:
         id: install-boost
         uses: MarkusJx/install-boost@v2
         with:
-          boost_version: ${{ matrix.boost_version }}
+          boost_version: 1.92.0
+          platform_version: "24.04"
 
       - name: Configure CMake
         run: |

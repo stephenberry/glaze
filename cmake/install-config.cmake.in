@@ -25,14 +25,13 @@ ERLANG_EI_LIB and ERLANG_EI_INCLUDE.")
 endif()
 unset(_glaze_EETF_FORMAT)
 
-# Handle SSL dependency (OpenSSL)
-set(_glaze_ENABLE_SSL "@glaze_ENABLE_SSL@")
-if(_glaze_ENABLE_SSL)
-    find_dependency(OpenSSL REQUIRED)
-endif()
-unset(_glaze_ENABLE_SSL)
-
 include("${CMAKE_CURRENT_LIST_DIR}/glazeTargets.cmake")
+
+get_target_property(_glaze_links glaze::glaze INTERFACE_LINK_LIBRARIES)
+if("OpenSSL::SSL" IN_LIST _glaze_links)
+    find_dependency(OpenSSL)
+endif()
+unset(_glaze_links)
 
 # Make the Asio backend selector available to networking consumers. This only
 # declares the glaze_USE_BUNDLED_ASIO option and the glaze_setup_asio() function;

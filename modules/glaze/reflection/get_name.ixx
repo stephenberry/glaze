@@ -9,6 +9,12 @@
 // glz:header std=<string_view>
 // glz:header std=<type_traits>
 // glz:header std=<utility>
+module;
+#include "glaze/core/feature_test.hpp"
+#if GLZ_REFLECTION26
+#include <meta>
+#endif
+
 export module glaze.reflection.get_name;
 
 import std;
@@ -21,7 +27,7 @@ import glaze.util.string_literal;
 
 import glaze.tuplet;
 
-#include "glaze/core/feature_test.hpp"
+using std::size_t;
 
 #if defined(__clang__) || defined(__GNUC__)
 #define GLZ_PRETTY_FUNCTION __PRETTY_FUNCTION__
@@ -43,7 +49,7 @@ namespace glz::detail
    }
 }
 
-namespace glz
+export namespace glz
 {
    // P2996 implementation of member_nameof
    template <auto N, class T>
@@ -128,7 +134,7 @@ namespace glz::detail
 #endif
 }
 
-namespace glz
+export namespace glz
 {
    // P2996 enum name at index
    template <class T, size_t I>
@@ -193,8 +199,6 @@ namespace glz
 // ============================================================================
 
 // For struct fields
-
-using std::size_t;
 
 export namespace glz::detail
 {

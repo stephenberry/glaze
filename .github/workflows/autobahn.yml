@@ -32,8 +32,8 @@ jobs:
     runs-on: ubuntu-26.04
 
     env:
-      CC: gcc-15
-      CXX: g++-15
+      CC: gcc-16
+      CXX: g++-16
       AUTOBAHN_AGENT: glaze-websocket-client
       AUTOBAHN_CASE_COUNT_FILE: ${{ github.workspace }}/autobahn-case-count.txt
       AUTOBAHN_IMAGE: crossbario/autobahn-testsuite
@@ -44,7 +44,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-15 ninja-build
+          sudo apt-get install -y g++-16 ninja-build
 
       - name: Configure CMake
         run: |

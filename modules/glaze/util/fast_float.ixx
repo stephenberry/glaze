@@ -115,6 +115,9 @@ module;
 
 #include <cassert>
 #include <cstring>
+#if !defined(GLZ_BUILDING_MODULES) && __has_include(<stdfloat>)
+#include <stdfloat>
+#endif
 
 #if ((defined(_WIN32) || defined(_WIN64)) && !defined(__clang__)) ||           \
     (defined(_M_ARM64) && !defined(__MINGW32__))
@@ -3790,7 +3793,7 @@ template <typename callback>
 fastfloat_really_inline GLZ_FASTFLOAT_CONSTEXPR14 void
 round_nearest_tie_even(adjusted_mantissa &am, int32_t shift,
                        callback cb) noexcept {
-  uint64_t const mask = (shift == 64) ? std::numeric_limits<uint64_t>::max() : (uint64_t(1) << shift) - 1;
+  uint64_t const mask = (shift == 64) ? (std::numeric_limits<uint64_t>::max)() : (uint64_t(1) << shift) - 1;
   uint64_t const halfway = (shift == 0) ? 0 : uint64_t(1) << (shift - 1);
   uint64_t truncated_bits = am.mantissa & mask;
   bool is_above = truncated_bits > halfway;

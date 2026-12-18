@@ -3583,7 +3583,7 @@ namespace glz
    struct process_variant_alternatives
    {
       template <auto Options>
-      static void op(auto&& value, is_context auto&& ctx, auto&& it, auto end)
+      static void op(auto&& value, is_context auto&& ctx, auto&& it, [[maybe_unused]] auto end)
       {
          constexpr auto category_count = variant_count_v<Variant, Trait>;
 

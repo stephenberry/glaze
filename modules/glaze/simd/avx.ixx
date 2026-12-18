@@ -3,6 +3,7 @@
 // glz:header path="glaze/simd/avx.hpp"
 // glz:header std=<cstddef>
 // glz:header std=<cstdint>
+// glz:header std=<cstring>
 module;
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -39,8 +40,9 @@ namespace glz::detail
          const __m256i zero = _mm256_setzero_si256();
 
          for (const char* end_m31 = e - 31; c < end_m31;) {
-            __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(c));
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(data), v);
+            __m256i v;
+            std::memcpy(&v, c, sizeof(v));
+            std::memcpy(data, &v, sizeof(v));
 
             const uint32_t mask = _mm256_movemask_epi8(
                _mm256_or_si256(_mm256_or_si256(_mm256_cmpeq_epi8(v, quote_vec), _mm256_cmpeq_epi8(v, bs_vec)),

@@ -28,82 +28,9 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
-    runs-on: ubuntu-26.04
-    
-    strategy:
-      fail-fast: false
-      matrix:
-        gcc: [15]
-        build_type: [Debug]
-        std: [23]
-
-    env:
-      CC: gcc-${{matrix.gcc}}
-      CXX: g++-${{matrix.gcc}}
-
-    steps:
-    - uses: actions/checkout@v7
-
-    - name: Configure CMake
-      run: |
-        CXXFLAGS="-g3" cmake -G Ninja -S "$GITHUB_WORKSPACE" -B "$GITHUB_WORKSPACE/build" -DCMAKE_BUILD_TYPE=${{matrix.build_type}} -DCMAKE_CXX_STANDARD=${{matrix.std}}
-
-    - name: Build
-      run: cmake --build "$GITHUB_WORKSPACE/build" -j $(nproc)
-
-    - name: Test
-      run: ctest --output-on-failure --test-dir "$GITHUB_WORKSPACE/build"
-
-  build-gcc15:
-    runs-on: ubuntu-26.04
-    container:
-      image: gcc:15
-
-    strategy:
-      fail-fast: false
-      matrix:
-        build_type: [Debug]
-        std: [23]
-
-    env:
-      CC: gcc
-      CXX: g++
-
-    steps:
-    - name: Install build dependencies
-      env:
-        DEBIAN_FRONTEND: noninteractive
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends \
-          ca-certificates \
-          git \
-          libssl-dev \
-          python3
-        update-ca-certificates
-
-    - uses: actions/checkout@v7
-
-    - uses: lukka/get-cmake@latest
-
-    - name: Prepare build directory
-      run: cmake -E make_directory "$GITHUB_WORKSPACE/build"
-
-    - name: Configure CMake
-      run: |
-        CXXFLAGS="-g3" cmake -G Ninja -S "$GITHUB_WORKSPACE" -B "$GITHUB_WORKSPACE/build" -DCMAKE_BUILD_TYPE=${{matrix.build_type}} -DCMAKE_CXX_STANDARD=${{matrix.std}}
-
-    - name: Build
-      run: cmake --build "$GITHUB_WORKSPACE/build" -j $(nproc)
-
-    - name: Test
-      run: ctest --output-on-failure --test-dir "$GITHUB_WORKSPACE/build"
-
   build-gcc16:
     runs-on: ubuntu-26.04
-    container:
-      image: gcc:16.1
+    container: gcc:16.2
 
     strategy:
       fail-fast: false
@@ -116,24 +43,8 @@ jobs:
       CXX: g++
 
     steps:
-    - name: Install build dependencies
-      env:
-        DEBIAN_FRONTEND: noninteractive
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends \
-          ca-certificates \
-          git \
-          libssl-dev \
-          python3
-        update-ca-certificates
-
     - uses: actions/checkout@v7
-
     - uses: lukka/get-cmake@latest
-
-    - name: Prepare build directory
-      run: cmake -E make_directory "$GITHUB_WORKSPACE/build"
 
     - name: Configure CMake
       run: |
@@ -146,12 +57,8 @@ jobs:
       run: ctest --output-on-failure --test-dir "$GITHUB_WORKSPACE/build"
 
   build-gcc16-reflection:
-    # C++26 P2996 reflection coverage on GCC 16.1.
-    # Replaces the standalone gcc-p2996-reflection.yml workflow which used
-    # ubuntu:26.04 + apt-installed gcc-16; gcc:16.1 is the official image.
     runs-on: ubuntu-26.04
-    container:
-      image: gcc:16.1
+    container: gcc:16.2
 
     strategy:
       fail-fast: false
@@ -163,20 +70,7 @@ jobs:
       CXX: g++
 
     steps:
-    - name: Install build dependencies
-      env:
-        DEBIAN_FRONTEND: noninteractive
-      run: |
-        apt-get update
-        apt-get install -y --no-install-recommends \
-          ca-certificates \
-          git \
-          libssl-dev \
-          python3
-        update-ca-certificates
-
     - uses: actions/checkout@v7
-
     - uses: lukka/get-cmake@latest
 
     - name: Verify reflection support
@@ -184,15 +78,12 @@ jobs:
         g++ --version
         echo 'int main() { return 0; }' | g++ -std=c++26 -freflection -x c++ -c - -o /dev/null
 
-    - name: Prepare build directory
-      run: cmake -E make_directory "$GITHUB_WORKSPACE/build"
-
     - name: Configure CMake
       run: |
         cmake -G Ninja -S "$GITHUB_WORKSPACE" -B "$GITHUB_WORKSPACE/build" \
           -DCMAKE_BUILD_TYPE=${{matrix.build_type}} \
           -DCMAKE_CXX_STANDARD=26 \
-          -DCMAKE_CXX_FLAGS='-freflection' \
+          -DCMAKE_CXX_FLAGS='-std=c++26 -freflection' \
           -Dglaze_DEVELOPER_MODE=ON \
           -Dglaze_ENABLE_REFLECTION26=ON \
           -Dglaze_BUILD_NETWORKING_TESTS=OFF \

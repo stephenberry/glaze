@@ -2129,9 +2129,4 @@ export namespace glz
 
 }
 
-// The dependency prelude was included in the global module fragment, so only the implementation
-// definitions enter this private fragment. The generated header removes the private-fragment marker
-// and receives the inline definition instead.
-module :private;
-
 #include "glaze/simd/utf8_validation.hpp"

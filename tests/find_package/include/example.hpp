@@ -1,6 +1,6 @@
 #pragma once
 
-#include <glaze/glaze.hpp>
+import std;
 
 using std::uint32_t;
 

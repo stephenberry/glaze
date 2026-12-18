@@ -30,26 +30,28 @@ concurrency:
 jobs:
   build-armv7:
     runs-on: ubuntu-26.04
+    container: ubuntu:26.10
     name: GCC armv7 (NEON, cross-compiled)
 
     steps:
-    - uses: actions/checkout@v7
-
     - name: Install cross-compiler and QEMU
       run: |
-        sudo apt-get update
-        sudo apt-get install -y \
-          gcc-15-arm-linux-gnueabihf \
-          g++-15-arm-linux-gnueabihf \
-          libstdc++-15-dev-armhf-cross \
+        apt-get update
+        apt-get install -y --no-install-recommends ca-certificates git unzip \
+          'g++-16-arm-linux-gnueabihf=16.2.*' \
+          libstdc++-16-dev \
+          libstdc++-16-dev-armhf-cross \
           libc6-armhf-cross \
           qemu-user
 
     - name: Verify compiler and NEON target macro
       run: |
-        arm-linux-gnueabihf-g++-15 --version
+        arm-linux-gnueabihf-g++-16 --version
         qemu-arm --version
-        arm-linux-gnueabihf-g++-15 -std=c++23 -march=armv7-a -mfpu=neon -mfloat-abi=hard -dM -E -x c++ /dev/null | grep "__ARM_NEON"
+        arm-linux-gnueabihf-g++-16 -std=c++23 -march=armv7-a -mfpu=neon -mfloat-abi=hard -dM -E -x c++ /dev/null | grep "__ARM_NEON"
+
+    - uses: actions/checkout@v7
+    - uses: lukka/get-cmake@latest
 
     - name: Create CMake toolchain file
       run: |
@@ -57,8 +59,8 @@ jobs:
         set(CMAKE_SYSTEM_NAME Linux)
         set(CMAKE_SYSTEM_PROCESSOR armv7)
 
-        set(CMAKE_C_COMPILER arm-linux-gnueabihf-gcc-15)
-        set(CMAKE_CXX_COMPILER arm-linux-gnueabihf-g++-15)
+        set(CMAKE_C_COMPILER arm-linux-gnueabihf-gcc-16)
+        set(CMAKE_CXX_COMPILER arm-linux-gnueabihf-g++-16)
 
         set(CMAKE_FIND_ROOT_PATH /usr/arm-linux-gnueabihf)
         set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

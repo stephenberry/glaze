@@ -3272,19 +3272,17 @@ namespace glz::jkj
             static constexpr int kappa = log::floor_log10_pow2(carrier_bits - significand_bits - 2) - 1;
             static_assert(kappa >= 1, "");
             static_assert(carrier_bits >= significand_bits + 2 + log::floor_log2_pow10(kappa + 1), "");
-#undef min
-#undef max
-            static constexpr int min(int x, int y) noexcept { return x < y ? x : y; }
-            static constexpr int max(int x, int y) noexcept { return x > y ? x : y; }
+            static constexpr int (min)(int x, int y) noexcept { return x < y ? x : y; }
+            static constexpr int (max)(int x, int y) noexcept { return x > y ? x : y; }
 
             static constexpr int min_k =
-               min(-log::floor_log10_pow2_minus_log10_4_over_3(max_exponent - significand_bits),
+               (min)(-log::floor_log10_pow2_minus_log10_4_over_3(max_exponent - significand_bits),
                    -log::floor_log10_pow2(max_exponent - significand_bits) + kappa);
 
             // We do invoke shorter_interval_case for exponent == min_exponent case,
             // so we should not add 1 here.
             static constexpr int max_k =
-               max(-log::floor_log10_pow2_minus_log10_4_over_3(min_exponent - significand_bits /*+ 1*/),
+               (max)(-log::floor_log10_pow2_minus_log10_4_over_3(min_exponent - significand_bits /*+ 1*/),
                    -log::floor_log10_pow2(min_exponent - significand_bits) + kappa);
 
             static constexpr int case_shorter_interval_left_endpoint_lower_threshold = 2;
@@ -3308,8 +3306,8 @@ namespace glz::jkj
 
             template <class PreferredIntegerTypesPolicy>
             using decimal_exponent_type = typename PreferredIntegerTypesPolicy::template decimal_exponent_type<
-               FormatTraits, detail::stdr::int_least32_t(min(-max_k, min_k)),
-               detail::stdr::int_least32_t(max(max_k, -min_k + kappa + 1))>;
+               FormatTraits, detail::stdr::int_least32_t((min)(-max_k, min_k)),
+               detail::stdr::int_least32_t((max)(max_k, -min_k + kappa + 1))>;
 
             template <class SignPolicy, class TrailingZeroPolicy, class PreferredIntegerTypesPolicy>
             using return_type = decimal_fp<carrier_uint, decimal_exponent_type<PreferredIntegerTypesPolicy>,

@@ -3,6 +3,7 @@
 // glz:header path="glaze/simd/sse.hpp"
 // glz:header std=<cstddef>
 // glz:header std=<cstdint>
+// glz:header std=<cstring>
 module;
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386)
 #include <emmintrin.h>
@@ -35,8 +36,9 @@ namespace glz::detail
          const __m128i zero = _mm_setzero_si128();
 
          for (const char* end_m15 = e - 15; c < end_m15;) {
-            __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(c));
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(data), v);
+            __m128i v;
+            std::memcpy(&v, c, sizeof(v));
+            std::memcpy(data, &v, sizeof(v));
 
             const uint32_t mask = static_cast<uint32_t>(
                _mm_movemask_epi8(_mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, quote_vec), _mm_cmpeq_epi8(v, bs_vec)),

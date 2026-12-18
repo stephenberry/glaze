@@ -1,6 +1,6 @@
 #include "example.hpp"
 
-#include <iostream>
+import glaze;
 
 int main()
 {
