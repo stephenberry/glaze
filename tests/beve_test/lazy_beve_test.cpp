@@ -110,6 +110,61 @@ namespace lazy_beve_test
    {
       float value{};
    };
+
+   struct Mixed
+   {
+      std::vector<int32_t> ints{1, 2, 3, 4, 5};
+      std::vector<std::string> strings{"x", "yy", "zzz"};
+      std::vector<bool> flags{true, false, true};
+      std::map<int, int> numbered{{1, 2}, {3, 4}};
+      std::vector<Item> items{{1, "a"}, {2, "bb"}};
+      std::tuple<double, std::string> pair{1.5, "q"};
+   };
+
+   // Walks every accessor of a view, recursing into its elements, and checks that every view it is handed
+   // either reports an error or lies inside `buffer`. Run over truncated input under ASan, any accessor that
+   // trusts a count or length off the wire reads past the buffer.
+   template <class View>
+   void expect_bounded(const View& view, const std::vector<char>& buffer, int depth = 0)
+   {
+      const char* const first = buffer.data();
+      const char* const last = buffer.data() + buffer.size();
+      const auto raw = view.raw_beve();
+      if (!raw.empty()) {
+         expect(raw.data() >= first && raw.data() + raw.size() <= last);
+      }
+      (void)(view.is_null() + view.is_boolean() + view.is_number() + view.is_string() + view.is_object() +
+             view.is_array() + view.empty() + view.size() + bool(view));
+      (void)view.template get<int64_t>();
+      (void)view.template get<double>();
+      (void)view.template get<std::string_view>();
+      {
+         std::vector<int32_t> ints;
+         (void)view.read_into(ints);
+         std::map<std::string, int> map;
+         (void)view.read_into(map);
+      }
+      if (depth == 3) return;
+
+      for (size_t i = 0; i < 4; ++i) {
+         expect_bounded(view[i], buffer, depth + 1);
+      }
+      for (const std::string_view key : {"ints", "items", "missing"}) {
+         (void)view.contains(key);
+         expect_bounded(view[key], buffer, depth + 1);
+      }
+      for (const auto& element : view) {
+         expect_bounded(element, buffer, depth + 1);
+      }
+      const auto index = view.index();
+      expect(index.size() <= buffer.size());
+      for (size_t i = 0; i <= index.size(); ++i) {
+         expect_bounded(index[i], buffer, depth + 1);
+      }
+      for (const auto& element : index) {
+         expect_bounded(element, buffer, depth + 1);
+      }
+   }
 }
 
 // A custom reader that rejects a value with a message, to check read_into() keeps the message.
@@ -1180,6 +1235,86 @@ suite lazy_beve_tests = [] {
       auto looked_up = result->root()["hello"];
       expect(looked_up.has_error());
       expect(looked_up.error() == glz::error_code::unexpected_end);
+   };
+
+   "lazy_beve_every_truncated_prefix_stays_in_bounds"_test = [] {
+      // Every prefix of each document, in a buffer of exactly that size so ASan sees a read past it.
+      std::vector<std::string> documents;
+      documents.push_back(glz::write_beve(lazy_beve_test::Mixed{}).value());
+      documents.push_back(glz::write_beve(std::vector<int32_t>{1, 2, 3, 4}).value());
+      documents.push_back(glz::write_beve(std::vector<double>{1.5, -2.5}).value());
+      documents.push_back(glz::write_beve(std::vector<std::string>{"ab", "cde", ""}).value());
+      documents.push_back(glz::write_beve(std::vector<bool>(11, true)).value());
+      documents.push_back(
+         glz::write_beve(std::map<std::string, std::vector<int16_t>>{{"a", {1, 2}}, {"b", {3}}}).value());
+
+      for (const auto& document : documents) {
+         for (size_t length = 1; length <= document.size(); ++length) {
+            const std::vector<char> prefix(document.begin(), document.begin() + length);
+            auto result = glz::lazy_beve(prefix);
+            if (result) {
+               lazy_beve_test::expect_bounded(result->root(), prefix);
+            }
+         }
+      }
+
+      // The whole document still reads completely.
+      const std::vector<char> whole(documents[0].begin(), documents[0].end());
+      auto result = glz::lazy_beve(whole);
+      expect(result.has_value());
+      if (not result) return;
+      lazy_beve_test::Mixed parsed{};
+      parsed.ints.clear();
+      expect(not result->root().read_into(parsed));
+      expect(parsed.ints == std::vector<int32_t>{1, 2, 3, 4, 5});
+      expect(parsed.items.size() == 2 && parsed.items[1].value == "bb");
+   };
+
+   "lazy_beve_count_near_2_pow_62"_test = [] {
+      if constexpr (sizeof(size_t) < 8) {
+         return; // an 8-byte count is not representable, and reads as 0
+      }
+      // int32 typed array (0b010'01'100) whose 8-byte compressed count (low bits 0b11) declares
+      // 2^62 - 1 elements, followed by the bytes of one element. index() reserves from the count,
+      // so it must cap it by what the buffer can hold rather than request 2^62 slots.
+      std::vector<char> buffer{char(0b010'01'100)};
+      const uint64_t header = (((uint64_t(1) << 62) - 1) << 2) | 0b11;
+      for (size_t i = 0; i < 8; ++i) {
+         buffer.push_back(char(header >> (8 * i)));
+      }
+      for (const char byte : {7, 0, 0, 0}) {
+         buffer.push_back(byte);
+      }
+
+      auto result = glz::lazy_beve(buffer);
+      expect(result.has_value());
+      if (not result) return;
+      const auto& root = result->root();
+
+      const auto index = root.index();
+      expect(index.size() == 1);
+      expect(index[0].get<int32_t>().value_or(0) == 7);
+      expect(root[size_t(0)].get<int32_t>().value_or(0) == 7);
+      expect(root[size_t(1)].error() == glz::error_code::unexpected_end);
+      size_t visited = 0;
+      for ([[maybe_unused]] const auto& element : root) {
+         ++visited;
+      }
+      expect(visited <= 1);
+
+      std::vector<int32_t> eager;
+      expect(glz::read_beve(eager, buffer).ec == glz::error_code::unexpected_end);
+
+      // The same count on a generic array and an object, whose elements are each at least a byte.
+      for (const char tag : {char(0x05), char(0x03)}) {
+         buffer.resize(9);
+         buffer[0] = tag;
+         buffer.push_back(0);
+         auto other = glz::lazy_beve(buffer);
+         expect(other.has_value());
+         if (not other) continue;
+         expect(other->root().index().size() <= 1);
+      }
    };
 
    "lazy_beve_valid_documents_unchanged"_test = [] {
