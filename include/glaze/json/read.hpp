@@ -2083,7 +2083,13 @@ namespace glz
             return;
          }
 
-         const size_t ws_size = size_t(it - ws_start);
+         // Reusing the run means holding a pointer to it while the elements in between are read.
+         // A streaming read refills the window as it goes, which relocates it and releases what
+         // the parse has stepped over, so the anchor would be compared against whatever occupies
+         // those bytes by then -- matching often enough to step `it` over input that is not
+         // whitespace at all. A zero width retires the fast path for the read; see
+         // window_can_move.
+         const size_t ws_size = window_can_move(ctx) ? 0 : size_t(it - ws_start);
 
          static constexpr bool should_append = (resizable<T> || is_inplace_vector<T>) && check_append_arrays(Opts);
          if constexpr (not should_append) {
@@ -2820,7 +2826,9 @@ namespace glz
          if (skip_ws<Opts>(ctx, it, end)) {
             return;
          }
-         const size_t ws_size = size_t(it - ws_start);
+         // Held across the members that follow, so a refill invalidates it the same way it does in
+         // the array reader above.
+         const size_t ws_size = window_can_move(ctx) ? 0 : size_t(it - ws_start);
 
          if constexpr ((glaze_object_t<T> || reflectable<T>) && num_members == 0 && Opts.error_on_unknown_keys) {
             if constexpr (not tag.sv().empty()) {

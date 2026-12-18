@@ -5268,4 +5268,103 @@ suite variant_rewind_streaming_tests = [] {
    };
 };
 
+// Twenty members of forty characters each: wide enough that a 512 byte window has to be refilled
+// partway through the object, with every member still well inside it.
+struct wide_member_t
+{
+   std::string a{}, b{}, c{}, d{}, e{}, f{}, g{}, h{}, i{}, j{};
+   std::string k{}, l{}, m{}, n{}, o{}, p{}, q{}, r{}, s{}, t{};
+};
+
+inline const std::string& wide_member_field()
+{
+   static const std::string field(40, 'x');
+   return field;
+}
+
+// Two spaces after the brace, none after the commas, so a relocated window leaves a quote under
+// the anchor and the separator the reader compares it against is the quote opening the next key.
+inline std::string wide_member_document()
+{
+   static constexpr const char* keys[] = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
+                                          "k", "l", "m", "n", "o", "p", "q", "r", "s", "t"};
+   std::string doc = "{  ";
+   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
+      if (i) {
+         doc += ',';
+      }
+      doc += '"';
+      doc += keys[i];
+      doc += "\":\"" + wide_member_field() + '"';
+   }
+   return doc + '}';
+}
+
+// The whitespace after an opening bracket is measured once and reused as the separator whitespace
+// for everything that follows, which means holding a pointer to it while the values in between are
+// read. A refill relocates the window and releases what the parse has stepped over, so the bytes
+// under that pointer are no longer the whitespace it was taken from. The documents here are shaped
+// so that what replaces them matches the input at the separator, which is where a stale anchor
+// stops being harmless: the reader steps `it` over input that is not whitespace at all.
+suite whitespace_anchor_streaming_tests = [] {
+   "array elements keep their digits across a refill"_test = [] {
+      std::string doc = "  [  22";
+      for (int i = 0; i < 220; ++i) {
+         doc += ", 22";
+      }
+      doc += ']';
+      expect(doc.size() > 512u);
+
+      std::vector<int> buffered{};
+      expect(!glz::read_json(buffered, doc));
+
+      std::istringstream in{doc};
+      glz::basic_istream_buffer<std::istringstream, 512> buffer{in};
+      std::vector<int> streamed{};
+      expect(!glz::read_json(streamed, buffer));
+      expect(streamed == buffered) << "the streaming read returned numbers the document does not hold";
+   };
+
+   "an array document is not refused across a refill"_test = [] {
+      std::string doc = "  [  22";
+      for (int i = 0; i < 220; ++i) {
+         doc += ",22";
+      }
+      doc += ']';
+      expect(doc.size() > 512u);
+
+      std::istringstream in{doc};
+      glz::basic_istream_buffer<std::istringstream, 512> buffer{in};
+      std::vector<int> streamed{};
+      expect(!glz::read_json(streamed, buffer)) << "a valid document was refused";
+      expect(streamed.size() == 221u) << streamed.size();
+   };
+
+   "object members survive a refill"_test = [] {
+      const std::string doc = wide_member_document();
+      expect(doc.size() > 512u);
+
+      std::istringstream in{doc};
+      glz::basic_istream_buffer<std::istringstream, 512> buffer{in};
+      wide_member_t streamed{};
+      expect(!glz::read_json(streamed, buffer)) << "a valid document was refused";
+      expect(streamed.a == wide_member_field());
+      expect(streamed.g == wide_member_field());
+      expect(streamed.t == wide_member_field());
+   };
+
+   // Tolerating unknown keys takes the other branch out of the same key lookup, which fails on its
+   // own terms: the key the reader no longer frames is skipped, and the colon behind it is gone.
+   "object members survive a refill with unknown keys tolerated"_test = [] {
+      const std::string doc = wide_member_document();
+
+      std::istringstream in{doc};
+      glz::basic_istream_buffer<std::istringstream, 512> buffer{in};
+      wide_member_t streamed{};
+      expect(!glz::read<glz::opts{.error_on_unknown_keys = false}>(streamed, buffer));
+      expect(streamed.g == wide_member_field()) << "a member the document sets came back unset";
+      expect(streamed.t == wide_member_field()) << "a member the document sets came back unset";
+   };
+};
+
 int main() { return 0; }

@@ -119,6 +119,23 @@ namespace glz
       { ctx.stream } -> std::same_as<streaming_state&>;
    };
 
+   // Whether the window this read parses from can move while the read is in progress. A refill
+   // relocates it and releases what the parse has stepped over, so a pointer taken into it before
+   // one addresses the buffer afterwards without addressing the same bytes -- the failure the note
+   // at the bottom of this file describes. A reader that wants to hold such a pointer across a
+   // value has to ask first; for a buffered read this is a constant false and the question folds
+   // away with the branch.
+   template <class Ctx>
+   [[nodiscard]] GLZ_ALWAYS_INLINE bool window_can_move(const Ctx& ctx) noexcept
+   {
+      if constexpr (has_streaming_state<Ctx>) {
+         return ctx.stream.enabled();
+      }
+      else {
+         return false;
+      }
+   }
+
    // Re-derive the window's edge after handing the input to another reader.
    //
    // parse<Format>::op takes `end` by value, so a reader that refills partway through leaves the
