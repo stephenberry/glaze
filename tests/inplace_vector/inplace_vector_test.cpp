@@ -1189,6 +1189,26 @@ suite zero_capacity_tests = [] {
       v1 = v2;
       expect(v1 == v2) << "Assignment should work for zero-capacity vectors";
    };
+
+   "swap_assign_and_insert_empty"_test = [] {
+      inplace_vector<int, 0> a;
+      inplace_vector<int, 0> b;
+      a.swap(b);
+      expect(a.empty() && b.empty());
+
+      int source[1]{};
+      a.assign(source, source);
+      a.assign_range(std::vector<int>{});
+      a.insert(a.begin(), source, source);
+      a.insert_range(a.begin(), std::vector<int>{});
+      expect(a.empty());
+
+      inplace_vector<std::string, 0> s;
+      inplace_vector<std::string, 0> t = s;
+      s.swap(t);
+      s = std::move(t);
+      expect(s.empty());
+   };
 };
 
 suite storage_access_tests = [] {
@@ -1268,6 +1288,267 @@ suite bounds_checking_tests = [] {
       catch (...) {
          expect(false) << "at() threw unexpected exception type";
       }
+   };
+};
+#endif
+
+// Strings longer than the small-string buffer, so a missed destructor or a double destroy shows up under sanitizers
+namespace non_trivial
+{
+   inline std::string str(char c) { return std::string(32, c); }
+}
+
+suite non_trivial_element_tests = [] {
+   using non_trivial::str;
+   using strings = inplace_vector<std::string, 4>;
+
+   "copy_construct_and_assign"_test = [] {
+      const strings src{str('a'), str('b'), str('c')};
+      strings copy = src;
+      expect(copy == src);
+
+      strings shorter{str('x')};
+      shorter = src;
+      expect(shorter == src);
+
+      strings longer{str('w'), str('x'), str('y'), str('z')};
+      longer = src;
+      expect(longer == src);
+
+      auto& self = longer;
+      longer = self;
+      expect(longer == src);
+   };
+
+   "move_construct_and_assign"_test = [] {
+      strings src{str('a'), str('b')};
+      strings moved = std::move(src);
+      expect(moved == strings{str('a'), str('b')});
+      expect(src.empty());
+
+      strings target{str('x'), str('y'), str('z')};
+      target = std::move(moved);
+      expect(target == strings{str('a'), str('b')});
+      expect(moved.empty());
+   };
+
+   "assign_overloads"_test = [] {
+      strings v{str('x')};
+      const std::vector<std::string> source{str('a'), str('b'), str('c')};
+      v.assign(source.begin(), source.end());
+      expect(v == strings{str('a'), str('b'), str('c')});
+
+      v.assign_range(std::vector<std::string>{str('d')});
+      expect(v == strings{str('d')});
+
+      v.assign(2, str('e'));
+      expect(v == strings{str('e'), str('e')});
+   };
+
+   "insert_range_at_every_position"_test = [] {
+      const std::vector<std::string> extra{str('x'), str('y')};
+      for (size_t pos = 0; pos <= 2; ++pos) {
+         strings v{str('a'), str('b')};
+         auto it = v.insert(v.begin() + pos, extra.begin(), extra.end());
+         expect(it == v.begin() + pos);
+         expect(v.size() == 4u);
+         expect(v[pos] == str('x') && v[pos + 1] == str('y'));
+
+         std::vector<std::string> rest(v.begin(), v.end());
+         rest.erase(rest.begin() + pos, rest.begin() + pos + 2);
+         expect(rest == std::vector<std::string>{str('a'), str('b')});
+      }
+   };
+
+   "insert_initializer_list"_test = [] {
+      strings v{str('a'), str('d')};
+      v.insert(v.begin() + 1, {str('b'), str('c')});
+      expect(v == strings{str('a'), str('b'), str('c'), str('d')});
+   };
+
+   "insert_range_overload"_test = [] {
+      strings v{str('a'), str('d')};
+      v.insert_range(v.begin() + 1, std::vector<std::string>{str('b'), str('c')});
+      expect(v == strings{str('a'), str('b'), str('c'), str('d')});
+   };
+
+   "insert_from_single_pass_iterator"_test = [] {
+      strings v{str('a')};
+      std::istringstream in("x y");
+      v.insert(v.begin(), std::istream_iterator<std::string>(in), std::istream_iterator<std::string>());
+      expect(v == strings{"x", "y", str('a')});
+   };
+
+   "insert_count"_test = [] {
+      strings v{str('a'), str('b')};
+      v.insert(v.begin() + 1, 2, str('z'));
+      expect(v == strings{str('a'), str('z'), str('z'), str('b')});
+   };
+
+   "emplace_and_insert_from_own_element"_test = [] {
+      strings v{str('a'), str('b'), str('c')};
+      v.emplace(v.begin(), v[1]);
+      expect(v == strings{str('b'), str('a'), str('b'), str('c')});
+
+      strings w{str('a'), str('b')};
+      w.insert(w.begin(), 2, w[1]);
+      expect(w == strings{str('b'), str('b'), str('a'), str('b')});
+   };
+
+   "erase"_test = [] {
+      strings v{str('a'), str('b'), str('c'), str('d')};
+      auto it = v.erase(v.begin() + 1);
+      expect(it == v.begin() + 1);
+      expect(v == strings{str('a'), str('c'), str('d')});
+
+      v.erase(v.end() - 1);
+      expect(v == strings{str('a'), str('c')});
+
+      strings w{str('a'), str('b'), str('c'), str('d')};
+      it = w.erase(w.begin() + 1, w.begin() + 3);
+      expect(it == w.begin() + 1);
+      expect(w == strings{str('a'), str('d')});
+
+      w.erase(w.begin(), w.end());
+      expect(w.empty());
+
+      strings x{str('a'), str('b'), str('a'), str('c')};
+      expect(glz::erase(x, str('a')) == 2u);
+      expect(x == strings{str('b'), str('c')});
+      expect(glz::erase_if(x, [](const std::string& e) { return e == str('c'); }) == 1u);
+      expect(x == strings{str('b')});
+   };
+
+   "copy_and_move_without_assignment"_test = [] {
+      using entry = std::pair<const std::string, int>;
+      inplace_vector<entry, 4> src;
+      src.emplace_back(str('a'), 1);
+      src.emplace_back(str('b'), 2);
+
+      inplace_vector<entry, 4> copy = src;
+      expect(copy.size() == 2u && copy[0].first == str('a') && copy[1].second == 2);
+
+      inplace_vector<entry, 4> moved = std::move(copy);
+      expect(moved.size() == 2u && moved[1].first == str('b'));
+   };
+
+   "swap_different_sizes"_test = [] {
+      strings a{str('a')};
+      strings b{str('x'), str('y'), str('z')};
+      a.swap(b);
+      expect(a == strings{str('x'), str('y'), str('z')});
+      expect(b == strings{str('a')});
+
+      glz::swap(a, b);
+      expect(a == strings{str('a')});
+      expect(b == strings{str('x'), str('y'), str('z')});
+
+      a.swap(a);
+      expect(a == strings{str('a')});
+   };
+};
+
+suite trivial_element_insert_tests = [] {
+   "count_and_iterator_pair_overloads"_test = [] {
+      inplace_vector<int, 4> v(2, 3);
+      expect(v == inplace_vector<int, 4>{3, 3});
+
+      v.insert(v.begin() + 1, 2, 7);
+      expect(v == inplace_vector<int, 4>{3, 7, 7, 3});
+   };
+
+   "insert_from_own_element"_test = [] {
+      inplace_vector<int, 5> v{1, 2, 3};
+      v.emplace(v.begin(), v[2]);
+      expect(v == inplace_vector<int, 5>{3, 1, 2, 3});
+
+      inplace_vector<int, 5> w{1, 2};
+      w.insert(w.begin(), 2, w[1]);
+      expect(w == inplace_vector<int, 5>{2, 2, 1, 2});
+   };
+
+   "assign_from_contiguous_range_of_another_type"_test = [] {
+      const std::vector<double> source{1.5, 2.5};
+      inplace_vector<int, 4> v;
+      v.assign(source.begin(), source.end());
+      expect(v == inplace_vector<int, 4>{1, 2});
+   };
+};
+
+#if __cpp_exceptions
+namespace
+{
+   // Copy construction throws once copies_until_throw reaches zero. live counts the objects alive.
+   struct throwing_copy
+   {
+      static inline int copies_until_throw = -1;
+      static inline int live = 0;
+
+      int value{};
+
+      throwing_copy(int v) : value(v) { ++live; }
+      throwing_copy(const throwing_copy& other) : value(other.value)
+      {
+         if (copies_until_throw == 0) throw std::runtime_error("copy failed");
+         if (copies_until_throw > 0) --copies_until_throw;
+         ++live;
+      }
+      throwing_copy(throwing_copy&& other) noexcept : value(other.value) { ++live; }
+      throwing_copy& operator=(const throwing_copy&) = default;
+      throwing_copy& operator=(throwing_copy&&) noexcept = default;
+      ~throwing_copy() { --live; }
+
+      bool operator==(const throwing_copy&) const = default;
+   };
+
+   template <class F>
+   bool throws_bad_alloc(F&& f)
+   {
+      try {
+         f();
+      }
+      catch (const std::bad_alloc&) {
+         return true;
+      }
+      catch (...) {
+      }
+      return false;
+   }
+}
+
+suite insert_failure_tests = [] {
+   using non_trivial::str;
+
+   "failed_insert_leaves_vector_unchanged"_test = [] {
+      {
+         inplace_vector<throwing_copy, 6> v{1, 2, 3};
+         const std::vector<throwing_copy> source{7, 8, 9};
+         const int live_before = throwing_copy::live;
+
+         throwing_copy::copies_until_throw = 1;
+         expect(throws([&] { v.insert(v.begin() + 1, source.begin(), source.end()); }));
+         throwing_copy::copies_until_throw = 1;
+         expect(throws([&] { v.insert(v.begin(), 2, source[0]); }));
+         throwing_copy::copies_until_throw = -1;
+
+         expect(v == inplace_vector<throwing_copy, 6>{1, 2, 3});
+         expect(throwing_copy::live == live_before);
+      }
+      expect(throwing_copy::live == 0);
+   };
+
+   "oversized_insert_leaves_vector_unchanged"_test = [] {
+      inplace_vector<std::string, 3> v{str('a'), str('b')};
+
+      const std::vector<std::string> two{str('x'), str('y')};
+      expect(throws_bad_alloc([&] { v.insert(v.begin(), two.begin(), two.end()); }));
+
+      std::istringstream in("x y z");
+      expect(throws_bad_alloc(
+         [&] { v.insert(v.begin(), std::istream_iterator<std::string>(in), std::istream_iterator<std::string>()); }));
+
+      expect(throws_bad_alloc([&] { v.assign(4, str('q')); }));
+      expect(v == inplace_vector<std::string, 3>{str('a'), str('b')});
    };
 };
 #endif

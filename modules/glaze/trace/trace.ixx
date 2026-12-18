@@ -77,7 +77,11 @@ namespace glz
       std::optional<std::chrono::time_point<std::chrono::steady_clock>> t0{}; // the time of the first event
       std::mutex mtx{};
 
-      void clear() { traceEvents.clear(); }
+      void clear()
+      {
+         std::lock_guard lock{mtx};
+         traceEvents.clear();
+      }
 
       template <class... Args>
          requires(sizeof...(Args) <= 1)
@@ -113,21 +117,14 @@ namespace glz
             }
 
             const auto tnow = std::chrono::steady_clock::now();
-            trace_event* event{};
-            {
-               std::unique_lock lock{mtx};
-               if (!t0) {
-                  t0 = tnow;
-               }
-               event = &traceEvents.emplace_back();
-            }
-            event->name = name;
-            event->ph = phase;
-            event->ts = std::chrono::duration_cast<std::chrono::microseconds>(tnow - t0.value()).count();
-            event->tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+            trace_event event{};
+            event.name = name;
+            event.ph = phase;
+            event.tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
             if constexpr (sizeof...(Args) > 0) {
-               std::ignore = glz::write_json(std::forward<Args>(args)..., event->args.str);
+               std::ignore = glz::write_json(std::forward<Args>(args)..., event.args.str);
             }
+            record(std::move(event), tnow);
          }
       }
 
@@ -165,22 +162,15 @@ namespace glz
             }
 
             const auto tnow = std::chrono::steady_clock::now();
-            trace_event* event{};
-            {
-               std::unique_lock lock{mtx};
-               if (!t0) {
-                  t0 = tnow;
-               }
-               event = &traceEvents.emplace_back();
-            }
-            event->name = name;
-            event->ph = phase;
-            event->ts = std::chrono::duration_cast<std::chrono::microseconds>(tnow - t0.value()).count();
-            event->tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
-            event->id = std::hash<std::string_view>{}(name);
+            trace_event event{};
+            event.name = name;
+            event.ph = phase;
+            event.tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+            event.id = std::hash<std::string_view>{}(name);
             if constexpr (sizeof...(Args) > 0) {
-               std::ignore = glz::write_json(std::forward<Args>(args)..., event->args.str);
+               std::ignore = glz::write_json(std::forward<Args>(args)..., event.args.str);
             }
+            record(std::move(event), tnow);
          }
       }
 
@@ -236,6 +226,19 @@ namespace glz
       duration_scoper scope(const std::string_view name) { return {*this, name}; }
 
       async_scoper async_scope(const std::string_view name) { return {*this, name}; }
+
+     private:
+      // Events are built outside the lock and only appended under it, so other threads, including
+      // clear(), never see or free an event that is still being written.
+      void record(trace_event&& event, const std::chrono::steady_clock::time_point tnow)
+      {
+         std::lock_guard lock{mtx};
+         if (!t0) {
+            t0 = tnow;
+         }
+         event.ts = std::chrono::duration_cast<std::chrono::microseconds>(tnow - *t0).count();
+         traceEvents.emplace_back(std::move(event));
+      }
    };
 
    template <>

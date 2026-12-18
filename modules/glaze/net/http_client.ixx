@@ -3021,8 +3021,11 @@ namespace glz
                   response_buffer.consume(total_needed);
                }
             }
-            else if (!has_content_length && connection_close) {
-               // No Content-Length and not chunked: read until connection close (RFC 7230 §3.3.3)
+            else if (!has_content_length) {
+               // No Content-Length and not chunked: the body runs to the connection close (RFC 9112
+               // 6.3), whether or not the response asked for one. Framing it as empty instead leaves
+               // the body on the socket, and the pool hands that socket to the next request, which
+               // reads those octets as its own status line.
                // Read incrementally to enforce max_response_body_size_ without unbounded allocation
                asio::error_code read_ec;
                while (true) {
@@ -3676,8 +3679,11 @@ namespace glz
                                     std::move(response_headers), connection_close,
                                     std::forward<CompletionHandler>(handler));
          }
-         else if (!has_content_length && connection_close) {
-            // No Content-Length and not chunked: read until connection close (RFC 7230 §3.3.3)
+         else if (!has_content_length) {
+            // No Content-Length and not chunked: the body runs to the connection close (RFC 9112
+            // 6.3), whether or not the response asked for one. Framing it as empty instead leaves the
+            // body on the socket, and the pool hands that socket to the next request, which reads
+            // those octets as its own status line.
             async_read_eof_body(socket_var, buffer, url, use_https, parsed_status->status_code,
                                 std::move(response_headers), std::forward<CompletionHandler>(handler));
          }

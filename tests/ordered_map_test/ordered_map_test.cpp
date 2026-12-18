@@ -831,4 +831,159 @@ suite ordered_map_tests = [] {
 #endif
 };
 
+namespace
+{
+   // Single-pass iterator yielding {n, n} for each integer read from a stream
+   struct stream_pair_iterator
+   {
+      using iterator_category = std::input_iterator_tag;
+      using value_type = std::pair<int, int>;
+      using difference_type = std::ptrdiff_t;
+      using pointer = void;
+      using reference = value_type;
+
+      std::istream_iterator<int> it{};
+
+      value_type operator*() const { return {*it, *it}; }
+      stream_pair_iterator& operator++()
+      {
+         ++it;
+         return *this;
+      }
+      stream_pair_iterator operator++(int)
+      {
+         auto copy = *this;
+         ++it;
+         return copy;
+      }
+      bool operator==(const stream_pair_iterator&) const = default;
+   };
+
+   // Sends every key to one of three home buckets so inserts displace entries along long probe chains
+   struct colliding_hash
+   {
+      size_t operator()(int key) const noexcept { return static_cast<size_t>(key % 3); }
+   };
+}
+
+suite ordered_map_range_insert_tests = [] {
+   "insert_from_single_pass_iterator"_test = [] {
+      std::istringstream in("3 1 2 1");
+      glz::ordered_map<int, int> m;
+      m.insert(stream_pair_iterator{std::istream_iterator<int>(in)}, stream_pair_iterator{});
+      expect(m.size() == 3u);
+      expect(m.begin()->first == 3);
+      expect(m.at(1) == 1 && m.at(2) == 2);
+   };
+};
+
+#if __cpp_exceptions
+namespace
+{
+   inline bool fail_allocation = false;
+
+   template <class T>
+   struct failing_allocator
+   {
+      using value_type = T;
+
+      failing_allocator() = default;
+      template <class U>
+      failing_allocator(const failing_allocator<U>&) noexcept
+      {}
+
+      T* allocate(size_t n)
+      {
+         if (fail_allocation) throw std::bad_alloc{};
+         return std::allocator<T>{}.allocate(n);
+      }
+      void deallocate(T* p, size_t n) noexcept { std::allocator<T>{}.deallocate(p, n); }
+
+      friend bool operator==(const failing_allocator&, const failing_allocator&) = default;
+   };
+
+   inline bool fail_construction = false;
+
+   // Mapped type whose construction and copy throw while fail_construction is set
+   struct fragile
+   {
+      int value = 0;
+
+      fragile()
+      {
+         if (fail_construction) throw std::runtime_error("construction failed");
+      }
+      fragile(int v) : value(v)
+      {
+         if (fail_construction) throw std::runtime_error("construction failed");
+      }
+      fragile(const fragile& other) : value(other.value)
+      {
+         if (fail_construction) throw std::runtime_error("copy failed");
+      }
+      fragile(fragile&&) noexcept = default;
+      fragile& operator=(const fragile&) = default;
+      fragile& operator=(fragile&&) noexcept = default;
+   };
+
+   // Checks that keys [0, inserted) are all found and that failed_key left nothing behind
+   template <class Map>
+   void expect_intact(const Map& m, int inserted, int failed_key)
+   {
+      expect(m.size() == static_cast<size_t>(inserted));
+      for (int key = 0; key < inserted; ++key) {
+         const auto it = m.find(key);
+         expect(it != m.end() && it->first == key) << "key " << key << " lost after failed insert of " << failed_key;
+      }
+      expect(m.find(failed_key) == m.end()) << "failed insert of " << failed_key << " left a bucket entry";
+   }
+}
+
+suite ordered_map_insert_failure_tests = [] {
+   "allocation_failure_leaves_map_unchanged"_test = [] {
+      using map_t =
+         glz::ordered_map<int, int, colliding_hash, std::equal_to<int>, failing_allocator<std::pair<int, int>>>;
+      map_t m;
+      int checked = 0;
+      for (int key = 0; key < 64; ++key) {
+         if (m.size() == m.capacity()) {
+            // The next append has to grow values_, so the allocator failure hits it
+            ++checked;
+            fail_allocation = true;
+            expect(throws([&] { m.insert({key, key}); }));
+            expect(throws([&] { m.try_emplace(key, key); }));
+            expect(throws([&] { m[key]; }));
+            fail_allocation = false;
+            expect_intact(m, key, key);
+         }
+         m.insert({key, key});
+      }
+      expect(checked > 3);
+      expect_intact(m, 64, 64);
+   };
+
+   "value_construction_failure_leaves_map_unchanged"_test = [] {
+      glz::ordered_map<int, fragile, colliding_hash> m;
+      for (int key = 0; key < 48; ++key) {
+         const std::pair<int, fragile> value{key, fragile{key}};
+         fail_construction = true;
+         expect(throws([&] { m.insert(value); }));
+         expect(throws([&] { m.try_emplace(key, key); }));
+         expect(throws([&] { m.insert_or_assign(key, value.second); }));
+         expect(throws([&] { m[key]; }));
+         fail_construction = false;
+         expect_intact(m, key, key);
+
+         m.insert(value);
+      }
+
+      // Erasing every key must find each one's bucket entry
+      for (int key = 0; key < 48; ++key) {
+         expect(m.erase(key) == 1u);
+      }
+      expect(m.empty());
+   };
+};
+#endif
+
 int main() { return 0; }

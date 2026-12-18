@@ -1,6 +1,7 @@
 // Glaze Library
 // For the license information refer to glaze.ixx
 
+import glaze.tests.scratch_directory;
 import glaze.tests.speculation_guard;
 import glaze.msgpack;
 
@@ -456,6 +457,11 @@ struct mp_char_array_rec
    std::array<char, 8> name{};
    int id{};
 };
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede the first suite: ut runs a
+// suite from its constructor, during static initialization.
+const glz_test::scratch_directory scratch{"msgpack_test"};
 
 suite msgpack_char_array_tests = [] {
    "msgpack std::array<char, N> round trips"_test = [] {

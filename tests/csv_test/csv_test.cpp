@@ -10,6 +10,8 @@
 
 import std;
 
+import glaze.tests.scratch_directory;
+
 import glaze.base64;
 
 import glaze.core.meta_fwd;
@@ -151,6 +153,11 @@ struct non_finite_columns
    std::vector<double> d{};
    std::vector<float> f{};
 };
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede the first suite: ut runs a
+// suite from its constructor, during static initialization.
+const glz_test::scratch_directory scratch{"csv_test"};
 
 suite csv_tests = [] {
    "read/write column wise"_test = [] {

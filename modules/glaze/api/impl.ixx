@@ -65,15 +65,24 @@ namespace glz
    {
       UserType user{};
 
-      std::pair<void*, glz::hash_t> get(const sv path) noexcept override { return get_void(user, path); }
+      // Every public entry point clears `error` first, so last_error() reports only the most recent call and a
+      // failed lookup cannot make later ones fail.
+
+      std::pair<void*, glz::hash_t> get(const sv path) noexcept override
+      {
+         error.clear();
+         return get_void(user, path);
+      }
 
       [[nodiscard]] bool contains(const sv path) noexcept override
       {
+         error.clear();
          return seek([&](auto&&) {}, user, path);
       }
 
       bool read(const uint32_t format, const sv path, const sv data) noexcept override
       {
+         error.clear();
          error_ctx pe{};
          bool success;
 
@@ -84,28 +93,37 @@ namespace glz
             success = seek([&](auto&& val) { pe = glz::read<opts{.format = BEVE}>(val, data); }, user, path);
          }
 
-         if (success) {
-            if (pe) {
-               return false;
-            }
-            return true;
+         if (!success) {
+            error = "invalid path";
+            return false;
          }
-         return false;
+         if (pe) {
+            error = format_error(pe, data);
+            return false;
+         }
+         return true;
       }
 
       bool write(const uint32_t format, const sv path, std::string& data) noexcept override
       {
+         error.clear();
          // TODO: Support write errors when seeking
+         bool success;
          if (format == JSON) {
-            return seek([&](auto&& val) { std::ignore = glz::write_json(val, data); }, user, path);
+            success = seek([&](auto&& val) { std::ignore = glz::write_json(val, data); }, user, path);
          }
          else {
-            return seek([&](auto&& val) { std::ignore = glz::write_beve(val, data); }, user, path);
+            success = seek([&](auto&& val) { std::ignore = glz::write_beve(val, data); }, user, path);
          }
+         if (!success) {
+            error = "invalid path";
+         }
+         return success;
       }
 
       std::unique_ptr<void, void (*)(void*)> get_fn(const sv path, const glz::hash_t type_hash) noexcept override
       {
+         error.clear();
          return get_void_fn(user, path, type_hash);
       }
 
@@ -132,6 +150,7 @@ namespace glz
 
       bool caller(const sv path, const glz::hash_t type_hash, void*& ret, std::span<void*> args) noexcept override
       {
+         error.clear();
          auto p = parent_last_json_ptrs(path);
          const auto parent_ptr = p.first;
          const auto last_ptr = p.second;

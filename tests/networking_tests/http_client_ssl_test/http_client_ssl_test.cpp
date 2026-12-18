@@ -5,6 +5,8 @@
 
 import std;
 
+import glaze.tests.scratch_directory;
+
 import glaze.json.read;
 import glaze.net.http_client;
 import glaze.net.http_router;
@@ -371,6 +373,12 @@ class TestHTTPSServer
       });
    }
 };
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede g_server, which writes its
+// certificates during static initialization, and the first suite, which ut runs from
+// its constructor.
+const glz_test::scratch_directory scratch{"http_client_ssl_test"};
 
 // Global test server - initialized before tests run
 static TestHTTPSServer g_server;

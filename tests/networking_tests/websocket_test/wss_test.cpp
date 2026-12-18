@@ -11,6 +11,8 @@
 
 import std;
 
+import glaze.tests.scratch_directory;
+
 import glaze.net.http;
 import glaze.net.http_server;
 import glaze.net.websocket_client;
@@ -37,10 +39,8 @@ using namespace ut;
 using namespace glz;
 
 // Certificate generation for testing
-// Note: Certificates (wss_test_cert.pem, wss_test_key.pem) are intentionally
-// left in the working directory for reuse across test runs to avoid the
-// overhead of RSA key generation on each run. Delete them manually to force
-// regeneration.
+// Certificates (wss_test_cert.pem, wss_test_key.pem) are generated once per run
+// into the scratch directory and shared by every test in the process.
 namespace
 {
    EVP_PKEY* generate_rsa_key(int bits = 2048)
@@ -209,6 +209,11 @@ namespace
 
    void require_tls13(asio::ssl::context& ctx) { SSL_CTX_set_min_proto_version(ctx.native_handle(), TLS1_3_VERSION); }
 } // namespace
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede the first suite: ut runs a
+// suite from its constructor, during static initialization.
+const glz_test::scratch_directory scratch{"wss_test"};
 
 suite wss_client_tests = [] {
    "websocket_client_wss_connection_attempt"_test = [] {

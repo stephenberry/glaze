@@ -28,6 +28,11 @@ namespace glz
    ///   buf.value().resize(100);
    ///   // ... use buffer ...
    ///   // buffer automatically returned when buf goes out of scope
+   ///
+   /// Lifetime: the pool must outlive every scoped_buffer it hands out. A scoped_buffer keeps a
+   /// plain pointer to its pool (no reference counting, for speed and simplicity) and returns its
+   /// buffer through it on destruction, so destroying the pool while a buffer is still borrowed is
+   /// undefined behavior. Destroy or reset all scoped_buffers before the pool.
    export class buffer_pool final
    {
      private:
@@ -37,7 +42,8 @@ namespace glz
       size_t max_buffer_size_;
 
      public:
-      /// RAII handle for borrowed buffer - automatically returns to pool on destruction
+      /// RAII handle for borrowed buffer - automatically returns to pool on destruction.
+      /// Must not outlive the buffer_pool that created it.
       class scoped_buffer final
       {
          friend class buffer_pool;
@@ -115,7 +121,8 @@ namespace glz
       ~buffer_pool() = default;
 
       /// Borrow a buffer from the pool (thread-safe)
-      /// The returned scoped_buffer automatically returns the buffer to the pool on destruction
+      /// The returned scoped_buffer automatically returns the buffer to the pool on destruction,
+      /// and must be destroyed before this pool.
       [[nodiscard]] scoped_buffer borrow()
       {
          std::unique_ptr<std::string> buf;

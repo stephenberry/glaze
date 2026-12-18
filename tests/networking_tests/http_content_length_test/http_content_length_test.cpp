@@ -17,6 +17,9 @@
 //      connection is left at the start of the next response, up to a cap past which the
 //      reply is refused. 101 Switching Protocols is final, and its connection is never
 //      pooled, nor is an HTTP/1.0 one that did not opt into keep-alive.
+//   5. A response that declares no body length at all - no Content-Length, no chunked
+//      Transfer-Encoding - has a body that runs to the connection close (RFC 9112 6.3),
+//      whether or not it also said Connection: close.
 
 #include "glaze/ext/asio_include.hpp"
 
@@ -148,6 +151,17 @@ static const std::string padded_content_length_response =
    "\r\n"
    "ABC";
 
+// Neither Content-Length nor Transfer-Encoding, and no Connection: close either. RFC 9112
+// 6.3 frames the body of such a response by the connection close regardless, so these
+// octets are the body. Framing it as empty instead returns a successful 200 that dropped
+// the body and leaves those octets unread on a socket that goes back to the pool, where
+// the next request to the same origin reads them as its own status line and headers.
+static const std::string undeclared_length_response =
+   "HTTP/1.1 200 OK\r\n"
+   "Content-Type: text/plain\r\n"
+   "\r\n"
+   "ABC";
+
 suite content_length_framing = [] {
    "async_body_clamped_to_content_length"_test = [] {
       uint16_t port = 0;
@@ -207,6 +221,45 @@ suite content_length_framing = [] {
       server.join();
 
       expect(!result.has_value()) << "sync: a truncated Content-Length response must be an error, not a short body";
+   };
+};
+
+// A body with no declared length is the one framing the client cannot shorten by reading
+// less: there is no field to compare against, so anything left on the socket is lost body
+// and the socket is desynchronised for whoever draws it next.
+suite undeclared_body_length = [] {
+   "sync_undeclared_length_body_runs_to_close"_test = [] {
+      uint16_t port = 0;
+      auto server = start_raw_server(port, undeclared_length_response);
+
+      glz::http_client client;
+      auto result = client.get("http://127.0.0.1:" + std::to_string(port) + "/");
+
+      server.join();
+
+      expect(result.has_value());
+      if (result) {
+         expect(result->status_code == 200);
+         expect(result->response_body == "ABC")
+            << "sync body with no declared length must run to the close, got: " << result->response_body;
+      }
+   };
+
+   "async_undeclared_length_body_runs_to_close"_test = [] {
+      uint16_t port = 0;
+      auto server = start_raw_server(port, undeclared_length_response);
+
+      glz::http_client client;
+      auto result = client.get_async("http://127.0.0.1:" + std::to_string(port) + "/", {}).get();
+
+      server.join();
+
+      expect(result.has_value());
+      if (result) {
+         expect(result->status_code == 200);
+         expect(result->response_body == "ABC")
+            << "async body with no declared length must run to the close, got: " << result->response_body;
+      }
    };
 };
 

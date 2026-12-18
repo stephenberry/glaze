@@ -71,7 +71,44 @@ suite flat_map_construction_tests = [] {
    };
 };
 
+namespace
+{
+   // Single-pass iterator yielding {n, n} for each integer read from a stream
+   struct stream_pair_iterator
+   {
+      using iterator_category = std::input_iterator_tag;
+      using value_type = std::pair<int, int>;
+      using difference_type = std::ptrdiff_t;
+      using pointer = void;
+      using reference = value_type;
+
+      std::istream_iterator<int> it{};
+
+      value_type operator*() const { return {*it, *it}; }
+      stream_pair_iterator& operator++()
+      {
+         ++it;
+         return *this;
+      }
+      stream_pair_iterator operator++(int)
+      {
+         auto copy = *this;
+         ++it;
+         return copy;
+      }
+      bool operator==(const stream_pair_iterator&) const = default;
+   };
+}
+
 suite flat_map_modifier_tests = [] {
+   "range insert consumes a single-pass iterator"_test = [] {
+      std::istringstream in("3 1 2 1");
+      glz::flat_map<int, int> map{};
+      map.insert(stream_pair_iterator{std::istream_iterator<int>(in)}, stream_pair_iterator{});
+      expect(map.size() == 3) << "every element of the stream must be inserted";
+      expect(map.at(1) == 1 && map.at(2) == 2 && map.at(3) == 3);
+   };
+
    "insert reports whether the key was new"_test = [] {
       glz::flat_map<std::string, int> map{};
 

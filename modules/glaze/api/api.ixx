@@ -21,6 +21,7 @@ import std;
 import glaze.api.std.string;
 
 import glaze.core.context;
+import glaze.core.meta;
 import glaze.core.opts;
 
 import glaze.util.expected;
@@ -83,8 +84,11 @@ namespace glz
       {
          static constexpr auto type_hash = glz::hash<T>();
          auto p = this->get(path);
-         if (p.first && p.second == type_hash) {
-            return static_cast<T*>(p.first);
+         if (p.first) {
+            if (p.second == type_hash) {
+               return static_cast<T*>(p.first);
+            }
+            error = "mismatching types, requested: " + std::string(glz::name_v<T>);
          }
          return nullptr;
       }

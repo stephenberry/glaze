@@ -9,6 +9,8 @@
 
 import std;
 
+import glaze.tests.scratch_directory;
+
 import glaze.json.read;
 import glaze.net.http_client;
 import glaze.net.http_router;
@@ -545,6 +547,11 @@ bool file_exists(const std::string& filename)
 }
 
 bool certificates_exist() { return file_exists("test_cert.pem") && file_exists("test_key.pem"); }
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede the first suite: ut runs a
+// suite from its constructor, during static initialization.
+const glz_test::scratch_directory scratch{"https_test"};
 
 // Test suites (unchanged)
 suite certificate_tests = [] {

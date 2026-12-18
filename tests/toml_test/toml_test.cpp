@@ -3,6 +3,8 @@
 
 import std;
 
+import glaze.tests.scratch_directory;
+
 import glaze.toml;
 import glaze.toml.skip;
 import glaze;
@@ -413,6 +415,11 @@ struct glz::meta<config_with_enums>
    static constexpr auto value =
       object("name", &T::name, "color", &T::color, "status", &T::status, "priority", &T::priority);
 };
+
+// Relative scratch paths in this file resolve inside a private directory rather than
+// wherever the binary was launched from. This must precede the first suite: ut runs a
+// suite from its constructor, during static initialization.
+const glz_test::scratch_directory scratch{"toml_test"};
 
 suite starter = [] {
    "write to a C array reports the byte count or the overflow"_test = [] {
