@@ -719,6 +719,49 @@ suite ordered_small_map_tests = [] {
       expect(map.contains("15"));
    };
 
+   // Erasing down into the linear range leaves the bloom filter in place, so the keys inserted
+   // from there have to reach it. The insert fast path above the threshold reads a key the filter
+   // does not hold as certainly new and appends it a second time.
+   "insert_after_erase_below_threshold_keeps_keys_unique"_test = [] {
+      glz::ordered_small_map<int> map;
+
+      for (int i = 0; i < 20; ++i) {
+         map.insert({"k" + std::to_string(i), i});
+      }
+      expect(map.contains("k0")); // builds the index and the bloom filter
+
+      for (int i = 19; i >= 4; --i) {
+         map.erase("k" + std::to_string(i));
+      }
+      expect(map.size() == 4);
+
+      for (int i = 0; i < 16; ++i) {
+         map.insert({"n" + std::to_string(i), i});
+      }
+      expect(map.size() == 20);
+
+      for (int i = 0; i < 16; ++i) {
+         const auto result = map.insert({"n" + std::to_string(i), 1000 + i});
+         expect(!result.second) << "re-inserting a present key must not insert\n";
+         expect(result.first->second == i) << "the existing entry must be returned\n";
+      }
+      expect(map.size() == 20) << "re-inserting a present key must not grow the map\n";
+
+      int repeated = 0;
+      for (const auto& entry : map) {
+         int matches = 0;
+         for (const auto& other : map) {
+            if (other.first == entry.first) {
+               ++matches;
+            }
+         }
+         if (matches != 1) {
+            ++repeated;
+         }
+      }
+      expect(repeated == 0) << "a key was stored more than once\n";
+   };
+
    "reserve_preserves_index"_test = [] {
       glz::ordered_small_map<int> map;
 
