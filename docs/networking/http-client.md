@@ -40,6 +40,7 @@ int main() {
 - **JSON Support**: Built-in JSON serialization for POST requests
 - **Thread-Safe**: Multiple threads can safely use the same client instance
 - **Error Handling**: Uses `std::expected` for clean error handling
+- **IPv6**: A URL can name its host as a bracketed IPv6 literal, as in `http://[::1]:8080/path`
 
 ## HTTPS Trust Store Configuration
 
@@ -469,7 +470,9 @@ A streamed response ends where its framing says it does:
 -   `Transfer-Encoding: chunked`: the stream ends after the terminal chunk and its trailer section; the connection is reusable.
 -   Neither: the body runs until the peer closes the connection, and the socket is not reusable afterwards. An HTTP/1.0 response that did not ask for `Connection: keep-alive` is single-use for the same reason (RFC 9112 9.3).
 
-A peer that closes before the last declared byte has sent an incomplete message (RFC 9112 8); `on_error` reports it rather than letting a truncated download pass for a complete one.
+A peer that closes before the last declared byte, or before the terminal chunk of a chunked body, has sent an incomplete message (RFC 9112 8); `on_error` reports it rather than letting a truncated download pass for a complete one.
+
+Each stream ends once: whatever ends it, `on_error` is called at most once and `on_disconnect` exactly once.
 
 A response carrying `Content-Length` fields that disagree frames no body at all (RFC 9112 6.3) and is refused with `glz::http_client_error::unframed_response` rather than framed by a guess.
 

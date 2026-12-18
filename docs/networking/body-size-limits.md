@@ -62,5 +62,17 @@ The limit is enforced in all non-streaming response paths:
 
 - **Content-Length responses** — checked before the body is read, avoiding allocation entirely.
 - **Chunked responses** — checked before each chunk is read, capping accumulated size.
+- **Close-delimited responses** (no `Content-Length`, not chunked) — checked as the body arrives, including bytes that came with the headers.
 
 The streaming API (`stream_request_v2`) delivers data via callbacks and does not accumulate a body internally, so this limit does not apply. Use the existing `max_buffer_size` parameter in `stream_request_params_v2` to control internal buffer growth for streaming connections.
+
+## Client: `max_response_header_size`
+
+Limits the size of a response's status line and headers. A response whose header section has not ended within the limit returns `glz::http_client_error::response_headers_too_large`, so a server that never ends its headers cannot grow the client's buffer without bound. Each interim (`1xx`) response is held to the limit too. It applies to the synchronous, asynchronous and streaming paths; on a stream, `on_error` reports it.
+
+```cpp
+glz::http_client client;
+client.max_response_header_size(16 * 1024); // 16 KB limit
+```
+
+Set to `0` for no limit. Default: `glz::http_default_max_response_header_size` (64 KB, matching the server's request header limit).
