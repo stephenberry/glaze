@@ -598,9 +598,25 @@ namespace glz
       }
 
       // Get remote endpoint information
-      std::string remote_address() const override { return remote_endpoint_.address().to_string(); }
+      std::string remote_address() const override
+      {
+         if constexpr (requires { remote_endpoint_.address; }) {
+            return remote_endpoint_.address().to_string();
+         }
+         else {
+            return {};
+         }
+      }
 
-      uint16_t remote_port() const override { return remote_endpoint_.port(); }
+      uint16_t remote_port() const override
+      {
+         if constexpr (requires { remote_endpoint_.address; }) {
+            return remote_endpoint_.port();
+         }
+         else {
+            return {};
+         }
+      }
 
       // Set user data
       void set_user_data(std::shared_ptr<void> data) override { user_data_ = data; }
@@ -1334,7 +1350,7 @@ namespace glz
             std::lock_guard<std::mutex> lock(socket_op_mutex_);
             if (socket_) {
                asio::error_code ec;
-               socket_->lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_send, ec);
+               socket_->lowest_layer().shutdown(SocketType::lowest_layer_type::shutdown_send, ec);
                // Ignore shutdown errors - socket may already be closed
             }
          }
@@ -1578,7 +1594,7 @@ namespace glz
       bool handshake_complete_{false};
       std::atomic<bool> closed_{false};
       std::shared_ptr<void> user_data_;
-      asio::ip::tcp::endpoint remote_endpoint_;
+      SocketType::lowest_layer_type::endpoint_type remote_endpoint_;
       bool client_mode_{false}; // For client-side connections (requires masking)
 
       // Write queue for serializing outgoing frames (prevents interleaved writes)
