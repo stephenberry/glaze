@@ -14277,7 +14277,7 @@ suite issue_3160_tests = [] {
       const yaml_control_string_t value{std::string(200, '\x01')};
       std::array<char, 700> small{};
       expect(glz::write<yaml_escape_opts{{.format = glz::YAML}}>(value, small).ec == glz::error_code::buffer_overflow);
-      std::array<char, 805> exact{}; // "s: " plus the escaped string, but no room to spare
+      std::array<char, 805> exact{}; // passed the old size check, one byte short of the output
       expect(glz::write<yaml_escape_opts{{.format = glz::YAML}}>(value, exact).ec == glz::error_code::buffer_overflow);
    };
 
