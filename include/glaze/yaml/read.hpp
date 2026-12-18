@@ -6,7 +6,10 @@
 #include <cctype>
 #include <charconv>
 #include <concepts>
+#include <limits>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include "glaze/core/chrono.hpp"
 #include "glaze/core/common.hpp"
@@ -1975,6 +1978,107 @@ namespace glz
          return false;
       }
 
+      // `digits` without its '_' separators. The result views `storage` only when there are any.
+      [[nodiscard]] inline std::string_view strip_digit_separators(std::string_view digits, std::string& storage)
+      {
+         if (digits.find('_') == std::string_view::npos) {
+            return digits;
+         }
+         storage.clear();
+         storage.reserve(digits.size());
+         for (const char c : digits) {
+            if (c != '_') {
+               storage.push_back(c);
+            }
+         }
+         return storage;
+      }
+
+      // An integer written with a base prefix, YAML 1.1 style: [-+]?0x..., [-+]?0o... or [-+]?0b...
+      struct base_prefixed_integer
+      {
+         bool negative{};
+         int base{};
+         std::string_view digits{}; // after the prefix, '_' separators still in place
+      };
+
+      [[nodiscard]] inline constexpr std::optional<base_prefixed_integer> split_base_prefix(
+         std::string_view str) noexcept
+      {
+         bool negative = false;
+         if (!str.empty() && (str.front() == '+' || str.front() == '-')) {
+            negative = (str.front() == '-');
+            str.remove_prefix(1);
+         }
+         if (str.size() < 2 || str[0] != '0') {
+            return std::nullopt;
+         }
+         int base{};
+         switch (str[1]) {
+         case 'x':
+         case 'X':
+            base = 16;
+            break;
+         case 'o':
+         case 'O':
+            base = 8;
+            break;
+         case 'b':
+         case 'B':
+            base = 2;
+            break;
+         default:
+            return std::nullopt;
+         }
+         return base_prefixed_integer{negative, base, str.substr(2)};
+      }
+
+      // The magnitude of `number`, which must consist of nothing but its digits: a partial parse such
+      // as `0x1G` or `0b1012` is not a number.
+      template <std::unsigned_integral U>
+      [[nodiscard]] inline std::optional<U> parse_base_prefixed_magnitude(const base_prefixed_integer& number)
+      {
+         std::string storage;
+         const auto digits = strip_digit_separators(number.digits, storage);
+         const auto* const last = digits.data() + digits.size();
+         U magnitude{};
+         const auto [ptr, ec] = std::from_chars(digits.data(), last, magnitude, number.base);
+         if (ec != std::errc{} || ptr != last) {
+            return std::nullopt;
+         }
+         return magnitude;
+      }
+
+      // Reads `number` into `value`, applying its sign to the magnitude so that the most negative
+      // value of a signed type, whose magnitude the type cannot hold, is still reachable.
+      template <std::integral V>
+      [[nodiscard]] inline bool parse_base_prefixed_integer(const base_prefixed_integer& number, V& value)
+      {
+         using U = std::make_unsigned_t<V>;
+         const auto magnitude = parse_base_prefixed_magnitude<U>(number);
+         if (!magnitude) {
+            return false;
+         }
+         constexpr U max_positive = static_cast<U>((std::numeric_limits<V>::max)());
+         if (!number.negative) {
+            if (*magnitude > max_positive) {
+               return false;
+            }
+            value = static_cast<V>(*magnitude);
+            return true;
+         }
+         if constexpr (std::is_unsigned_v<V>) {
+            return false; // as for a decimal, an unsigned target takes no sign
+         }
+         else {
+            if (*magnitude > max_positive + U{1}) {
+               return false;
+            }
+            value = static_cast<V>(U{0} - *magnitude); // two's complement, defined since C++20
+            return true;
+         }
+      }
+
    } // namespace yaml
 
    // String types
@@ -2234,135 +2338,29 @@ namespace glz
             return;
          }
 
-         // Handle hex, octal, binary
-         if constexpr (std::integral<std::remove_cvref_t<T>>) {
-            if (num_str.size() > 2 && num_str[0] == '0') {
-               int base = 10;
-               size_t offset = 0;
-
-               if (num_str[1] == 'x' || num_str[1] == 'X') {
-                  base = 16;
-                  offset = 2;
-               }
-               else if (num_str[1] == 'o' || num_str[1] == 'O') {
-                  base = 8;
-                  offset = 2;
-               }
-               else if (num_str[1] == 'b' || num_str[1] == 'B') {
-                  base = 2;
-                  offset = 2;
-               }
-
-               if (base != 10) {
-                  const auto digits = num_str.substr(offset);
-                  const bool has_underscores = (digits.find('_') != std::string_view::npos);
-
-                  std::string clean_storage;
-                  std::string_view clean_view;
-
-                  if (has_underscores) {
-                     clean_storage.reserve(digits.size());
-                     for (char c : digits) {
-                        if (c != '_') {
-                           clean_storage.push_back(c);
-                        }
-                     }
-                     clean_view = clean_storage;
-                  }
-                  else {
-                     clean_view = digits;
-                  }
-
-                  auto [ptr, ec] =
-                     std::from_chars(clean_view.data(), clean_view.data() + clean_view.size(), value, base);
-                  if (ec != std::errc{}) {
-                     ctx.error = error_code::parse_number_failure;
-                  }
-                  finalize();
-                  return;
+         // Hex, octal and binary, each optionally signed.
+         if (const auto prefixed = yaml::split_base_prefix(num_str)) {
+            if constexpr (std::integral<std::remove_cvref_t<T>>) {
+               if (!yaml::parse_base_prefixed_integer(*prefixed, value)) {
+                  ctx.error = error_code::parse_number_failure;
                }
             }
+            else {
+               const auto magnitude = yaml::parse_base_prefixed_magnitude<uint64_t>(*prefixed);
+               if (magnitude) {
+                  const auto as_float = static_cast<std::remove_cvref_t<T>>(*magnitude);
+                  value = prefixed->negative ? -as_float : as_float;
+               }
+               else {
+                  ctx.error = error_code::parse_number_failure;
+               }
+            }
+            finalize();
+            return;
          }
-         else if constexpr (std::floating_point<std::remove_cvref_t<T>>) {
-            bool negative = false;
-            std::string_view digits = num_str;
-
-            if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
-               negative = (digits.front() == '-');
-               digits.remove_prefix(1);
-            }
-
-            if (digits.size() > 2 && digits[0] == '0') {
-               int base = 10;
-               size_t offset = 0;
-
-               if (digits[1] == 'x' || digits[1] == 'X') {
-                  base = 16;
-                  offset = 2;
-               }
-               else if (digits[1] == 'o' || digits[1] == 'O') {
-                  base = 8;
-                  offset = 2;
-               }
-               else if (digits[1] == 'b' || digits[1] == 'B') {
-                  base = 2;
-                  offset = 2;
-               }
-
-               if (base != 10) {
-                  auto raw_digits = digits.substr(offset);
-                  const bool has_underscores = (raw_digits.find('_') != std::string_view::npos);
-
-                  std::string clean_storage;
-                  std::string_view clean_view;
-                  if (has_underscores) {
-                     clean_storage.reserve(raw_digits.size());
-                     for (char c : raw_digits) {
-                        if (c != '_') {
-                           clean_storage.push_back(c);
-                        }
-                     }
-                     clean_view = clean_storage;
-                  }
-                  else {
-                     clean_view = raw_digits;
-                  }
-
-                  uint64_t parsed_int{};
-                  auto [ptr, ec] =
-                     std::from_chars(clean_view.data(), clean_view.data() + clean_view.size(), parsed_int, base);
-                  if (ec != std::errc{} || ptr != (clean_view.data() + clean_view.size())) {
-                     ctx.error = error_code::parse_number_failure;
-                     finalize();
-                     return;
-                  }
-
-                  const auto as_float = static_cast<std::remove_cvref_t<T>>(parsed_int);
-                  value = negative ? -as_float : as_float;
-                  finalize();
-                  return;
-               }
-            }
-         }
-
-         // Standard number parsing - only allocate if underscores present
-         const bool has_underscores = (num_str.find('_') != std::string_view::npos);
 
          std::string clean_storage;
-         std::string_view clean_view;
-
-         if (has_underscores) {
-            clean_storage.reserve(num_str.size());
-            for (char c : num_str) {
-               if (c != '_') {
-                  clean_storage.push_back(c);
-               }
-            }
-            clean_view = clean_storage;
-         }
-         else {
-            clean_view = num_str;
-         }
+         const std::string_view clean_view = yaml::strip_digit_separators(num_str, clean_storage);
 
          // YAML allows leading '+' for positive numbers, but C++ from_chars doesn't
          // Strip leading '+' if present
@@ -4300,8 +4298,10 @@ namespace glz
          if (*it == '[') {
             // Flow sequence
             ++it; // Skip '['
-            // Skip whitespace and newlines (YAML allows multi-line flow sequences)
-            yaml::skip_ws_and_newlines(it, end);
+            // Whitespace, line breaks and comments may separate the elements and brackets.
+            yaml::skip_flow_ws_and_newlines(ctx, it, end);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
 
             for_each<N>([&]<size_t I>() {
                if (bool(ctx.error)) [[unlikely]]
@@ -4320,7 +4320,9 @@ namespace glz
                      return;
                   }
                   ++it; // Skip ','
-                  yaml::skip_ws_and_newlines(it, end);
+                  yaml::skip_flow_ws_and_newlines(ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]]
+                     return;
                }
 
                if constexpr (is_std_tuple<T>) {
@@ -4336,8 +4338,10 @@ namespace glz
                   using element_t = std::decay_t<decltype(glz::get<I>(value))>;
                   from<YAML, element_t>::template op<yaml::flow_context_on<Opts>()>(glz::get<I>(value), ctx, it, end);
                }
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
 
-               yaml::skip_ws_and_newlines(it, end);
+               yaml::skip_flow_ws_and_newlines(ctx, it, end);
             });
 
             if (bool(ctx.error)) [[unlikely]]
@@ -4708,8 +4712,9 @@ namespace glz
          if (*it == '{' && !treat_as_block_mapping) {
             // Flow mapping
             ++it;
-            // Skip whitespace and newlines after opening brace
-            yaml::skip_ws_and_newlines(it, end);
+            yaml::skip_flow_ws_and_newlines(ctx, it, end);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
 
             if (it != end && *it == '}') {
                ++it;
@@ -4721,8 +4726,10 @@ namespace glz
             }
 
             while (it != end) {
-               // Skip whitespace and newlines at start of each iteration
-               yaml::skip_ws_and_newlines(it, end);
+               // Whitespace, line breaks and comments may precede an entry or the closing brace.
+               yaml::skip_flow_ws_and_newlines(ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
 
                if (it != end && *it == '}') {
                   ++it;
@@ -4838,8 +4845,7 @@ namespace glz
                      break;
                   }
 
-                  ++it; // skip comma
-                  yaml::skip_ws_and_newlines(it, end);
+                  ++it; // skip comma; the loop skips what follows it
                   continue;
                }
 
@@ -4869,8 +4875,7 @@ namespace glz
                      break;
                   }
 
-                  ++it; // skip comma
-                  yaml::skip_ws_and_newlines(it, end);
+                  ++it; // skip comma; the loop skips what follows it
                   continue;
                }
 
@@ -4882,7 +4887,11 @@ namespace glz
 
                value.emplace(std::move(key), std::move(val));
 
-               yaml::skip_inline_ws(it, end);
+               // Whitespace, line breaks and comments may separate the value from the comma or
+               // closing brace that follows it.
+               yaml::skip_flow_ws_and_newlines(ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
 
                if (it != end && *it == '}') {
                   ++it;
@@ -4892,28 +4901,7 @@ namespace glz
                   break;
                }
                else if (it != end && *it == ',') {
-                  ++it;
-                  // Skip whitespace and newlines after comma
-                  yaml::skip_ws_and_newlines(it, end);
-               }
-               else if (it != end && (*it == '\n' || *it == '\r')) {
-                  // Newlines may precede either the closing brace or the
-                  // separator comma for the next entry.
-                  yaml::skip_ws_and_newlines(it, end);
-                  if (it != end && *it == '}') {
-                     ++it;
-                     yaml::validate_flow_node_adjacent_tail(ctx, it, end);
-                     if (bool(ctx.error)) [[unlikely]]
-                        return;
-                     break;
-                  }
-                  if (it != end && *it == ',') {
-                     ++it;
-                     yaml::skip_ws_and_newlines(it, end);
-                     continue;
-                  }
-                  ctx.error = error_code::syntax_error;
-                  return;
+                  ++it; // the loop skips what follows the comma
                }
                else {
                   ctx.error = error_code::syntax_error;
