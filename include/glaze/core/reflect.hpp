@@ -313,9 +313,29 @@ namespace glz
 
       static constexpr auto size = tuple_size_v<decltype(values)>;
 
+      // A static member function rather than for_each with a lambda: MSVC can give the lambdas of different
+      // reflect<T> specializations the same identity, and for_each, being templated on the lambda's type, then
+      // fills one type's keys from another's (seen as a failed round trip in an MSVC Debug build). Folds are
+      // chunked to stay within clang's fold limit (see fold_chunk_size).
+      template <size_t Begin, size_t End>
+      static constexpr void fill_keys(std::array<sv, size>& res)
+      {
+         constexpr size_t count = End - Begin;
+         if constexpr (count <= fold_chunk_size) {
+            [&]<size_t... I>(std::index_sequence<I...>) { //
+               ((res[Begin + I] = get_key_element<T, value_indices[Begin + I]>()), ...);
+            }(std::make_index_sequence<count>{});
+         }
+         else {
+            constexpr size_t middle = Begin + count / 2;
+            fill_keys<Begin, middle>(res);
+            fill_keys<middle, End>(res);
+         }
+      }
+
       static constexpr auto keys = [] {
          std::array<sv, size> res{};
-         for_each<size>([&]<size_t I>() { res[I] = get_key_element<T, value_indices[I]>(); });
+         fill_keys<0, size>(res);
          return res;
       }();
       static_assert(keys_are_unique(keys), "glz::meta contains a duplicate key");
