@@ -1497,6 +1497,142 @@ suite yaml_tuple_tests = [] {
    };
 };
 
+struct yaml_tuple_member_t
+{
+   std::tuple<int, std::string> t{1, "x"};
+   std::vector<std::tuple<int, int>> v{{1, 2}, {3, 4}};
+   std::map<std::string, std::tuple<int, int>> m{{"k", {5, 6}}};
+};
+
+struct yaml_meta_array_t
+{
+   int a{};
+   std::string b{};
+};
+
+template <>
+struct glz::meta<yaml_meta_array_t>
+{
+   using T = yaml_meta_array_t;
+   static constexpr auto value = glz::array(&T::a, &T::b);
+};
+
+// Issue #3162: a tuple is a block sequence wherever it appears, laid out as a std::vector is.
+suite yaml_tuple_layout_tests = [] {
+   "a tuple member, a vector of tuples and a map of tuples"_test = [] {
+      const auto yaml = glz::write_yaml(yaml_tuple_member_t{});
+      expect(yaml.has_value());
+      expect(yaml.value() == R"(t:
+  - 1
+  - x
+v:
+  -
+    - 1
+    - 2
+  -
+    - 3
+    - 4
+m:
+  k:
+    - 5
+    - 6
+)") << yaml.value();
+
+      yaml_tuple_member_t parsed{};
+      parsed.t = {};
+      parsed.v.clear();
+      parsed.m.clear();
+      const auto ec = glz::read_yaml(parsed, yaml.value());
+      expect(!ec) << glz::format_error(ec, yaml.value());
+      expect(parsed.t == yaml_tuple_member_t{}.t);
+      expect(parsed.v == yaml_tuple_member_t{}.v);
+      expect(parsed.m == yaml_tuple_member_t{}.m);
+   };
+
+   "a tuple nested in a tuple"_test = [] {
+      const std::tuple<std::tuple<int, int>, int, std::vector<int>> value{{1, 2}, 3, {4, 5}};
+      const auto yaml = glz::write_yaml(value);
+      expect(yaml.has_value());
+      expect(yaml.value() == "-\n  - 1\n  - 2\n- 3\n-\n  - 4\n  - 5\n") << yaml.value();
+      std::remove_const_t<decltype(value)> parsed{};
+      const auto ec = glz::read_yaml(parsed, yaml.value());
+      expect(!ec) << glz::format_error(ec, yaml.value());
+      expect(parsed == value);
+   };
+
+   "a tuple holding an object"_test = [] {
+      const std::tuple<std::map<std::string, int>, int> value{{{"a", 1}, {"b", 2}}, 3};
+      const auto yaml = glz::write_yaml(value);
+      expect(yaml.has_value());
+      expect(yaml.value() == "-\n  a: 1\n  b: 2\n- 3\n") << yaml.value();
+      std::remove_const_t<decltype(value)> parsed{};
+      const auto ec = glz::read_yaml(parsed, yaml.value());
+      expect(!ec) << glz::format_error(ec, yaml.value());
+      expect(parsed == value);
+   };
+
+   "glz::tuple and a glz::meta array are laid out the same way"_test = [] {
+      const std::map<std::string, yaml_meta_array_t> by_meta{{"k", {7, "y"}}};
+      const auto meta_yaml = glz::write_yaml(by_meta);
+      expect(meta_yaml.has_value());
+      expect(meta_yaml.value() == "k:\n  - 7\n  - y\n") << meta_yaml.value();
+      std::map<std::string, yaml_meta_array_t> parsed{};
+      const auto ec = glz::read_yaml(parsed, meta_yaml.value());
+      expect(!ec) << glz::format_error(ec, meta_yaml.value());
+      expect(parsed["k"].a == 7 && parsed["k"].b == "y");
+
+      const std::vector<glz::tuple<int, int>> by_glz{{1, 2}};
+      const auto glz_yaml = glz::write_yaml(by_glz);
+      expect(glz_yaml.has_value());
+      expect(glz_yaml.value() == "-\n  - 1\n  - 2\n") << glz_yaml.value();
+   };
+
+   "a tuple holding a struct round trips in compact form"_test = [] {
+      const auto yaml = glz::write_yaml(std::tuple<std::map<std::string, int>, int>{{{"a", 1}}, 2});
+      expect(yaml.has_value() && yaml.value() == "-\n  a: 1\n- 2\n") << yaml.value_or("");
+
+      struct item_t
+      {
+         int x{};
+         std::string y{};
+      };
+      const std::tuple<item_t, int> with_struct{{3, "w"}, 4};
+      const auto struct_yaml = glz::write_yaml(with_struct);
+      expect(struct_yaml.has_value());
+      expect(struct_yaml.value() == "- x: 3\n  y: w\n- 4\n") << struct_yaml.value();
+      std::tuple<item_t, int> parsed{};
+      const auto ec = glz::read_yaml(parsed, struct_yaml.value());
+      expect(!ec) << glz::format_error(ec, struct_yaml.value());
+      expect(std::get<0>(parsed).x == 3 && std::get<0>(parsed).y == "w" && std::get<1>(parsed) == 4);
+   };
+
+   "a block tuple reads comments between items and rejects extra items"_test = [] {
+      std::tuple<int, std::string> t{};
+      const std::string_view with_comments = "# lead\n- 1 # one\n\n# between\n- two\n";
+      auto ec = glz::read_yaml(t, with_comments);
+      expect(!ec) << glz::format_error(ec, with_comments);
+      expect(t == std::tuple<int, std::string>{1, "two"});
+
+      const std::string_view too_many = "- 1\n- two\n- 3\n";
+      ec = glz::read_yaml(t, too_many);
+      expect(ec == glz::error_code::exceeded_static_array_size) << glz::format_error(ec, too_many);
+   };
+
+   "a tuple respects indent_width"_test = [] {
+      const std::map<std::string, std::tuple<int, std::tuple<int, int>>> value{{"k", {1, {2, 3}}}};
+      std::string yaml;
+      expect(!glz::write<glz::yaml::yaml_opts{.indent_width = 4}>(value, yaml));
+      expect(yaml == "k:\n    -   1\n    -\n        -   2\n        -   3\n") << yaml;
+   };
+
+   "flow style is unchanged"_test = [] {
+      const yaml_tuple_member_t value{};
+      std::string yaml;
+      expect(!glz::write<glz::yaml::yaml_opts{.flow_style = true}>(value, yaml));
+      expect(yaml == R"({t: [1, x], v: [[1, 2], [3, 4]], m: {k: [5, 6]}})") << yaml;
+   };
+};
+
 suite yaml_pair_tests = [] {
    "write_pair_flow"_test = [] {
       std::pair<std::string, int> p{"answer", 42};
@@ -5218,10 +5354,57 @@ other: *a5)";
       expect(ec.custom_error_message == "alias expansion") << ec.custom_error_message;
    };
 
-   "heavy_anchor_reuse_still_parses"_test = [] {
-      // The budget must not punish reuse, which is what anchors are for: a generated config
-      // that pulls a sizable template into thousands of entries is ordinary, and its cost
-      // tracks its own size rather than exploding.
+   "heavy_anchor_reuse_parses_with_a_raised_budget"_test = [] {
+      // A generated config that pulls a ~900 byte template into 5000 entries replays 4.5 MB from
+      // 61 KB of input. That is past the default budget (16 times the input, at least 2 MiB), but
+      // a read that expects it can raise the factor; its cost still tracks its own size.
+      std::string yaml = "tpl: &t\n";
+      for (int field = 0; field < 30; ++field) {
+         yaml += "  field" + std::to_string(field) + ": " + std::string(20, 'v') + "\n";
+      }
+      for (int job = 0; job < 5000; ++job) {
+         yaml += "job" + std::to_string(job) + ": *t\n";
+      }
+      {
+         glz::generic parsed{};
+         const auto ec = glz::read_yaml(parsed, yaml);
+         expect(ec == glz::error_code::exceeded_max_expansion) << glz::format_error(ec, yaml);
+      }
+      {
+         glz::generic parsed{};
+         const auto ec = glz::read<glz::yaml::yaml_opts{.max_alias_expansion_factor = 128}>(parsed, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(parsed.size() == 5001);
+      }
+      {
+         // 0 lifts the limit, for trusted input.
+         glz::generic parsed{};
+         const auto ec = glz::read<glz::yaml::yaml_opts{.max_alias_expansion_factor = 0}>(parsed, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(parsed.size() == 5001);
+      }
+   };
+
+   "moderate_anchor_reuse_parses_by_default"_test = [] {
+      // The same template in 1000 entries replays under 1 MB, inside the 2 MiB floor.
+      std::string yaml = "tpl: &t\n";
+      for (int field = 0; field < 30; ++field) {
+         yaml += "  field" + std::to_string(field) + ": " + std::string(20, 'v') + "\n";
+      }
+      for (int job = 0; job < 1000; ++job) {
+         yaml += "job" + std::to_string(job) + ": *t\n";
+      }
+      glz::generic parsed{};
+      const auto ec = glz::read_yaml(parsed, yaml);
+      expect(!ec) << glz::format_error(ec, yaml);
+      expect(parsed.size() == 1001);
+   };
+
+   "a custom options struct can set the alias expansion factor"_test = [] {
+      struct trusting_opts : glz::opts
+      {
+         size_t max_alias_expansion_factor = 128;
+      };
       std::string yaml = "tpl: &t\n";
       for (int field = 0; field < 30; ++field) {
          yaml += "  field" + std::to_string(field) + ": " + std::string(20, 'v') + "\n";
@@ -5230,9 +5413,30 @@ other: *a5)";
          yaml += "job" + std::to_string(job) + ": *t\n";
       }
       glz::generic parsed{};
-      const auto ec = glz::read_yaml<glz::opts{.error_on_unknown_keys = false}>(parsed, yaml);
+      const auto ec = glz::read<trusting_opts{{.format = glz::YAML}}>(parsed, yaml);
       expect(!ec) << glz::format_error(ec, yaml);
-      expect(parsed.size() == 5001);
+   };
+
+   "dense_alias_chains_are_charged_per_replay"_test = [] {
+      // Nine one-letter anchors, each listing the previous one nine times, over a one-byte
+      // scalar: 323 bytes whose replays are almost all one byte long. Charged by bytes alone this
+      // filled 116 MB and took 0.7 s before the budget ran out; each replay now also pays for the
+      // node it produces.
+      const std::string letters = "abcdefghij";
+      std::string yaml = "a: &a 0\n";
+      for (size_t level = 1; level < letters.size(); ++level) {
+         yaml += letters.substr(level, 1) + ": &" + letters[level] + " [";
+         for (int use = 0; use < 9; ++use) {
+            if (use) yaml += ',';
+            yaml += "*" + letters.substr(level - 1, 1);
+         }
+         yaml += "]\n";
+      }
+      glz::yaml::yaml_context ctx{};
+      glz::generic parsed{};
+      const auto ec = glz::read<glz::yaml::yaml_opts{}>(parsed, yaml, ctx);
+      expect(ec == glz::error_code::exceeded_max_expansion) << glz::format_error(ec, yaml);
+      expect(ec.custom_error_message == "alias expansion") << ec.custom_error_message;
    };
 
    "exponential_complex_key_expansion_is_bounded"_test = [] {

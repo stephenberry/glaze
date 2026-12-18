@@ -13,6 +13,11 @@ namespace glz::yaml
       flow_context = 1 << 0, // Currently in flow context (no indentation rules)
    };
 
+   // How many times over its input a read's aliases may replay before it fails with
+   // exceeded_max_expansion (the budget never drops below 2 MiB; see yaml/common.hpp). It stops a
+   // small document from expanding into gigabytes while leaving room for ordinary anchor reuse.
+   inline constexpr size_t default_max_alias_expansion_factor = 16;
+
    struct yaml_opts
    {
       uint32_t format = YAML;
@@ -21,6 +26,8 @@ namespace glz::yaml
       bool skip_null_members{true}; // Skip writing null members
       uint8_t indent_width{2}; // Spaces per indent level for writing
       bool flow_style{false}; // Use flow style (compact) for output
+      // How many times over the input aliases may replay when reading (0 = no limit)
+      size_t max_alias_expansion_factor{default_max_alias_expansion_factor};
 
       uint32_t internal{}; // default to 0
    };
@@ -57,6 +64,18 @@ namespace glz::yaml
       }
       else {
          return 2;
+      }
+   }
+
+   // The alias expansion factor a read uses: yaml_opts::max_alias_expansion_factor, or the same
+   // member on a custom options struct, else the default. 0 lifts the limit, for trusted input.
+   consteval size_t check_max_alias_expansion_factor(auto&& o)
+   {
+      if constexpr (requires { o.max_alias_expansion_factor; }) {
+         return o.max_alias_expansion_factor;
+      }
+      else {
+         return default_max_alias_expansion_factor;
       }
    }
 
