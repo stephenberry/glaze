@@ -1460,21 +1460,21 @@ namespace glz
       std::chrono::seconds timeout{std::chrono::seconds{30}};
       stream_read_strategy strategy{stream_read_strategy::bulk_transfer};
       size_t max_buffer_size{1024 * 1024};
-      std::string body;
-      glz::http_headers headers;
+      std::string body{};
+      glz::http_headers headers{};
       // Declared in the order callers reach for them. Designators must appear in
       // declaration order (gcc and MSVC enforce this; clang accepts any order as an
       // extension), so the spelling that comes naturally - the data path of on_data,
       // on_error and on_progress first, the on_connect and on_disconnect bookends
       // after - has to be the declared one.
-      http_data_handler on_data;
-      http_error_handler on_error;
-      http_progress_handler on_progress;
+      http_data_handler on_data{};
+      http_error_handler on_error{};
+      http_progress_handler on_progress{};
       // How much of `body` the socket has taken, against the body's size; returning false
       // cancels, as on_progress does for the response.
-      http_progress_handler on_upload_progress;
-      http_connect_handler on_connect;
-      http_disconnect_handler on_disconnect;
+      http_progress_handler on_upload_progress{};
+      http_connect_handler on_connect{};
+      http_disconnect_handler on_disconnect{};
       std::function<bool(int)> status_is_error{[](int status) { return status >= 400; }};
    };
 

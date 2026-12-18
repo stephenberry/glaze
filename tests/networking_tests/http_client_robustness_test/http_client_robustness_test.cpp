@@ -33,15 +33,27 @@ using namespace ut;
 namespace
 {
    // A raw TCP server: each accepted connection is handed to `serve`, on the server's thread,
-   // so a test controls every byte of the response.
+   // so a test controls every byte of the response. Accepts are asynchronous so that shutdown can
+   // cancel a pending one: closing a listening socket does not wake a blocking accept() on Linux.
    struct raw_server
    {
       asio::io_context io{};
       asio::ip::tcp::acceptor acceptor{io};
       std::function<void(asio::ip::tcp::socket&)> serve{};
       std::thread thread{};
-      std::atomic<bool> stopping{false};
       uint16_t port{};
+
+      void accept_next()
+      {
+         acceptor.async_accept([this](asio::error_code ec, asio::ip::tcp::socket socket) {
+            if (ec) return; // closed by the destructor
+            serve(socket);
+            asio::error_code ignored;
+            socket.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+            socket.close(ignored);
+            accept_next();
+         });
+      }
 
       // Returns false when the address cannot be bound (no IPv6 on this host, say).
       bool start(std::string_view address, std::function<void(asio::ip::tcp::socket&)> handler)
@@ -58,26 +70,19 @@ namespace
          acceptor.listen(asio::socket_base::max_listen_connections, ec);
          if (ec) return false;
          port = acceptor.local_endpoint().port();
-         thread = std::thread([this] {
-            while (!stopping) {
-               asio::ip::tcp::socket socket(io);
-               asio::error_code accept_ec;
-               acceptor.accept(socket, accept_ec);
-               if (accept_ec || stopping) break;
-               serve(socket);
-               asio::error_code ignored;
-               socket.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
-               socket.close(ignored);
-            }
-         });
+         accept_next();
+         thread = std::thread([this] { io.run(); });
          return true;
       }
 
       ~raw_server()
       {
-         stopping = true;
-         asio::error_code ignored;
-         acceptor.close(ignored);
+         // Closed on the server's thread, after any connection being served, which cancels the
+         // pending accept and lets run() return.
+         asio::post(io, [this] {
+            asio::error_code ignored;
+            acceptor.close(ignored);
+         });
          if (thread.joinable()) thread.join();
       }
    };
