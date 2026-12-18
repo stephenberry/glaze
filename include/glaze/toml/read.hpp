@@ -780,7 +780,9 @@ namespace glz
 
             // from_chars stops at an underscore, so a valid underscore always follows a parsed prefix
             if (ptr != end && *ptr == '_') [[unlikely]] {
-               ptr = detail::parse_toml_float_with_underscores(value, it, end);
+               // `it` still carries the '+' that from_chars was spared, so the underscore parser
+               // starts where the sign does not get in its way.
+               ptr = detail::parse_toml_float_with_underscores(value, start, end);
                if (ptr == nullptr) [[unlikely]] {
                   ctx.error = error_code::parse_number_failure;
                   return;
@@ -819,7 +821,30 @@ namespace glz
                it += 2;
             }
 
-            while (it + 2 < end && !(*it == '"' && *(it + 1) == '"' && *(it + 2) == '"')) {
+            // A run of quotes closes the string with its last three quotes; one or two may stay as
+            // body content. Testing the run at the top also covers a body that begins with quotes,
+            // such as """"""" (an empty body holding a single quote).
+            while (it + 2 < end) {
+               if (*it == '"') {
+                  size_t quotes = 0;
+                  while (it + quotes < end && *(it + quotes) == '"') {
+                     ++quotes;
+                  }
+                  if (quotes >= 3) {
+                     const size_t content = quotes - 3;
+                     if (content > 2) [[unlikely]] {
+                        ctx.error = error_code::syntax_error; // three body quotes cannot be written
+                        return;
+                     }
+                     value.append(content, '"');
+                     it += content; // move off the quotes that are content
+                     break; // on the first quote of the closing delimiter
+                  }
+                  value.append(quotes, '"'); // one or two quotes are content
+                  it += quotes;
+                  continue;
+               }
+
                if (*it == '\\') {
                   ++it;
                   if (it == end) {
@@ -861,17 +886,11 @@ namespace glz
                      ctx.error = error_code::invalid_control_character;
                      return;
                   }
-                  if (*it == '\\') {
-                     continue; // hand the escape back to the branch above
-                  }
                   if (*it == '\r') {
                      value.push_back('\r'); // a CRLF line ending; the line feed joins the next run
                   }
-                  else if (*(it + 1) == '"' && *(it + 2) == '"') {
-                     break; // closing delimiter
-                  }
                   else {
-                     value.push_back('"'); // a lone quote inside the string
+                     continue; // a quote or a backslash, handled at the top of the loop
                   }
                }
                ++it;
@@ -934,7 +953,30 @@ namespace glz
                it += 2;
             }
 
-            while (it + 2 < end && !(*it == '\'' && *(it + 1) == '\'' && *(it + 2) == '\'')) {
+            // As in a multiline basic string, the last three quotes of a run close the string and
+            // up to two may stay as body content. Testing the run first also covers a body that
+            // starts with quotes.
+            while (it + 2 < end) {
+               if (*it == '\'') {
+                  size_t quotes = 0;
+                  while (it + quotes < end && *(it + quotes) == '\'') {
+                     ++quotes;
+                  }
+                  if (quotes >= 3) {
+                     const size_t content = quotes - 3;
+                     if (content > 2) [[unlikely]] {
+                        ctx.error = error_code::syntax_error; // three body quotes cannot be written
+                        return;
+                     }
+                     value.append(content, '\'');
+                     it += content; // move off the quotes that are content
+                     break; // on the first quote of the closing delimiter
+                  }
+                  value.append(quotes, '\''); // one or two quotes are content
+                  it += quotes;
+                  continue;
+               }
+
                const auto run_start = it;
                while (it + 2 < end && !toml::multiline_literal_dispatch_table[uint8_t(*it)]) {
                   ++it;
@@ -950,11 +992,12 @@ namespace glz
                   ctx.error = error_code::invalid_control_character;
                   return;
                }
-               if (*it == '\'' && *(it + 1) == '\'' && *(it + 2) == '\'') {
-                  break; // closing delimiter
+               if (*it == '\r') {
+                  value.push_back('\r'); // a CRLF line ending; the line feed joins the next run
+                  ++it;
+                  continue;
                }
-               value.push_back(*it); // a lone quote, or the carriage return of a CRLF line ending
-               ++it;
+               continue; // a quote, handled at the top of the loop
             }
 
             if (it + 2 >= end || !(*it == '\'' && *(it + 1) == '\'' && *(it + 2) == '\'')) {
@@ -1652,6 +1695,17 @@ namespace glz
 
    namespace detail
    {
+      struct key_assignment_record;
+   }
+
+   // Forward declaration: parse_inline_table_members resolves a dotted key inside an inline table
+   // through the same path walker a dotted key line at the document root uses.
+   template <auto Opts, class T>
+   bool resolve_nested(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
+                       detail::key_assignment_record* node, const bool by_value = false);
+
+   namespace detail
+   {
       // Report the first required key of U that the document never assigned.
       template <auto Opts, class U, class Ctx>
       void check_required_fields(const bit_array<reflect<U>::size>& fields, Ctx& ctx)
@@ -2001,11 +2055,12 @@ namespace glz
       {
          using U = std::remove_cvref_t<T>;
          static constexpr auto N = reflect<U>::size;
-         static constexpr auto HashInfo = hash_info<U>;
          // An inline table is the complete value of the struct it fills -- the grammar forbids
          // adding to it from anywhere else in the document -- so its required keys and repeated
-         // keys are settled here rather than deferred to the whole-document walk.
-         bit_array<N> fields{};
+         // keys are settled here rather than deferred to the whole-document walk. The record also
+         // tracks the nested keys of a dotted member ({a.b = 1}), resolved the same way a dotted
+         // key line at the document root is.
+         key_assignment_record record{N};
          // TODO: Think if it's feasible to write a function to find out the deepest nested structure
          // and use it instead of vector
 
@@ -2026,15 +2081,14 @@ namespace glz
 
             if (*it == '}') {
                ++it; // Consume '}'
-               check_required_fields<Opts, U>(fields, ctx);
+               check_missing_keys<Opts>(value, record, ctx);
                return; // End of inline table
             }
 
-            std::string key_str;
-            // std::vector<std::string> key_str; // TODO: std::string is used temporarily, we may swap it to view later
-            // on or as said before completely switch to array
-
-            if (!parse_toml_key(key_str, ctx, it, end)) {
+            // A dotted key is accepted here exactly as on a key/value line: resolve_nested walks
+            // the path into the members, so {a.b = 1} fills the same member as a = {b = 1}.
+            std::vector<std::string> path;
+            if (!parse_toml_key(path, ctx, it, end)) {
                return;
             }
 
@@ -2053,62 +2107,8 @@ namespace glz
                return;
             }
 
-            const auto index = decode_hash_with_size<TOML, U, HashInfo, HashInfo.type>::op(
-               key_str.data(), key_str.data() + key_str.size(), key_str.size());
-
-            const bool key_matches = index < N && key_str == reflect<U>::keys[index];
-
-            if (key_matches) [[likely]] {
-               if (fields[index]) [[unlikely]] {
-                  ctx.error = error_code::syntax_error; // a key may be defined only once
-                  return;
-               }
-               fields[index] = true;
-               visit<N>(
-                  [&]<size_t I>() {
-                     // A field skipped on parse consumes its value in a branch of its own, so its
-                     // reader is never instantiated -- see `skipped_by_meta`.
-                     if constexpr (skipped_by_meta<U, I, operation::parse>) {
-                        if (I == index) {
-                           skip_value<TOML>::template op<Opts>(ctx, it, end);
-                        }
-                     }
-                     else if (I == index) {
-                        decltype(auto) member_obj = [&]() -> decltype(auto) {
-                           if constexpr (reflectable<U>) {
-                              // For reflectable types, to_tie provides access to members
-                              return get<I>(to_tie(value));
-                           }
-                           else {
-                              // For glaze_object_t, reflect<T>::values gives member metadata
-                              // and get_member accesses the actual member value
-                              return get_member(value, get<I>(reflect<U>::values));
-                           }
-                        }();
-
-                        // member_obj is now a reference to the actual member or its wrapper
-                        using member_type = std::decay_t<decltype(member_obj)>;
-                        from<TOML, member_type>::template op<Opts>(member_obj, ctx, it, end);
-                     }
-                     return !bool(ctx.error);
-                  },
-                  index);
-
-               if (bool(ctx.error)) [[unlikely]] {
-                  return;
-               }
-            }
-            else {
-               if constexpr (Opts.error_on_unknown_keys) {
-                  ctx.error = error_code::unknown_key;
-                  return;
-               }
-               else { // else used to fix MSVC unreachable code warning
-                  skip_value<TOML>::template op<Opts>(ctx, it, end);
-                  if (bool(ctx.error)) [[unlikely]] {
-                     return;
-                  }
-               }
+            if (!resolve_nested<Opts>(value, std::span{path}, ctx, it, end, &record, true)) {
+               return;
             }
 
             skip_ws_and_comments(it, end);
@@ -2145,7 +2145,7 @@ namespace glz
    // by_value: the path is the key of a "key = value" line rather than a "[table]" header.
    template <auto Opts, class T>
    inline bool resolve_nested(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
-                              detail::key_assignment_record* node, const bool by_value = false)
+                              detail::key_assignment_record* node, const bool by_value)
    {
       if constexpr (not nullable_like<T> && detail::is_toml_array_of_tables<T>()) {
          // "[array.sub]" names a sub-table of the last element "[[array]]" defined, per TOML

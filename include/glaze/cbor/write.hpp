@@ -315,6 +315,16 @@ namespace glz
       {
          using namespace cbor;
 
+         // CBOR has no floating-point representation wider than 64 bits. Refuse a finite
+         // value that the double conversion cannot carry exactly rather than silently
+         // writing a rounded one.
+         if constexpr (sizeof(T) > sizeof(double)) {
+            if (std::isfinite(value) && static_cast<T>(static_cast<double>(value)) != value) [[unlikely]] {
+               ctx.error = error_code::feature_not_supported;
+               return;
+            }
+         }
+
          const double d = static_cast<double>(value);
 
          // Try half precision first (preferred serialization)
@@ -604,6 +614,20 @@ namespace glz
                else {
                   using val_t = field_t<T, I>;
 
+                  if constexpr (meta_has_skip_if<T>) {
+                     static constexpr auto skip_if_key = glz::get<I>(reflect<T>::keys);
+                     static constexpr meta_context mctx{.op = operation::serialize};
+                     decltype(auto) field_value = [&]() -> decltype(auto) {
+                        if constexpr (reflectable<T>) {
+                           return get<I>(t);
+                        }
+                        else {
+                           return get_member(value, glz::get<I>(reflect<T>::values));
+                        }
+                     }();
+                     if (meta<T>::skip_if(field_value, skip_if_key, mctx)) return;
+                  }
+
                   if constexpr (null_t<val_t> && Opts.skip_null_members) {
                      if constexpr (always_null_t<val_t>) {
                         return;
@@ -685,6 +709,20 @@ namespace glz
                }
                else {
                   using val_t = field_t<T, I>;
+
+                  if constexpr (meta_has_skip_if<T>) {
+                     static constexpr auto skip_if_key = glz::get<I>(reflect<T>::keys);
+                     static constexpr meta_context mctx{.op = operation::serialize};
+                     decltype(auto) field_value = [&]() -> decltype(auto) {
+                        if constexpr (reflectable<T>) {
+                           return get<I>(t);
+                        }
+                        else {
+                           return get_member(value, glz::get<I>(reflect<T>::values));
+                        }
+                     }();
+                     if (meta<T>::skip_if(field_value, skip_if_key, mctx)) return;
+                  }
 
                   if constexpr (null_t<val_t> && Opts.skip_null_members) {
                      if constexpr (always_null_t<val_t>) {

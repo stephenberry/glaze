@@ -147,6 +147,18 @@ namespace glz
          const char* stop = p + n;
          if (type_code == jsonb::type::float5 && *start == '+') ++start;
 
+// Wider-than-double floating point is parsed with std::from_chars. libc++ has no long double
+// overload, so there the existing double path is kept.
+#if !defined(_LIBCPP_VERSION)
+         if constexpr (std::floating_point<T> && sizeof(T) > sizeof(double)) {
+            auto [ptr, ec] = std::from_chars(start, stop, out);
+            if (ec != std::errc{} || ptr != stop) [[unlikely]] {
+               ctx.error = error_code::parse_number_failure;
+            }
+            return;
+         }
+#endif
+
          double tmp = 0.0;
          // Use fast_float rather than std::from_chars: the floating-point overload of
          // std::from_chars is unavailable on older Apple platforms (pre-macOS 26).
@@ -350,8 +362,25 @@ namespace glz
             if constexpr (string_view_t<T>) {
                value = {reinterpret_cast<const char*>(it), static_cast<size_t>(sz)};
             }
-            else {
+            else if constexpr (array_char_t<T>) {
+               // Fixed-size std::array<char, N>: bounds-check, copy, zero-fill remainder.
+               if (sz > value.size()) [[unlikely]] {
+                  ctx.error = error_code::syntax_error;
+                  return;
+               }
+               std::memcpy(value.data(), it, static_cast<size_t>(sz));
+               if (sz < value.size()) {
+                  std::memset(value.data() + static_cast<size_t>(sz), 0,
+                              value.size() - static_cast<size_t>(sz));
+               }
+            }
+            else if constexpr (requires { value.assign(reinterpret_cast<const char*>(it), static_cast<size_t>(sz)); }) {
                value.assign(reinterpret_cast<const char*>(it), static_cast<size_t>(sz));
+            }
+            else {
+               // Char containers without assign(const char*, size), such as std::vector<char>.
+               const auto* first = reinterpret_cast<const char*>(it);
+               value.assign(first, first + static_cast<size_t>(sz));
             }
             it += sz;
             return;
@@ -367,7 +396,22 @@ namespace glz
                jsonb_detail::decode_text(ctx, tc, it, end, static_cast<size_t>(sz), buf);
                if (bool(ctx.error)) [[unlikely]]
                   return;
-               value.assign(buf.data(), buf.size());
+               if constexpr (array_char_t<T>) {
+                  if (buf.size() > value.size()) [[unlikely]] {
+                     ctx.error = error_code::syntax_error;
+                     return;
+                  }
+                  std::memcpy(value.data(), buf.data(), buf.size());
+                  if (buf.size() < value.size()) {
+                     std::memset(value.data() + buf.size(), 0, value.size() - buf.size());
+                  }
+               }
+               else if constexpr (requires { value.assign(buf.data(), buf.size()); }) {
+                  value.assign(buf.data(), buf.size());
+               }
+               else {
+                  value.assign(buf.data(), buf.data() + buf.size());
+               }
                it += sz;
                return;
             }

@@ -82,6 +82,14 @@ namespace glz::rpc
          return {error_e::invalid_request, format_err.empty() ? std::nullopt : std::optional{format_err},
                  std::string(code_as_sv(error_e::invalid_request))};
       }
+      // The envelope was well formed but its `params` could not be read as the method's type.
+      // That is a parameter error (-32602), not a malformed request (-32600).
+      static error invalid_params(const error_ctx& pe, auto& buffer)
+      {
+         std::string format_err{format_error(pe, buffer)};
+         return {error_e::invalid_params, format_err.empty() ? std::nullopt : std::optional{format_err},
+                 std::string(code_as_sv(error_e::invalid_params))};
+      }
       static error version(std::string_view presumed_version)
       {
          return {error_e::invalid_request,
@@ -362,7 +370,13 @@ namespace glz::rpc
             return return_helper(raw_response_t{rpc::error{error_e::invalid_request}});
          }
          if (batch_requests.has_value()) {
-            return return_helper(batch_request(batch_requests.value()));
+            auto responses{batch_request(batch_requests.value())};
+            if (responses.empty()) {
+               // A batch made only of notifications has no responses. The spec forbids answering
+               // it with an empty array: nothing is what the server sends.
+               return {};
+            }
+            return return_helper(std::move(responses));
          }
 
          // At this point we are with a single request
@@ -388,22 +402,35 @@ namespace glz::rpc
          }
 
          auto& req{request.value()};
+         // A request without an `id` is a notification, and JSON RPC 2.0 forbids answering one on
+         // any path -- including a batch element. The checks below are for a caller that sent a
+         // request; `respond` is what keeps an error from producing a response to a notification.
+         const bool notification = std::holds_alternative<glz::generic::null_t>(req.id);
+         const auto respond =
+            [&req, notification](rpc::error&& err) -> std::optional<response_t<glz::raw_json>> {
+            if (notification) {
+               return std::nullopt;
+            }
+            return raw_response_t{std::move(req.id), std::move(err)};
+         };
+
          // `jsonrpc` and `method` are both required. Neither may fall through to a default: an
          // absent version would pass for 2.0, and an absent method would be matched against the
          // registered names as if the caller had asked for "".
          if (!req.version) {
-            return raw_response_t{std::move(req.id), rpc::error::missing_member("jsonrpc")};
+            return respond(rpc::error::missing_member("jsonrpc"));
          }
          if (*req.version != rpc::supported_version) {
-            return raw_response_t{std::move(req.id), rpc::error::version(*req.version)};
+            return respond(rpc::error::version(*req.version));
          }
          if (!req.method) {
-            return raw_response_t{std::move(req.id), rpc::error::missing_member("method")};
+            return respond(rpc::error::missing_member("method"));
          }
          const std::string_view method_name{*req.method};
 
          std::optional<response_t<glz::raw_json>> return_v{};
-         bool method_found = methods.any([&json_request, &req, method_name, &return_v](auto&& method) -> bool {
+         bool method_found = methods.any([&json_request, &req, &respond, notification, method_name,
+                                          &return_v](auto&& method) -> bool {
             using meth_t = std::remove_reference_t<decltype(method)>;
             if (method_name != meth_t::name_v) {
                return false;
@@ -415,30 +442,27 @@ namespace glz::rpc
                if (result.has_value()) {
                   auto json_result = glz::write_json(result);
                   if (json_result) {
-                     return_v = raw_response_t{std::move(req.id), std::move(json_result.value())};
-                     if (std::holds_alternative<glz::generic::null_t>(req.id)) {
-                        // rpc notification requires no response
-                        return_v = std::nullopt;
+                     if (!notification) {
+                        return_v = raw_response_t{std::move(req.id), std::move(json_result.value())};
                      }
                   }
                   else {
-                     return_v = raw_response_t{std::move(req.id),
-                                               rpc::error{error_e::parse_error, format_error(json_result.error())}};
+                     return_v = respond(rpc::error{error_e::parse_error, format_error(json_result.error())});
                   }
                }
                else {
-                  return_v = raw_response_t{std::move(req.id), std::move(result.error())};
+                  return_v = respond(std::move(result.error()));
                }
             }
             else {
-               // TODO: Finish thought, glaze does not error on missing field:
-               // https://github.com/stephenberry/glaze/issues/207
-               return_v = raw_response_t{std::move(req.id), rpc::error::invalid(params_request.error(), json_request)};
+               // The envelope parsed, so the request is well formed; it is the parameters that do
+               // not match what the method takes.
+               return_v = respond(rpc::error::invalid_params(params_request.error(), json_request));
             }
             return true;
          });
          if (!method_found) {
-            return raw_response_t{std::move(req.id), rpc::error::method(method_name)};
+            return respond(rpc::error::method(method_name));
          }
          return return_v;
       };

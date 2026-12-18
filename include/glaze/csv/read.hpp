@@ -81,12 +81,15 @@ namespace glz
             return;
          }
 
-         if (it == end) [[unlikely]] {
-            ctx.error = error_code::unexpected_end;
+         using V = decay_keep_volatile_t<decltype(value)>;
+
+         // An empty field is parsed as the default value (docs/csv.md), whether it is
+         // leading, in the middle, or trailing: "1,,3" and "1,2," are valid input.
+         if (it == end || *it == csv_delimiter<Opts>() || *it == '\n' || *it == '\r') {
+            value = V{};
             return;
          }
 
-         using V = decay_keep_volatile_t<decltype(value)>;
          if constexpr (int_t<V>) {
             if constexpr (std::is_unsigned_v<V>) {
                uint64_t i{};
@@ -401,7 +404,8 @@ namespace glz
          }
 
          if (it == end) [[unlikely]] {
-            ctx.error = error_code::unexpected_end;
+            // An empty trailing field defaults to false, like an empty field anywhere else.
+            value = false;
             return;
          }
 
@@ -823,30 +827,44 @@ namespace glz
       }
    }
 
+   // The writer emits fixed-size array columns as "<member>[<index>]". Split that suffix only
+   // when it is the whole trailing token, so a literal key such as "arr[0]" stays intact when
+   // the caller does not resolve it to a fixed-size array member. Returns the name unchanged
+   // when there is no bracketed index.
+   inline sv csv_column_base_name(const sv key, size_t& index) noexcept
+   {
+      if (key.size() < 3 || key.back() != ']') {
+         return key;
+      }
+
+      const auto open = key.rfind('[');
+      if (open == sv::npos || open == 0) {
+         return key;
+      }
+
+      const auto digits = key.substr(open + 1, key.size() - open - 2);
+      if (digits.empty()) {
+         return key;
+      }
+
+      size_t value{};
+      const auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+      if (ec != std::errc() || ptr != digits.data() + digits.size()) {
+         return key;
+      }
+
+      index = value;
+      return key.substr(0, open);
+   }
+
    template <auto Opts>
    inline auto read_column_wise_keys(auto&& ctx, auto&& it, auto end)
    {
       constexpr auto delim = csv_delimiter<Opts>();
-      std::vector<std::pair<std::string, size_t>> keys;
+      std::vector<std::string> keys;
 
-      auto read_key = [&](auto&& start, auto&& it) {
-         sv key{start, size_t(it - start)};
-
-         size_t csv_index{};
-
-         const auto brace_pos = key.find('[');
-         if (brace_pos != sv::npos) {
-            const auto close_brace = key.find(']');
-            const auto index = key.substr(brace_pos + 1, close_brace - (brace_pos + 1));
-            key = key.substr(0, brace_pos);
-            const auto [ptr, ec] = std::from_chars(index.data(), index.data() + index.size(), csv_index);
-            if (ec != std::errc()) {
-               ctx.error = error_code::syntax_error;
-               return;
-            }
-         }
-
-         keys.emplace_back(std::pair{std::string{key}, csv_index});
+      auto read_key = [&](auto start, auto line_end) {
+         keys.emplace_back(std::string{sv{start, static_cast<size_t>(line_end - start)}});
       };
 
       auto start = it;
@@ -861,7 +879,7 @@ namespace glz
             if (bool(ctx.error)) [[unlikely]] {
                return keys;
             }
-            keys.emplace_back(std::move(key), size_t{});
+            keys.emplace_back(std::move(key));
             if (it == end) {
                break;
             }
@@ -887,10 +905,7 @@ namespace glz
                }
             }
 
-            if (start == line_end) {
-               // trailing comma or empty
-            }
-            else {
+            if (start != line_end) {
                read_key(start, line_end); // Use original line ending position
             }
             break;
@@ -911,38 +926,22 @@ namespace glz
       {
          if constexpr (check_layout(Opts) == rowwise) {
             while (it != end) {
-               std::string quoted_key{};
-               sv key{};
-
-               size_t csv_index{};
+               std::string key{};
 
                if (*it == '"') {
                   // Quoted key (RFC 4180): parse with the string field reader, which
                   // collapses doubled quotes and validates the closing quote. The
                   // quoted form is what the writer emits for keys holding a
                   // delimiter, quote, or line break.
-                  parse<CSV>::op<Opts>(quoted_key, ctx, it, end);
+                  parse<CSV>::op<Opts>(key, ctx, it, end);
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
                   }
-                  key = quoted_key;
                }
                else {
                   auto start = it;
                   goto_delim<csv_delimiter<Opts>()>(it, end);
-                  key = sv{start, static_cast<size_t>(it - start)};
-
-                  const auto brace_pos = key.find('[');
-                  if (brace_pos != sv::npos) {
-                     const auto close_brace = key.find(']');
-                     const auto index = key.substr(brace_pos + 1, close_brace - (brace_pos + 1));
-                     key = key.substr(0, brace_pos);
-                     const auto [ptr, ec] = std::from_chars(index.data(), index.data() + index.size(), csv_index);
-                     if (ec != std::errc()) {
-                        ctx.error = error_code::syntax_error;
-                        return;
-                     }
-                  }
+                  key.assign(start, static_cast<size_t>(it - start));
                }
 
                if (it == end || *it != csv_delimiter<Opts>()) [[unlikely]] {
@@ -952,8 +951,18 @@ namespace glz
                ++it;
 
                using key_type = typename std::decay_t<decltype(value)>::key_type;
+               using M = std::decay_t<decltype(value[std::declval<key_type>()])>;
+
+               size_t csv_index{};
+               if constexpr (fixed_array_value_t<M> && emplace_backable<M>) {
+                  // A bracketed suffix names the column of a fixed-size array value.
+                  const auto base = csv_column_base_name(key, csv_index);
+                  if (base.size() != key.size()) {
+                     key.assign(base);
+                  }
+               }
+
                auto& member = value[key_type(key)];
-               using M = std::decay_t<decltype(member)>;
                if constexpr (fixed_array_value_t<M> && emplace_backable<M>) {
                   size_t col = 0;
                   while (it != end) {
@@ -1051,14 +1060,27 @@ namespace glz
             while (it != end) {
                for (size_t i = 0; i < n_keys; ++i) {
                   using key_type = typename std::decay_t<decltype(value)>::key_type;
-                  auto& member = value[key_type(keys[i].first)];
-                  using M = std::decay_t<decltype(member)>;
+                  using M = std::decay_t<decltype(value[std::declval<key_type>()])>;
+
+                  std::string key = keys[i];
+                  size_t csv_index{};
                   if constexpr (fixed_array_value_t<M> && emplace_backable<M>) {
-                     const auto index = keys[i].second;
+                     // A bracketed suffix names the column of a fixed-size array value.
+                     const auto base = csv_column_base_name(key, csv_index);
+                     if (base.size() != key.size()) {
+                        key.assign(base);
+                     }
+                  }
+
+                  auto& member = value[key_type(key)];
+
+                  const auto field_start = it;
+
+                  if constexpr (fixed_array_value_t<M> && emplace_backable<M>) {
                      if (row < member.size()) [[likely]] {
                         auto& element = member[row];
-                        if (index < element.size()) [[likely]] {
-                           parse<CSV>::op<Opts>(element[index], ctx, it, end);
+                        if (csv_index < element.size()) [[likely]] {
+                           parse<CSV>::op<Opts>(element[csv_index], ctx, it, end);
                         }
                         else [[unlikely]] {
                            ctx.error = error_code::syntax_error;
@@ -1067,8 +1089,8 @@ namespace glz
                      }
                      else [[unlikely]] {
                         auto& element = member.emplace_back();
-                        if (index < element.size()) [[likely]] {
-                           parse<CSV>::op<Opts>(element[index], ctx, it, end);
+                        if (csv_index < element.size()) [[likely]] {
+                           parse<CSV>::op<Opts>(element[csv_index], ctx, it, end);
                         }
                         else [[unlikely]] {
                            ctx.error = error_code::syntax_error;
@@ -1084,9 +1106,27 @@ namespace glz
                      return;
                   }
 
-                  if (it != end && *it == csv_delimiter<Opts>()) {
+                  // A field reader that neither consumed input nor stopped on a field
+                  // terminator would leave this loop without progress.
+                  if (it == field_start && it != end && *it != csv_delimiter<Opts>() && *it != '\n' && *it != '\r')
+                     [[unlikely]] {
+                     ctx.error = error_code::syntax_error;
+                     return;
+                  }
+
+                  if (i + 1 < n_keys) {
+                     // Every column but the last must be followed by a delimiter; a row with
+                     // fewer cells than the header is a mismatch, not an empty field.
+                     if (it == end || *it != csv_delimiter<Opts>()) [[unlikely]] {
+                        ctx.error = error_code::syntax_error;
+                        return;
+                     }
                      ++it;
                   }
+               }
+
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
                }
 
                if (it == end) break;
@@ -1135,7 +1175,7 @@ namespace glz
                }
 
                // Map header names to member indices
-               for (const auto& [key, idx] : headers) {
+               for (const auto& key : headers) {
                   const auto member_idx = decode_hash_with_size<CSV, U, HashInfo, HashInfo.type>::op(
                      key.data(), key.data() + key.size(), key.size());
 
@@ -1344,21 +1384,7 @@ namespace glz
             while (it != end) {
                auto start = it;
                goto_delim<csv_delimiter<Opts>()>(it, end);
-               sv key{start, static_cast<size_t>(it - start)};
-
-               size_t csv_index{};
-
-               const auto brace_pos = key.find('[');
-               if (brace_pos != sv::npos) {
-                  const auto close_brace = key.find(']');
-                  const auto index = key.substr(brace_pos + 1, close_brace - (brace_pos + 1));
-                  key = key.substr(0, brace_pos);
-                  const auto [ptr, ec] = std::from_chars(index.data(), index.data() + index.size(), csv_index);
-                  if (ec != std::errc()) [[unlikely]] {
-                     ctx.error = error_code::syntax_error;
-                     return;
-                  }
-               }
+               const sv key{start, static_cast<size_t>(it - start)};
 
                if (it == end || *it != csv_delimiter<Opts>()) [[unlikely]] {
                   ctx.error = error_code::syntax_error;
@@ -1366,12 +1392,33 @@ namespace glz
                }
                ++it;
 
-               const auto index = decode_hash_with_size<CSV, T, HashInfo, HashInfo.type>::op(
+               size_t csv_index{};
+               bool array_column = false;
+
+               auto index = decode_hash_with_size<CSV, T, HashInfo, HashInfo.type>::op(
                   key.data(), key.data() + key.size(), key.size());
 
                // Verify that the decoded index actually matches the key string to avoid
                // accidental matches from non-member inputs (e.g., fuzzed data).
-               if (index < N && reflect<T>::keys[index] == key) [[likely]] {
+               if (index >= N || reflect<T>::keys[index] != key) [[unlikely]] {
+                  // A trailing "[i]" is only a fixed-array column index when the base
+                  // name resolves to a member. Any other bracketed name is literal input
+                  // and remains an unknown member here.
+                  const auto base = csv_column_base_name(key, csv_index);
+                  if (base.size() == key.size()) {
+                     ctx.error = error_code::unknown_key;
+                     return;
+                  }
+                  index = decode_hash_with_size<CSV, T, HashInfo, HashInfo.type>::op(
+                     base.data(), base.data() + base.size(), base.size());
+                  if (index >= N || reflect<T>::keys[index] != base) [[unlikely]] {
+                     ctx.error = error_code::unknown_key;
+                     return;
+                  }
+                  array_column = true;
+               }
+
+               {
                   visit<N>(
                      [&]<size_t I>() {
                         decltype(auto) member = [&]() -> decltype(auto) {
@@ -1438,6 +1485,13 @@ namespace glz
                            }
                         }
                         else {
+                           if (array_column) [[unlikely]] {
+                              // "[i]" was only stripped because the base name exists; it
+                              // cannot index a member that is not a fixed-size array.
+                              ctx.error = error_code::syntax_error;
+                              return;
+                           }
+
                            while (it != end) {
                               parse<CSV>::op<Opts>(member, ctx, it, end);
 
@@ -1470,13 +1524,9 @@ namespace glz
                         }
                      },
                      index);
-
-                  if (bool(ctx.error)) [[unlikely]] {
-                     return;
-                  }
                }
-               else [[unlikely]] {
-                  ctx.error = error_code::unknown_key;
+
+               if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
             }
@@ -1501,66 +1551,92 @@ namespace glz
             if (!at_end) {
                while (true) {
                   for (size_t i = 0; i < n_keys; ++i) {
-                     const auto& key = keys[i].first;
-                     const auto index = decode_hash_with_size<CSV, T, HashInfo, HashInfo.type>::op(
+                     const auto& key = keys[i];
+                     size_t csv_index{};
+                     bool array_column = false;
+
+                     auto index = decode_hash_with_size<CSV, T, HashInfo, HashInfo.type>::op(
                         key.data(), key.data() + key.size(), key.size());
 
-                     if (index < N && reflect<T>::keys[index] == key) [[likely]] {
-                        visit<N>(
-                           [&]<size_t I>() {
-                              decltype(auto) member = [&]() -> decltype(auto) {
-                                 if constexpr (reflectable<T>) {
-                                    return get_member(value, get<I>(to_tie(value)));
-                                 }
-                                 else {
-                                    return get_member(value, get<I>(reflect<T>::values));
-                                 }
-                              }();
-
-                              using M = std::decay_t<decltype(member)>;
-                              if constexpr (fixed_array_value_t<M> && emplace_backable<M>) {
-                                 const auto index = keys[i].second;
-                                 if (row < member.size()) [[likely]] {
-                                    auto& element = member[row];
-                                    if (index < element.size()) {
-                                       parse<CSV>::op<Opts>(element[index], ctx, it, end);
-                                    }
-                                    else {
-                                       ctx.error = error_code::syntax_error;
-                                       return;
-                                    }
-                                 }
-                                 else [[unlikely]] {
-                                    auto& element = member.emplace_back();
-                                    if (index < element.size()) {
-                                       parse<CSV>::op<Opts>(element[index], ctx, it, end);
-                                    }
-                                    else {
-                                       ctx.error = error_code::syntax_error;
-                                       return;
-                                    }
-                                 }
-                              }
-                              else {
-                                 parse<CSV>::op<Opts>(member, ctx, it, end);
-                              }
-                           },
-                           index);
-
-                        if (bool(ctx.error)) [[unlikely]] {
+                     if (index >= N || reflect<T>::keys[index] != key) [[unlikely]] {
+                        // A trailing "[i]" is only a fixed-array column index when the base
+                        // name resolves to a fixed-size array member. Any other bracketed
+                        // name is a literal key and remains an unknown member here.
+                        const auto base = csv_column_base_name(key, csv_index);
+                        if (base.size() == key.size()) {
+                           ctx.error = error_code::unknown_key;
                            return;
                         }
+                        index = decode_hash_with_size<CSV, T, HashInfo, HashInfo.type>::op(
+                           base.data(), base.data() + base.size(), base.size());
+                        if (index >= N || reflect<T>::keys[index] != base) [[unlikely]] {
+                           ctx.error = error_code::unknown_key;
+                           return;
+                        }
+                        array_column = true;
                      }
-                     else [[unlikely]] {
-                        ctx.error = error_code::unknown_key;
+
+                     visit<N>(
+                        [&]<size_t I>() {
+                           decltype(auto) member = [&]() -> decltype(auto) {
+                              if constexpr (reflectable<T>) {
+                                 return get_member(value, get<I>(to_tie(value)));
+                              }
+                              else {
+                                 return get_member(value, get<I>(reflect<T>::values));
+                              }
+                           }();
+
+                           using M = std::decay_t<decltype(member)>;
+                           if constexpr (fixed_array_value_t<M> && emplace_backable<M>) {
+                              const auto element_index = array_column ? csv_index : size_t{};
+                              if (row < member.size()) [[likely]] {
+                                 auto& element = member[row];
+                                 if (element_index < element.size()) {
+                                    parse<CSV>::op<Opts>(element[element_index], ctx, it, end);
+                                 }
+                                 else {
+                                    ctx.error = error_code::syntax_error;
+                                    return;
+                                 }
+                              }
+                              else [[unlikely]] {
+                                 auto& element = member.emplace_back();
+                                 if (element_index < element.size()) {
+                                    parse<CSV>::op<Opts>(element[element_index], ctx, it, end);
+                                 }
+                                 else {
+                                    ctx.error = error_code::syntax_error;
+                                    return;
+                                 }
+                              }
+                           }
+                           else {
+                              if (array_column) [[unlikely]] {
+                                 // "[i]" was only stripped because the base name exists; it
+                                 // cannot index a member that is not a fixed-size array.
+                                 ctx.error = error_code::syntax_error;
+                                 return;
+                              }
+                              parse<CSV>::op<Opts>(member, ctx, it, end);
+                           }
+                        },
+                        index);
+
+                     if (bool(ctx.error)) [[unlikely]] {
                         return;
                      }
 
-                     at_end = it == end;
-                     if (!at_end && *it == csv_delimiter<Opts>()) {
+                     if (i + 1 < n_keys) {
+                        // Every column but the last must be followed by a delimiter; a row
+                        // with fewer cells than the header is a mismatch.
+                        if (it == end || *it != csv_delimiter<Opts>()) [[unlikely]] {
+                           ctx.error = error_code::syntax_error;
+                           return;
+                        }
                         ++it;
-                        at_end = it == end;
                      }
+                     at_end = it == end;
                   }
                   if (!at_end) [[likely]] {
                      if (csv_new_line(ctx, it, end)) {

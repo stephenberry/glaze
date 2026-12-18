@@ -5667,6 +5667,58 @@ suite ndjson_test = [] {
       expect(not glz::read_ndjson<>(v, json));
       expect(v.size() == 0);
    };
+
+   // Issue #3154: a line break separates records. A leftover byte after a record used to start the
+   // next one, so a missing separator produced records the document never contained.
+   "a record separator is required between records"_test = [] {
+      const auto read_ints = [](std::string_view input) {
+         std::string buffer{input}; // resizable, so read as a bounded (not null-terminated) buffer
+         std::vector<int> value{};
+         const auto ec = glz::read_ndjson(value, buffer);
+         return std::pair{ec, value};
+      };
+
+      {
+         auto [ec, v] = read_ints("1 2");
+         expect(ec == glz::error_code::syntax_error) << glz::format_error(ec, "1 2");
+         expect(v == std::vector<int>{1}) << "the second record is framing, not a value: " << v.size();
+      }
+      {
+         auto [ec, v] = read_ints("1 ");
+         expect(ec == glz::error_code::none) << glz::format_error(ec, "1 ");
+         expect(v == std::vector<int>{1}) << "trailing whitespace is not a phantom record: " << v.size();
+      }
+
+      std::vector<std::map<std::string, int>> objects{};
+      std::string adjacent{R"({"a":1}{"a":2})"};
+      expect(glz::read_ndjson(objects, adjacent) == glz::error_code::syntax_error);
+      expect(objects.size() == 1u) << objects.size();
+
+      // The null-terminated (C string) path must agree.
+      std::vector<int> c_str_value{};
+      expect(glz::read_ndjson(c_str_value, "1 2") == glz::error_code::syntax_error);
+      expect(c_str_value == std::vector<int>{1});
+      c_str_value.clear();
+      expect(glz::read_ndjson(c_str_value, "1 ") == glz::error_code::none);
+      expect(c_str_value == std::vector<int>{1});
+
+      // Still valid: line endings, trailing spaces before the break, blank lines, and trailing
+      // whitespace after the final break.
+      for (const std::string_view valid : {"1\n2", "1\n2\n", "1\r\n2\r\n", "1  \n2", "1\n\n2\n  "}) {
+         auto [ec, v] = read_ints(valid);
+         expect(ec == glz::error_code::none) << glz::format_error(ec, valid);
+         expect(v == std::vector<int>{1, 2}) << valid;
+      }
+
+      // Trailing whitespace at the end of the input is ignored, with or without a final line break.
+      const std::pair<std::string_view, std::vector<int>> trailing_whitespace_cases[] = {
+         {"1 ", {1}}, {"1  ", {1}}, {"1\t", {1}}, {"1\n2 ", {1, 2}}, {"1\n2\n \t ", {1, 2}}};
+      for (const auto& [input, expected] : trailing_whitespace_cases) {
+         auto [ec, v] = read_ints(input);
+         expect(ec == glz::error_code::none) << glz::format_error(ec, input);
+         expect(v == expected) << input << ": " << v.size();
+      }
+   };
 };
 
 suite std_function_handling = [] {
@@ -8556,6 +8608,27 @@ suite json_logging = [] {
          s ==
          R"({"pi":3.141,"happy":true,"name":"Stephen","map":{"aa":1,"b":2,"c":3},"arr":["Hello","World",2],"vec":[1,2,3]})")
          << s;
+   };
+
+   "obj non-string keys"_test = [] {
+      std::string s{};
+
+      expect(not glz::write_json(glz::obj{1, 2}, s));
+      expect(s == R"({"1":2})") << s;
+      expect(not glz::validate_json(s));
+
+      expect(not glz::write_json(glz::obj{1, "x"}, s));
+      expect(s == R"({"1":"x"})") << s;
+      expect(not glz::validate_json(s));
+
+      expect(not glz::write_json(glz::obj{"a", 1, 2, 3}, s));
+      expect(s == R"({"a":1,"2":3})") << s;
+
+      expect(not glz::write_json(glz::obj{2.5, 4}, s));
+      expect(s == R"({"2.5":4})") << s;
+
+      expect(not glz::write_json(glz::obj{true, 5}, s));
+      expect(s == R"({"true":5})") << s;
    };
 
    "json_custom_logging"_test = [] {

@@ -2234,27 +2234,37 @@ namespace glz
             return;
          }
 
-         // Handle hex, octal, binary
+         // Handle hex, octal, binary. YAML allows a sign before the base prefix (`-0x1A`), so
+         // the sign is stripped before the prefix is detected and applied to the magnitude
+         // after the digits are parsed.
          if constexpr (std::integral<std::remove_cvref_t<T>>) {
-            if (num_str.size() > 2 && num_str[0] == '0') {
+            using V = std::remove_cvref_t<T>;
+            bool negative = false;
+            std::string_view unsigned_str = num_str;
+            if (!unsigned_str.empty() && (unsigned_str.front() == '+' || unsigned_str.front() == '-')) {
+               negative = (unsigned_str.front() == '-');
+               unsigned_str.remove_prefix(1);
+            }
+
+            if (unsigned_str.size() > 2 && unsigned_str[0] == '0') {
                int base = 10;
                size_t offset = 0;
 
-               if (num_str[1] == 'x' || num_str[1] == 'X') {
+               if (unsigned_str[1] == 'x' || unsigned_str[1] == 'X') {
                   base = 16;
                   offset = 2;
                }
-               else if (num_str[1] == 'o' || num_str[1] == 'O') {
+               else if (unsigned_str[1] == 'o' || unsigned_str[1] == 'O') {
                   base = 8;
                   offset = 2;
                }
-               else if (num_str[1] == 'b' || num_str[1] == 'B') {
+               else if (unsigned_str[1] == 'b' || unsigned_str[1] == 'B') {
                   base = 2;
                   offset = 2;
                }
 
                if (base != 10) {
-                  const auto digits = num_str.substr(offset);
+                  const auto digits = unsigned_str.substr(offset);
                   const bool has_underscores = (digits.find('_') != std::string_view::npos);
 
                   std::string clean_storage;
@@ -2273,10 +2283,46 @@ namespace glz
                      clean_view = digits;
                   }
 
+                  // Parse the magnitude into the unsigned counterpart so that a negative
+                  // value whose magnitude does not fit the signed type (e.g. -0x80000000
+                  // for an int32_t) is still representable.
+                  using U = std::make_unsigned_t<V>;
+                  U magnitude{};
                   auto [ptr, ec] =
-                     std::from_chars(clean_view.data(), clean_view.data() + clean_view.size(), value, base);
-                  if (ec != std::errc{}) {
+                     std::from_chars(clean_view.data(), clean_view.data() + clean_view.size(), magnitude, base);
+                  const bool whole_token = (ptr == clean_view.data() + clean_view.size());
+                  if (ec != std::errc{} || !whole_token) {
+                     // A partial parse means trailing junk after the digits, such as
+                     // `0x1G` or `0b1012`, which is not a number.
                      ctx.error = error_code::parse_number_failure;
+                  }
+                  else if constexpr (std::is_unsigned_v<V>) {
+                     if (negative || magnitude > (std::numeric_limits<V>::max)()) {
+                        ctx.error = error_code::parse_number_failure;
+                     }
+                     else {
+                        value = static_cast<V>(magnitude);
+                     }
+                  }
+                  else {
+                     constexpr U max_magnitude = static_cast<U>((std::numeric_limits<V>::max)());
+                     if (negative) {
+                        if (magnitude > max_magnitude + U{1}) {
+                           ctx.error = error_code::parse_number_failure;
+                        }
+                        else if (magnitude == max_magnitude + U{1}) {
+                           value = (std::numeric_limits<V>::min)();
+                        }
+                        else {
+                           value = static_cast<V>(-static_cast<V>(magnitude));
+                        }
+                     }
+                     else if (magnitude > max_magnitude) {
+                        ctx.error = error_code::parse_number_failure;
+                     }
+                     else {
+                        value = static_cast<V>(magnitude);
+                     }
                   }
                   finalize();
                   return;
@@ -4692,15 +4738,21 @@ namespace glz
          {
             std::remove_cvref_t<T>& target;
             std::remove_cvref_t<T>& saved;
+            error_code& error;
             ~merge_restore_guard()
             {
-               // emplace is a no-op for keys the document already wrote, so only
-               // untouched pre-existing entries are put back.
+               // A failed parse must not leave the target partially updated: drop whatever
+               // entries the document managed to add, then put every pre-existing entry back.
+               // On success emplace is a no-op for keys the document already wrote, so only
+               // untouched pre-existing entries are restored.
+               if (error != error_code::none) {
+                  target.clear();
+               }
                for (auto& entry : saved) {
                   target.emplace(entry.first, std::move(entry.second));
                }
             }
-         } merge_restore{value, preexisting_entries};
+         } merge_restore{value, preexisting_entries, ctx.error};
 
          const bool treat_as_block_mapping =
             !yaml::check_flow_context(Opts) && *it == '{' && yaml::inline_value_has_plain_mapping_indicator(it, end);
@@ -4708,8 +4760,10 @@ namespace glz
          if (*it == '{' && !treat_as_block_mapping) {
             // Flow mapping
             ++it;
-            // Skip whitespace and newlines after opening brace
-            yaml::skip_ws_and_newlines(it, end);
+            // Skip whitespace, newlines and comments after the opening brace
+            yaml::skip_flow_ws_and_newlines(ctx, it, end);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
 
             if (it != end && *it == '}') {
                ++it;
@@ -4721,8 +4775,10 @@ namespace glz
             }
 
             while (it != end) {
-               // Skip whitespace and newlines at start of each iteration
-               yaml::skip_ws_and_newlines(it, end);
+               // Skip whitespace, newlines and comments at start of each iteration
+               yaml::skip_flow_ws_and_newlines(ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
 
                if (it != end && *it == '}') {
                   ++it;
@@ -4839,7 +4895,9 @@ namespace glz
                   }
 
                   ++it; // skip comma
-                  yaml::skip_ws_and_newlines(it, end);
+                  yaml::skip_flow_ws_and_newlines(ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]]
+                     return;
                   continue;
                }
 
@@ -4870,7 +4928,9 @@ namespace glz
                   }
 
                   ++it; // skip comma
-                  yaml::skip_ws_and_newlines(it, end);
+                  yaml::skip_flow_ws_and_newlines(ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]]
+                     return;
                   continue;
                }
 
@@ -4882,7 +4942,12 @@ namespace glz
 
                value.emplace(std::move(key), std::move(val));
 
-               yaml::skip_inline_ws(it, end);
+               // Separators, closing brace and comments may be separated by whitespace and
+               // newlines in flow style; a comment after the value ends its line and the
+               // separator may follow on the next one.
+               yaml::skip_flow_ws_and_newlines(ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
 
                if (it != end && *it == '}') {
                   ++it;
@@ -4893,27 +4958,10 @@ namespace glz
                }
                else if (it != end && *it == ',') {
                   ++it;
-                  // Skip whitespace and newlines after comma
-                  yaml::skip_ws_and_newlines(it, end);
-               }
-               else if (it != end && (*it == '\n' || *it == '\r')) {
-                  // Newlines may precede either the closing brace or the
-                  // separator comma for the next entry.
-                  yaml::skip_ws_and_newlines(it, end);
-                  if (it != end && *it == '}') {
-                     ++it;
-                     yaml::validate_flow_node_adjacent_tail(ctx, it, end);
-                     if (bool(ctx.error)) [[unlikely]]
-                        return;
-                     break;
-                  }
-                  if (it != end && *it == ',') {
-                     ++it;
-                     yaml::skip_ws_and_newlines(it, end);
-                     continue;
-                  }
-                  ctx.error = error_code::syntax_error;
-                  return;
+                  // Skip whitespace, newlines and comments after the comma
+                  yaml::skip_flow_ws_and_newlines(ctx, it, end);
+                  if (bool(ctx.error)) [[unlikely]]
+                     return;
                }
                else {
                   ctx.error = error_code::syntax_error;

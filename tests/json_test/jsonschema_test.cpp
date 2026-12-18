@@ -1059,6 +1059,88 @@ suite nested_optional_inline_test = [] {
    };
 };
 
+// Issue #3154: std::optional<T> lists "null" in `type`, but an enum or variant describes its
+// alternatives with `oneOf`, and `oneOf` requires exactly one matching branch. Without a null
+// branch the generated schema rejected null for a value the reader accepts.
+namespace nullable_oneof
+{
+   using variant_t = std::variant<int, std::string>;
+   using optional_enum_t = std::optional<color>;
+   using optional_variant_t = std::optional<variant_t>;
+   using tuple_t = std::tuple<optional_enum_t, optional_variant_t>;
+}
+
+suite nullable_oneof_schema_test = [] {
+   const auto has_null_type = [](const glz::schema& s) {
+      if (!s.type) {
+         return false;
+      }
+      const auto* str = std::get_if<std::string_view>(&*s.type);
+      if (str) {
+         return *str == "null";
+      }
+      const auto& types = std::get<std::vector<std::string_view>>(*s.type);
+      return std::find(types.begin(), types.end(), "null") != types.end();
+   };
+
+   const auto has_null_branch = [has_null_type](const glz::schema& s) {
+      if (!s.oneOf) {
+         return false;
+      }
+      return std::any_of(s.oneOf->begin(), s.oneOf->end(), has_null_type);
+   };
+
+   "optional enum schema admits null"_test = [has_null_type, has_null_branch] {
+      const auto schema_str = glz::write_json_schema<nullable_oneof::optional_enum_t>().value();
+      auto obj = glz::read_json<glz::schema>(schema_str);
+      expect(obj.has_value()) << schema_str;
+      if (!obj) return;
+
+      expect(has_null_type(*obj)) << schema_str;
+      expect(has_null_branch(*obj)) << "optional enum schema needs a null oneOf branch: " << schema_str;
+
+      // The reader accepts null, so the schema has to as well.
+      nullable_oneof::optional_enum_t value{color::red};
+      expect(glz::read_json(value, "null") == glz::error_code::none);
+      expect(!value.has_value());
+   };
+
+   "optional variant schema admits null"_test = [has_null_type, has_null_branch] {
+      const auto schema_str = glz::write_json_schema<nullable_oneof::optional_variant_t>().value();
+      auto obj = glz::read_json<glz::schema>(schema_str);
+      expect(obj.has_value()) << schema_str;
+      if (!obj) return;
+
+      expect(has_null_type(*obj)) << schema_str;
+      expect(has_null_branch(*obj)) << "optional variant schema needs a null oneOf branch: " << schema_str;
+
+      nullable_oneof::optional_variant_t value{std::in_place, 3};
+      expect(glz::read_json(value, "null") == glz::error_code::none);
+      expect(!value.has_value());
+   };
+
+   "tuple prefixItems admit null for nullable enum and variant"_test = [has_null_type, has_null_branch] {
+      const auto schema_str = glz::write_json_schema<nullable_oneof::tuple_t>().value();
+      auto obj = glz::read_json<glz::schema>(schema_str);
+      expect(obj.has_value()) << schema_str;
+      if (!obj) return;
+
+      expect(obj->prefixItems.has_value()) << schema_str;
+      if (!obj->prefixItems) return;
+      expect(obj->prefixItems->size() == 2u) << schema_str;
+
+      for (const auto& item : *obj->prefixItems) {
+         expect(has_null_type(item)) << schema_str;
+         expect(has_null_branch(item)) << "nullable prefix item needs a null oneOf branch: " << schema_str;
+      }
+
+      nullable_oneof::tuple_t value{color::green, std::nullopt};
+      expect(glz::read_json(value, R"([null,null])") == glz::error_code::none);
+      expect(!std::get<0>(value).has_value());
+      expect(!std::get<1>(value).has_value());
+   };
+};
+
 // Issue #2498: std::optional<T> should never be referenced in $defs.
 // Instead, T goes into $defs and the use-site references T via anyOf + null.
 namespace issue_2498

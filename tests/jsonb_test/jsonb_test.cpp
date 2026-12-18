@@ -3211,4 +3211,49 @@ suite jsonb_self_constraint_tests = [] {
    };
 };
 
+suite char_container_tests = [] {
+   "std::array<char, N> round trips"_test = [] {
+      std::array<char, 8> src{'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'};
+      std::string buf;
+      expect(not glz::write_jsonb(src, buf));
+      std::array<char, 8> dst{};
+      expect(not glz::read_jsonb(dst, buf));
+      expect(dst == src);
+   };
+
+   "std::vector<char> round trips"_test = [] {
+      // The quote forces the escaped TEXTRAW representation.
+      std::vector<char> src{'x', '"', 'y'};
+      std::string buf;
+      expect(not glz::write_jsonb(src, buf));
+      std::vector<char> dst{};
+      expect(not glz::read_jsonb(dst, buf));
+      expect(dst == src);
+   };
+};
+
+suite jsonb_long_double_tests = [] {
+   "long double round trips at full precision"_test = [] {
+      const long double source = 1.0L / 3.0L;
+      std::string buffer{};
+      expect(not glz::write_jsonb(source, buffer));
+      long double out{};
+      expect(not glz::read_jsonb(out, buffer));
+      constexpr bool wide_float_text =
+#if defined(_LIBCPP_VERSION)
+         false;
+#else
+         sizeof(long double) >= 16;
+#endif
+      if constexpr (wide_float_text) {
+         expect(out == source);
+      }
+      else {
+         // Where the wide text path is unavailable (libc++ or 12-byte long double on i386),
+         // JSONB carries the value as a double; the round trip is close, not bit-exact.
+         expect(std::abs(static_cast<double>(out) - static_cast<double>(source)) < 1e-15);
+      }
+   };
+};
+
 int main() { return 0; }
