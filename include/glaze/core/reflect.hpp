@@ -129,12 +129,24 @@ namespace glz
 
    // Named helper instead of IIFE so MSVC's lambda name mangling doesn't alias it
    // against unrelated IIFEs at deeper template instantiation depths.
+   template <size_t N>
+   consteval size_t count_matches(const bool (&matches)[N])
+   {
+      size_t count = 0;
+      for (size_t i = 0; i < N; ++i) {
+         if (matches[i]) {
+            ++count;
+         }
+      }
+      return count;
+   }
+
    // A loop rather than fold expressions over Is, which can be wider than clang's fold limit (see fold_chunk_size).
    template <class Tuple, template <class> class Predicate, size_t... Is>
    consteval auto filter_indices_expand(std::index_sequence<Is...>)
    {
       constexpr bool matches[] = {Predicate<glz::tuple_element_t<Is, Tuple>>::value...};
-      constexpr size_t count = size_t(std::ranges::count(matches, true));
+      constexpr size_t count = count_matches(matches);
 
       std::array<size_t, count> indices{};
       size_t index = 0;
@@ -313,10 +325,9 @@ namespace glz
 
       static constexpr auto size = tuple_size_v<decltype(values)>;
 
-      // A static member function rather than for_each with a lambda: MSVC can give the lambdas of different
-      // reflect<T> specializations the same identity, and for_each, being templated on the lambda's type, then
-      // fills one type's keys from another's (seen as a failed round trip in an MSVC Debug build). Folds are
-      // chunked to stay within clang's fold limit (see fold_chunk_size).
+      // Keep this form, and that of keys_info: simplifying the two together (keys filled by for_each, or directly
+      // from the lambda without key_array; keys_info checking uniqueness only on a failed build) made MSVC Debug
+      // fail a BEVE round trip. Folds are chunked to stay within clang's fold limit (see fold_chunk_size).
       template <size_t Begin, size_t End>
       static constexpr void fill_keys(std::array<sv, size>& res)
       {
@@ -333,12 +344,13 @@ namespace glz
          }
       }
 
-      static constexpr auto keys = [] {
+      static constexpr auto key_array = [] {
          std::array<sv, size> res{};
          fill_keys<0, size>(res);
          return res;
       }();
-      static_assert(keys_are_unique(keys), "glz::meta contains a duplicate key");
+      static_assert(keys_are_unique(key_array), "glz::meta contains a duplicate key");
+      static constexpr auto keys = key_array;
 
       template <size_t I>
       using elem = decltype(get<I>(values));
@@ -2379,14 +2391,14 @@ namespace glz
       return info;
    }
 
+   // glz::meta does not deduplicate keys, and a duplicate makes the object reader and writer
+   // disagree with each other while the document stays syntactically valid. Reject it at compile
+   // time rather than emitting {"a":1,"a":2}. (reflect<T>::keys already asserts this for glz::meta; the
+   // check here also covers keys produced in other ways, such as rename_key.)
    template <class T>
    constexpr auto keys_info = [] {
-      constexpr auto info = make_keys_info(reflect<T>::keys);
-      // Duplicate keys can still arise where reflect<T> does not check them, e.g. through rename_key. Every hash
-      // strategy fails on duplicates, so only a failed build pays for the check.
-      static_assert(info.type != hash_type::invalid || keys_are_unique(reflect<T>::keys),
-                    "the keys of this type contain a duplicate");
-      return info;
+      static_assert(keys_are_unique(reflect<T>::keys), "the keys of this type contain a duplicate");
+      return make_keys_info(reflect<T>::keys);
    }();
 
    template <class T>
