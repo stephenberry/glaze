@@ -83,9 +83,17 @@ namespace glz
                // rather than in glz::read so every YAML entry point is covered, and only on the
                // outermost parse so a nested document does not hand itself a fresh budget.
                if constexpr (requires { ctx.alias_expansion_budget; } && requires { size_t(end - it); }) {
-                  const size_t scaled = size_t(end - it) * yaml::max_alias_expansion_factor;
-                  ctx.alias_expansion_budget =
-                     scaled > yaml::min_alias_expansion_bytes ? scaled : yaml::min_alias_expansion_bytes;
+                  constexpr size_t factor = yaml::check_max_alias_expansion_factor(Opts);
+                  if constexpr (factor == 0) {
+                     ctx.alias_expansion_budget = 0; // unbudgeted, by request
+                  }
+                  else {
+                     const size_t input = size_t(end - it);
+                     constexpr size_t size_limit = (std::numeric_limits<size_t>::max)();
+                     const size_t scaled = input > size_limit / factor ? size_limit : input * factor;
+                     ctx.alias_expansion_budget =
+                        scaled > yaml::min_alias_expansion_bytes ? scaled : yaml::min_alias_expansion_bytes;
+                  }
                }
                // Same treatment for the text complex keys materialize, seeded on its own budget so
                // exhausting one reports which of the two ran away.
@@ -3176,50 +3184,80 @@ namespace glz
          return false;
       }
 
-      // Parse block sequence
+      // Parse a block sequence item's value into `element`, positioned just past its dash and the
+      // spaces after it: a value on the dash's line, or a block nested on the lines below. Shared by
+      // every sequence reader so a fixed-size tuple lays out its elements as a std::vector does.
+      // `line_indent` is the indent of the dash's line and `dash_col` the dash's column.
+      template <auto Opts, class Element, class Ctx, class It, class End>
+      inline void parse_block_sequence_item(Element& element, Ctx& ctx, It& it, End end, const int32_t line_indent,
+                                            const int32_t dash_col)
+      {
+         using value_type = std::remove_cvref_t<Element>;
+         // Check what follows
+         if (it != end && !yaml::line_end_or_comment_table[static_cast<uint8_t>(*it)]) {
+            // Content on same line as dash - set indent to one less than content column
+            // This allows nested block mappings to continue parsing keys at the content indent
+            // For "- key: val", if dash is at column 0, content is at column 2
+            // We set parent indent to 1 so keys at column 2 pass the "indent > parent" check
+            if (!ctx.push_indent(line_indent + 1)) [[unlikely]]
+               return;
+            const bool prev_sequence_item_value_context = ctx.sequence_item_value_context;
+            const int32_t prev_sequence_dash_indent = ctx.sequence_dash_indent;
+            ctx.sequence_item_value_context = true;
+            ctx.sequence_dash_indent = dash_col;
+            from<YAML, value_type>::template op<Opts>(element, ctx, it, end);
+            ctx.sequence_dash_indent = prev_sequence_dash_indent;
+            ctx.sequence_item_value_context = prev_sequence_item_value_context;
+            ctx.pop_indent();
+         }
+         else {
+            // Value on next line - nested block
+            skip_ws_and_comment(it, end);
+            skip_newline(it, end);
+
+            // Get indent of nested content
+            auto nested_start = it;
+            int32_t nested_indent = measure_indent(it, end, ctx);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            it = nested_start;
+
+            // Content is nested only if indented more than the current line.
+            // When line_indent is negative (root level), use 0 as the baseline.
+            // This prevents content at column 0 from being treated as nested.
+            const int32_t effective_line_indent = (line_indent < 0) ? 0 : line_indent;
+            if (nested_indent > effective_line_indent) {
+               // Save and set indent for nested parsing.
+               // A struct element reads the pushed indent as its own key column; every
+               // other element type reads it as the enclosing baseline, so it gets one
+               // less than the content indent and its content passes "indent > parent".
+               const int32_t element_indent =
+                  receives_block_mapping_column<value_type>() ? nested_indent : nested_indent - 1;
+               if (!ctx.push_indent(element_indent)) [[unlikely]]
+                  return;
+               const bool prev_sequence_item_value_context = ctx.sequence_item_value_context;
+               const int32_t prev_sequence_dash_indent = ctx.sequence_dash_indent;
+               ctx.sequence_item_value_context = true;
+               ctx.sequence_dash_indent = dash_col;
+               from<YAML, value_type>::template op<Opts>(element, ctx, it, end);
+               ctx.sequence_dash_indent = prev_sequence_dash_indent;
+               ctx.sequence_item_value_context = prev_sequence_item_value_context;
+               ctx.pop_indent();
+            }
+            // else: empty element (default constructed)
+         }
+      }
+
+      // Drive a block sequence
       // - item1
       // - item2
-      template <auto Opts, class T, class Ctx, class It, class End>
-      inline void parse_block_sequence(T&& value, Ctx& ctx, It& it, End end, int32_t sequence_indent)
+      // Each item's dash, indentation, comments and anchor are handled here; `read_item` is called
+      // once per item with a function that reads the item's value into the element it is passed,
+      // and chooses that element (or sets ctx.error). Every block sequence reader shares this, so a
+      // fixed-size tuple reads its elements exactly as a std::vector does.
+      template <auto Opts, class Ctx, class It, class End, class ReadItem>
+      inline void parse_block_sequence_items(Ctx& ctx, It& it, End end, int32_t sequence_indent, ReadItem&& read_item)
       {
-         using V = std::remove_cvref_t<T>;
-         using value_type = typename V::value_type;
-
-         struct sequence_container_adapter
-         {
-            size_t index = 0;
-
-            inline bool fixed_capacity_reached(const V& container) const noexcept
-            {
-               if constexpr (!resizable<V>) {
-                  return index >= container.size();
-               }
-               else {
-                  (void)container;
-                  return false;
-               }
-            }
-
-            inline void commit_fixed_slot() noexcept { ++index; }
-
-            inline void append(V& container, value_type&& element) noexcept
-            {
-               if constexpr (emplace_backable<V>) {
-                  container.emplace_back(std::move(element));
-               }
-               else if constexpr (emplaceable<V>) {
-                  container.emplace(std::move(element));
-               }
-            }
-         };
-
-         // Overwrite (do not append to) any pre-existing contents. A block
-         // sequence is only entered once a '-' item is confirmed, so clearing
-         // up front correctly (re)assigns the container to the parsed sequence.
-         clear_sequence_before_read<Opts>(value);
-
-         sequence_container_adapter adapter{};
-
          // Track if this is the first item (for handling whitespace-consumed case)
          bool first_item = true;
          bool has_pending_item_anchor = false;
@@ -3403,59 +3441,7 @@ namespace glz
             auto parse_element = [&](auto& element) {
                const char* element_start = (it != end) ? &*it : nullptr;
 
-               // Check what follows
-               if (it != end && !yaml::line_end_or_comment_table[static_cast<uint8_t>(*it)]) {
-                  // Content on same line as dash - set indent to one less than content column
-                  // This allows nested block mappings to continue parsing keys at the content indent
-                  // For "- key: val", if dash is at column 0, content is at column 2
-                  // We set parent indent to 1 so keys at column 2 pass the "indent > parent" check
-                  if (!ctx.push_indent(line_indent + 1)) [[unlikely]]
-                     return;
-                  const bool prev_sequence_item_value_context = ctx.sequence_item_value_context;
-                  const int32_t prev_sequence_dash_indent = ctx.sequence_dash_indent;
-                  ctx.sequence_item_value_context = true;
-                  ctx.sequence_dash_indent = dash_col;
-                  from<YAML, value_type>::template op<Opts>(element, ctx, it, end);
-                  ctx.sequence_dash_indent = prev_sequence_dash_indent;
-                  ctx.sequence_item_value_context = prev_sequence_item_value_context;
-                  ctx.pop_indent();
-               }
-               else {
-                  // Value on next line - nested block
-                  skip_ws_and_comment(it, end);
-                  skip_newline(it, end);
-
-                  // Get indent of nested content
-                  auto nested_start = it;
-                  int32_t nested_indent = measure_indent(it, end, ctx);
-                  if (bool(ctx.error)) [[unlikely]]
-                     return;
-                  it = nested_start;
-
-                  // Content is nested only if indented more than the current line.
-                  // When line_indent is negative (root level), use 0 as the baseline.
-                  // This prevents content at column 0 from being treated as nested.
-                  const int32_t effective_line_indent = (line_indent < 0) ? 0 : line_indent;
-                  if (nested_indent > effective_line_indent) {
-                     // Save and set indent for nested parsing.
-                     // A struct element reads the pushed indent as its own key column; every
-                     // other element type reads it as the enclosing baseline, so it gets one
-                     // less than the content indent and its content passes "indent > parent".
-                     const int32_t element_indent =
-                        receives_block_mapping_column<value_type>() ? nested_indent : nested_indent - 1;
-                     if (!ctx.push_indent(element_indent)) [[unlikely]]
-                        return;
-                     const bool prev_sequence_item_value_context = ctx.sequence_item_value_context;
-                     const int32_t prev_sequence_dash_indent = ctx.sequence_dash_indent;
-                     ctx.sequence_item_value_context = true;
-                     ctx.sequence_dash_indent = dash_col;
-                     from<YAML, value_type>::template op<Opts>(element, ctx, it, end);
-                     ctx.sequence_dash_indent = prev_sequence_dash_indent;
-                     ctx.sequence_item_value_context = prev_sequence_item_value_context;
-                     ctx.pop_indent();
-                  }
-                  // else: empty element (default constructed)
-               }
+               parse_block_sequence_item<Opts>(element, ctx, it, end, line_indent, dash_col);
 
                if (has_pending_item_anchor && !bool(ctx.error)) {
                   const char* element_end = (it != end) ? &*it : element_start;
@@ -3465,31 +3451,7 @@ namespace glz
                }
             };
 
-            if constexpr (emplace_backable<V>) {
-               auto& element = value.emplace_back();
-               parse_element(element);
-            }
-            else if constexpr (emplaceable<V>) {
-               value_type element{};
-               parse_element(element);
-               if (!bool(ctx.error)) {
-                  adapter.append(value, std::move(element));
-               }
-            }
-            else if constexpr (!resizable<V>) {
-               // Fixed-size (e.g. std::array): an item beyond the last slot is an error, as in JSON.
-               // Checked only once another item is confirmed, so a full container still ends cleanly.
-               if (adapter.fixed_capacity_reached(value)) [[unlikely]] {
-                  ctx.error = error_code::exceeded_static_array_size;
-                  return;
-               }
-               parse_element(value[adapter.index]);
-               adapter.commit_fixed_slot();
-            }
-            else {
-               ctx.error = error_code::syntax_error;
-               return;
-            }
+            read_item(parse_element);
 
             first_item = false;
 
@@ -3499,6 +3461,62 @@ namespace glz
             // Note: after parsing nested block content, iterator may already be
             // at the start of the next line. The outer loop will handle it.
          }
+      }
+
+      // Parse a block sequence into a container
+      template <auto Opts, class T, class Ctx, class It, class End>
+      inline void parse_block_sequence(T&& value, Ctx& ctx, It& it, End end, int32_t sequence_indent)
+      {
+         using V = std::remove_cvref_t<T>;
+         using value_type = typename V::value_type;
+
+         // Overwrite (do not append to) any pre-existing contents. A block
+         // sequence is only entered once a '-' item is confirmed, so clearing
+         // up front correctly (re)assigns the container to the parsed sequence.
+         clear_sequence_before_read<Opts>(value);
+
+         [[maybe_unused]] size_t index = 0; // the next slot of a fixed-size container
+
+         parse_block_sequence_items<Opts>(ctx, it, end, sequence_indent, [&](auto&& parse_element) {
+            if constexpr (emplace_backable<V>) {
+               auto& element = value.emplace_back();
+               parse_element(element);
+            }
+            else if constexpr (emplaceable<V>) {
+               value_type element{};
+               parse_element(element);
+               if (!bool(ctx.error)) {
+                  value.emplace(std::move(element));
+               }
+            }
+            else if constexpr (!resizable<V>) {
+               // Fixed-size (e.g. std::array): an item beyond the last slot is an error, as in JSON.
+               // Checked only once another item is confirmed, so a full container still ends cleanly.
+               if (index >= value.size()) [[unlikely]] {
+                  ctx.error = error_code::exceeded_static_array_size;
+                  return;
+               }
+               parse_element(value[index]);
+               ++index;
+            }
+            else {
+               ctx.error = error_code::syntax_error;
+            }
+         });
+      }
+
+      // The indent a block sequence reads against, from the enclosing node's indent. Shared by the
+      // container, set and tuple readers.
+      template <class Ctx>
+      inline int32_t block_sequence_indent(const Ctx& ctx) noexcept
+      {
+         if (ctx.current_indent() < 0) {
+            return ctx.current_indent();
+         }
+         if (ctx.allow_indentless_sequence) {
+            return ctx.current_indent() > 0 ? ctx.current_indent() - 1 : 0;
+         }
+         return ctx.current_indent() + 1;
       }
 
       // Detect whether there is nested block content after a `key:` with no same-line value.
@@ -4180,11 +4198,7 @@ namespace glz
             if (preamble.tag != yaml::yaml_tag::none || preamble.node_props.has_anchor) {
                it = peek;
             }
-            int32_t seq_indent = ctx.current_indent();
-            if (*it == '-' && ctx.current_indent() >= 0) {
-               seq_indent = ctx.allow_indentless_sequence ? (ctx.current_indent() > 0 ? (ctx.current_indent() - 1) : 0)
-                                                          : (ctx.current_indent() + 1);
-            }
+            const int32_t seq_indent = *it == '-' ? yaml::block_sequence_indent(ctx) : ctx.current_indent();
             yaml::parse_block_sequence<Opts>(value, ctx, it, end, seq_indent);
          }
          else {
@@ -4231,11 +4245,7 @@ namespace glz
             if (preamble.tag != yaml::yaml_tag::none || preamble.node_props.has_anchor) {
                it = peek;
             }
-            int32_t seq_indent = ctx.current_indent();
-            if (*it == '-' && ctx.current_indent() >= 0) {
-               seq_indent = ctx.allow_indentless_sequence ? (ctx.current_indent() > 0 ? (ctx.current_indent() - 1) : 0)
-                                                          : (ctx.current_indent() + 1);
-            }
+            const int32_t seq_indent = *it == '-' ? yaml::block_sequence_indent(ctx) : ctx.current_indent();
             yaml::parse_block_sequence<Opts>(value, ctx, it, end, seq_indent);
          }
          else {
@@ -4265,6 +4275,10 @@ namespace glz
                return glz::tuple_size_v<T>;
             }
          }();
+
+         // Where the node starts, before its leading whitespace: a block sequence measures its
+         // indentation from there, as the container readers do.
+         const auto node_start = it;
 
          yaml::skip_inline_ws(it, end);
 
@@ -4354,88 +4368,34 @@ namespace glz
             ++it; // Skip ']'
          }
          else if (*it == '-') {
-            // Block sequence
-            size_t index = 0;
-
-            while (it != end && index < N) {
-               // Skip whitespace and measure indent
-               auto line_start = it;
-               yaml::skip_inline_ws(it, end);
-
-               if (it == end) break;
-
-               // Skip blank lines
-               if (*it == '\n' || *it == '\r') {
-                  yaml::skip_newline(it, end);
-                  continue;
-               }
-
-               if (*it != '-') {
-                  it = line_start;
-                  break;
-               }
-
-               // Published to the element as parse_block_sequence does, so a multi-line plain
-               // scalar element ends at the next "- " entry rather than folding it in.
-               int32_t dash_col = static_cast<int32_t>(it - line_start);
-               if constexpr (std::is_pointer_v<std::decay_t<It>>) {
-                  if (ctx.stream_begin) {
-                     dash_col = ctx.line_prefix_before(&*it).column;
-                  }
-               }
-
-               ++it; // Skip '-'
-
-               // Check valid sequence indicator
-               if (it != end && !yaml::whitespace_or_line_end_table[static_cast<uint8_t>(*it)]) {
-                  it = line_start;
-                  break;
-               }
-
-               yaml::skip_inline_ws(it, end);
-
-               const bool prev_sequence_item_value_context = ctx.sequence_item_value_context;
-               const int32_t prev_sequence_dash_indent = ctx.sequence_dash_indent;
-               ctx.sequence_item_value_context = true;
-               ctx.sequence_dash_indent = dash_col;
-
-               // Parse element at current index
-               [&]<size_t... Is>(std::index_sequence<Is...>) {
-                  (
-                     [&]<size_t I>() {
-                        if (I == index) {
-                           if constexpr (is_std_tuple<T>) {
-                              using element_t = std::tuple_element_t<I, std::remove_cvref_t<T>>;
-                              from<YAML, element_t>::template op<Opts>(std::get<I>(value), ctx, it, end);
-                           }
-                           else if constexpr (glaze_array_t<T>) {
-                              using element_t = std::decay_t<decltype(get_member(value, glz::get<I>(meta_v<T>)))>;
-                              from<YAML, element_t>::template op<Opts>(get_member(value, glz::get<I>(meta_v<T>)), ctx,
-                                                                       it, end);
-                           }
-                           else {
-                              using element_t = std::decay_t<decltype(glz::get<I>(value))>;
-                              from<YAML, element_t>::template op<Opts>(glz::get<I>(value), ctx, it, end);
-                           }
-                        }
-                     }.template operator()<Is>(),
-                     ...);
-               }(std::make_index_sequence<N>{});
-
-               ctx.sequence_dash_indent = prev_sequence_dash_indent;
-               ctx.sequence_item_value_context = prev_sequence_item_value_context;
-
-               if (bool(ctx.error)) [[unlikely]]
-                  return;
-
-               ++index;
-
-               // Skip to next line
-               yaml::skip_ws_and_comment(it, end);
-               if (it != end && (*it == '\n' || *it == '\r')) {
-                  yaml::skip_newline(it, end);
-               }
+            // Block sequence: each item is laid out as a std::vector's is, element I of the tuple
+            // receiving item I.
+            if (tag == yaml::yaml_tag::none) {
+               it = node_start;
             }
+            const int32_t seq_indent = *it == '-' ? yaml::block_sequence_indent(ctx) : ctx.current_indent();
+            size_t index = 0;
+            yaml::parse_block_sequence_items<Opts>(ctx, it, end, seq_indent, [&](auto&& parse_element) {
+               if (index >= N) [[unlikely]] {
+                  ctx.error = error_code::exceeded_static_array_size;
+                  return;
+               }
+               visit<N>(
+                  [&]<size_t I>() {
+                     if constexpr (is_std_tuple<T>) {
+                        parse_element(std::get<I>(value));
+                     }
+                     else if constexpr (glaze_array_t<T>) {
+                        parse_element(get_member(value, glz::get<I>(meta_v<T>)));
+                     }
+                     else {
+                        parse_element(glz::get<I>(value));
+                     }
+                     return !bool(ctx.error);
+                  },
+                  index);
+               ++index;
+            });
          }
          else {
             ctx.error = error_code::syntax_error;
