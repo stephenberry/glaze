@@ -517,10 +517,6 @@ namespace glz
    template <char C>
    GLZ_ALWAYS_INLINE bool match(is_context auto& ctx, auto&& it) noexcept
    {
-      if (*it == '\0') [[unlikely]] {
-         ctx.error = error_code::unexpected_end;
-         return true;
-      }
       if (*it != C) [[unlikely]] {
          if constexpr (C == '"') {
             ctx.error = error_code::expected_quote;

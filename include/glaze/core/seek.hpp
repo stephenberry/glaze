@@ -110,6 +110,22 @@ namespace glz
       }
    } // namespace detail
 
+   namespace detail
+   {
+      // A plain loop rather than sv::find/rfind: pointers given as template arguments are split at compile time, and
+      // libstdc++'s find (__builtin_memchr) is not a constant expression over a template parameter object once
+      // -fsanitize=undefined instruments it.
+      constexpr size_t find_slash(const sv s, size_t pos = 0) noexcept
+      {
+         for (; pos < s.size(); ++pos) {
+            if (s[pos] == '/') {
+               return pos;
+            }
+         }
+         return sv::npos;
+      }
+   }
+
    // Splits "/token/rest" into {"token", "/rest"}; the trailing token yields {"token", ""}
    // and an empty pointer yields {"", ""}.
    // TODO: handle ~ and / characters for full JSON pointer support
@@ -119,7 +135,7 @@ namespace glz
          return {"", ""};
       }
       s.remove_prefix(1);
-      const auto i = s.find('/');
+      const auto i = detail::find_slash(s);
       if (i == sv::npos) {
          return {s, ""};
       }
@@ -329,6 +345,9 @@ namespace glz
    template <class V, class T>
    expected<get_reference_type<V, T>, error_ctx> get(T&& root_value, sv json_ptr)
    {
+      if (!detail::valid_json_pointer(json_ptr)) [[unlikely]] {
+         return unexpected(error_ctx{0, error_code::invalid_json_pointer});
+      }
       get_pointer_type<V, T> result{};
       error_code ec{};
       seek(
@@ -374,6 +393,9 @@ namespace glz
    template <class V, class T>
    expected<V, error_code> get_value(T&& root_value, sv json_ptr) noexcept
    {
+      if (!detail::valid_json_pointer(json_ptr)) [[unlikely]] {
+         return unexpected(error_code::invalid_json_pointer);
+      }
       V result{};
       bool found{};
       error_code ec{};
@@ -491,7 +513,7 @@ namespace glz
    constexpr size_t json_ptr_depth(const auto s)
    {
       size_t count = 0;
-      for (size_t i = 0; (i = s.find('/', i)) != std::string::npos; ++i) {
+      for (size_t i = 0; (i = detail::find_slash(sv{s}, i)) != sv::npos; ++i) {
          ++count;
       }
       return count;

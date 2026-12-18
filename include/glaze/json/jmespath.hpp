@@ -39,6 +39,30 @@ namespace glz
        * @param s The input string_view to trim.
        * @return A string_view with leading whitespace removed.
        */
+      // Character searches written as plain loops rather than std::string_view::find/rfind. Expressions given as
+      // template arguments are tokenized at compile time, and libstdc++ implements find with __builtin_memchr,
+      // which is not a constant expression over a template parameter object once -fsanitize=undefined
+      // instruments it.
+      inline constexpr size_t find_char(std::string_view s, char c, size_t pos = 0) noexcept
+      {
+         for (size_t i = pos; i < s.size(); ++i) {
+            if (s[i] == c) {
+               return i;
+            }
+         }
+         return std::string_view::npos;
+      }
+
+      inline constexpr size_t rfind_char(std::string_view s, char c) noexcept
+      {
+         for (size_t i = s.size(); i > 0; --i) {
+            if (s[i - 1] == c) {
+               return i - 1;
+            }
+         }
+         return std::string_view::npos;
+      }
+
       inline constexpr std::string_view trim_left(std::string_view s)
       {
          size_t start = 0;
@@ -174,7 +198,7 @@ namespace glz
             size_t start = 0;
             while (start < token.size()) {
                // Find the next '['
-               auto open = token.find('[', start);
+               auto open = find_char(token, '[', start);
                if (open == std::string_view::npos) {
                   // No more bracketed segments
                   if (start < token.size()) {
@@ -189,7 +213,7 @@ namespace glz
                      final_tokens.push_back(token.substr(start, open - start));
                   }
                   // Now find the closing bracket ']'
-                  auto close = token.find(']', open + 1);
+                  auto close = find_char(token, ']', open + 1);
                   if (close == std::string_view::npos) {
                      // Mismatched bracket
                      return tokenization_error::unbalanced_brackets;
@@ -315,14 +339,14 @@ namespace glz
          ArrayParseResult result;
 
          // Find the first '['
-         auto open_pos = token.find('[');
+         auto open_pos = find_char(token, '[');
          if (open_pos == std::string_view::npos) {
             // No array access, just a key.
             result.key = token;
             return result;
          }
 
-         auto close_pos = token.rfind(']');
+         auto close_pos = rfind_char(token, ']');
          if (close_pos == std::string_view::npos || close_pos < open_pos) {
             // Mismatched brackets -> error
             result.key = token.substr(0, open_pos);

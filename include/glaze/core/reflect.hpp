@@ -1103,12 +1103,16 @@ namespace glz
       binary_search // Fallback: binary search through sorted values (N > 16)
    };
 
+   // The narrowest index type that can hold every index of an N entry table plus the "not found" marker N.
+   template <size_t N>
+   using bucket_value_t = std::conditional_t<(N < 256), uint8_t, std::conditional_t<(N < 65536), uint16_t, uint32_t>>;
+
    template <size_t N, size_t TableSize>
    struct int_keys_info_t
    {
       // Note: table must be first to work around Apple clang NTTP bug where
       // arrays at the end of structs get corrupted when passed as template parameters
-      std::array<size_t, TableSize> table{}; // For small_range/modular: maps key → index
+      std::array<bucket_value_t<N>, TableSize> table{}; // For small_range/modular: maps key → index
       int_hash_type type{};
       int64_t min_value{};
       int64_t max_value{};
@@ -1238,12 +1242,12 @@ namespace glz
          else if constexpr (power_of_two_info.first) {
             constexpr auto tbl_size = power_of_two_info.second;
             int_keys_info_t<N, tbl_size> info{.type = int_hash_type::power_of_two, .table_size = tbl_size};
-            info.table.fill(static_cast<size_t>(N));
+            info.table.fill(static_cast<bucket_value_t<N>>(N));
 
             using UnsignedU = std::make_unsigned_t<U>;
             for (size_t i = 0; i < N; ++i) {
                const auto bit = std::countr_zero(static_cast<UnsignedU>(vals[i]));
-               info.table[bit] = i;
+               info.table[bit] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
@@ -1251,11 +1255,10 @@ namespace glz
             // Strategy 3: Small range → sparse lookup table
             int_keys_info_t<N, sparse_threshold> info{
                .type = int_hash_type::small_range, .min_value = min_val, .max_value = max_val, .table_size = range + 1};
-            info.table.fill(static_cast<size_t>(N));
+            info.table.fill(static_cast<bucket_value_t<N>>(N));
 
             for (size_t i = 0; i < N; ++i) {
-               info.table[static_cast<size_t>(static_cast<std::make_unsigned_t<U>>(vals[i]) -
-                                              static_cast<std::make_unsigned_t<U>>(min_val))] = i;
+               info.table[distance_from_min(vals[i])] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
@@ -1287,11 +1290,11 @@ namespace glz
                // Standard modular hash works
                int_keys_info_t<N, table_size> info{
                   .type = int_hash_type::modular, .seed = modular_info.second, .table_size = table_size};
-               info.table.fill(static_cast<size_t>(N));
+               info.table.fill(static_cast<bucket_value_t<N>>(N));
 
                for (size_t i = 0; i < N; ++i) {
                   const auto h = (static_cast<uint64_t>(vals[i]) * info.seed) % table_size;
-                  info.table[h] = i;
+                  info.table[h] = static_cast<bucket_value_t<N>>(i);
                }
                return info;
             }
@@ -1337,12 +1340,12 @@ namespace glz
                                                       .seed = shifted_info.second,
                                                       .table_size = table_size,
                                                       .shift = common_shift};
-                  info.table.fill(static_cast<size_t>(N));
+                  info.table.fill(static_cast<bucket_value_t<N>>(N));
 
                   for (size_t i = 0; i < N; ++i) {
                      const auto shifted = static_cast<uint64_t>(vals[i]) >> common_shift;
                      const auto h = (shifted * info.seed) % table_size;
-                     info.table[h] = i;
+                     info.table[h] = static_cast<bucket_value_t<N>>(i);
                   }
                   return info;
                }
@@ -1646,9 +1649,6 @@ namespace glz
       h ^= h >> 47;
       return h;
    }
-
-   template <size_t N>
-   using bucket_value_t = std::conditional_t < N<256, uint8_t, uint16_t>;
 
    // The larger the underlying bucket the more we avoid collisions with invalid keys.
    // This improves performance of rejecting invalid keys because we don't have to do
@@ -2492,7 +2492,7 @@ namespace glz
                      return 0; // MSVC has a compiler bug that prevents us from returning N, but this is unreachable
                   }
                }();
-               info.table[h] = i;
+               info.table[h] = static_cast<bucket_value_t<N>>(i);
             }
 
             return info;
@@ -2510,13 +2510,13 @@ namespace glz
                for (size_t i = 0; i < N; ++i) {
                   const auto x = uint16_t(keys[i][k_info.unique_index]) | (uint16_t(keys[i].size()) << 8);
                   const auto h = bitmix(x, info.seed) % bsize;
-                  info.table[h] = i;
+                  info.table[h] = static_cast<bucket_value_t<N>>(i);
                }
             }
             else {
                for (size_t i = 0; i < N; ++i) {
                   const auto h = uint8_t(keys[i][k_info.unique_index]);
-                  info.table[h] = i;
+                  info.table[h] = static_cast<bucket_value_t<N>>(i);
                }
             }
             return info;
@@ -2535,7 +2535,7 @@ namespace glz
                const auto n = keys[i].size();
                const auto x = uint16_t(keys[i][data.unique_index[n]]) | (uint16_t(n) << 8);
                const auto h = bitmix(x, info.seed) % bsize;
-               info.table[h] = i;
+               info.table[h] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
@@ -2548,7 +2548,7 @@ namespace glz
             constexpr auto bsize = bucket_size(full_flat, N);
             for (size_t i = 0; i < N; ++i) {
                const auto h = full_hash_impl(keys[i], info.seed, info.min_length, info.max_length) % bsize;
-               info.table[h] = i;
+               info.table[h] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
@@ -3170,13 +3170,16 @@ namespace glz
          // Unsigned subtraction: the span of a wide enum can exceed a signed range.
          using UnsignedU = std::make_unsigned_t<U>;
          constexpr auto range = static_cast<size_t>(static_cast<UnsignedU>(max_val) - static_cast<UnsignedU>(min_val));
+         constexpr auto distance_from_min = [](U value) {
+            return static_cast<size_t>(static_cast<UnsignedU>(value) - static_cast<UnsignedU>(min_val));
+         };
 
          // Check for sequential IDs
          constexpr bool is_sequential = [&]() {
             if (range + 1 != N) return false;
             std::array<bool, N> seen{};
             for (const auto v : vals) {
-               const auto idx = static_cast<size_t>(static_cast<UnsignedU>(v) - static_cast<UnsignedU>(min_val));
+               const auto idx = distance_from_min(v);
                if (idx >= N || seen[idx]) return false;
                seen[idx] = true;
             }
@@ -3221,23 +3224,22 @@ namespace glz
          else if constexpr (power_of_two_info.first) {
             constexpr auto tbl_size = power_of_two_info.second;
             int_keys_info_t<N, tbl_size> info{.type = int_hash_type::power_of_two, .table_size = tbl_size};
-            info.table.fill(static_cast<size_t>(N));
+            info.table.fill(static_cast<bucket_value_t<N>>(N));
 
             using UnsignedU = std::make_unsigned_t<U>;
             for (size_t i = 0; i < N; ++i) {
                const auto bit = std::countr_zero(static_cast<UnsignedU>(vals[i]));
-               info.table[bit] = i;
+               info.table[bit] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
          else if constexpr (range < sparse_threshold) {
             int_keys_info_t<N, sparse_threshold> info{
                .type = int_hash_type::small_range, .min_value = min_val, .max_value = max_val, .table_size = range + 1};
-            info.table.fill(static_cast<size_t>(N));
+            info.table.fill(static_cast<bucket_value_t<N>>(N));
 
             for (size_t i = 0; i < N; ++i) {
-               info.table[static_cast<size_t>(static_cast<std::make_unsigned_t<U>>(vals[i]) -
-                                              static_cast<std::make_unsigned_t<U>>(min_val))] = i;
+               info.table[distance_from_min(vals[i])] = static_cast<bucket_value_t<N>>(i);
             }
             return info;
          }
@@ -3269,11 +3271,11 @@ namespace glz
                // Standard modular hash works
                int_keys_info_t<N, table_size> info{
                   .type = int_hash_type::modular, .seed = modular_info.second, .table_size = table_size};
-               info.table.fill(static_cast<size_t>(N));
+               info.table.fill(static_cast<bucket_value_t<N>>(N));
 
                for (size_t i = 0; i < N; ++i) {
                   const auto h = (static_cast<uint64_t>(vals[i]) * info.seed) % table_size;
-                  info.table[h] = i;
+                  info.table[h] = static_cast<bucket_value_t<N>>(i);
                }
                return info;
             }
@@ -3319,12 +3321,12 @@ namespace glz
                                                       .seed = shifted_info.second,
                                                       .table_size = table_size,
                                                       .shift = common_shift};
-                  info.table.fill(static_cast<size_t>(N));
+                  info.table.fill(static_cast<bucket_value_t<N>>(N));
 
                   for (size_t i = 0; i < N; ++i) {
                      const auto shifted = static_cast<uint64_t>(vals[i]) >> common_shift;
                      const auto h = (shifted * info.seed) % table_size;
-                     info.table[h] = i;
+                     info.table[h] = static_cast<bucket_value_t<N>>(i);
                   }
                   return info;
                }

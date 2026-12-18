@@ -2601,6 +2601,25 @@ suite json_pointer = [] {
       expect(wrong_type.error().ec == glz::error_code::get_wrong_type);
    };
 
+   "glz::get rejects a malformed JSON pointer"_test = [] {
+      struct pointer_target
+      {
+         int a{1};
+         std::map<std::string, int> m{{"x~y", 3}, {"p/q", 4}};
+      };
+      pointer_target value{};
+      // Without the leading '/', or with an escape other than ~0 and ~1, the pointer is malformed rather than absent.
+      for (const std::string_view pointer : {"a", "/a~2b", "/m/x~", "/m/x~y"}) {
+         auto ref = glz::get<int>(value, pointer);
+         expect(not ref.has_value() && ref.error().ec == glz::error_code::invalid_json_pointer) << pointer;
+         auto copy = glz::get_value<int>(value, pointer);
+         expect(not copy.has_value() && copy.error() == glz::error_code::invalid_json_pointer) << pointer;
+      }
+      expect(glz::get<int>(value, "/m/x~0y").value().get() == 3);
+      expect(glz::get<int>(value, "/m/p~1q").value().get() == 4);
+      expect(glz::get<int>(value, "/missing").error().ec == glz::error_code::nonexistent_json_ptr);
+   };
+
    "set"_test = [] {
       Thing thing{};
       glz::set(thing, "/thing_ptr/a", 42.0);
@@ -10918,9 +10937,8 @@ suite bitset = [] {
    };
 };
 
-// libc++ has no long double std::to_chars overload, so writing long double JSON is not
-// supported there (it is on libstdc++ and MSVC, including 12-byte long double on i386).
-#if !defined(_LIBCPP_VERSION)
+// Writing long double needs std::to_chars for floating point, which older Apple platforms lack.
+#if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
 suite long_double_buffer_tests = [] {
    "long double writes into fixed size buffers"_test = [] {
       {
@@ -17542,9 +17560,7 @@ suite json_reader_strictness_tests = [] {
 
       for (const char* doc : {"[", "[1", "[1,", "[1,2", "[1,2,", "[1,2,3"}) {
          std::vector<int> terminated_value{};
-         expect(glz::read<terminated>(terminated_value, std::string(doc)).ec ==
-                glz::error_code::unexpected_end)
-            << doc;
+         expect(glz::read<terminated>(terminated_value, std::string(doc)).ec == glz::error_code::unexpected_end) << doc;
          std::vector<int> bounded_value{};
          expect(glz::read<bounded>(bounded_value, std::string(doc)).ec == glz::error_code::unexpected_end) << doc;
       }
@@ -17570,8 +17586,11 @@ suite json_reader_strictness_tests = [] {
       expect(not glz::read_json(destination, json));
       expect(destination == source);
 
-      expect(glz::read_json(destination, std::string{R"("abcdefghi")"}).ec ==
-             glz::error_code::unexpected_end);
+      expect(glz::read_json(destination, std::string{R"("abcdefghi")"}).ec == glz::error_code::unexpected_end);
+
+      // A shorter string zero-fills the rest, as the binary formats do
+      expect(not glz::read_json(destination, std::string{R"("xy")"}));
+      expect(destination == std::array<char, 8>{'x', 'y'});
    };
 };
 
