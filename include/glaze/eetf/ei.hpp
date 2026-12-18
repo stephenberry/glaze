@@ -1,15 +1,14 @@
 #pragma once
 
-#include <ranges>
-
 #include <ei.h>
-
-#include "defs.hpp"
-#include "types.hpp"
 
 #include <glaze/concepts/container_concepts.hpp>
 #include <glaze/core/common.hpp>
 #include <glaze/core/context.hpp>
+#include <ranges>
+
+#include "defs.hpp"
+#include "types.hpp"
 
 namespace glz
 {
@@ -40,7 +39,7 @@ namespace glz
       struct reader
       {
          template <int_t V>
-         static void read(V&& v, is_context auto&& ctx, auto&& it, auto&& end)
+         static void read(V&& v, is_context auto&& ctx, auto&& it, auto&& end, bool advance = false)
          {
             if (check_invalid_offset(ctx, it, end, sizeof(V))) return;
 
@@ -52,17 +51,8 @@ namespace glz
             else {
                std::memcpy(&v, it, sizeof(V));
             }
-         }
 
-         template <int_t V>
-         static void reada(V&& v, auto&& ctx, auto&& it, auto&& end)
-         {
-            read<V>(v, ctx, it, end);
-            if (bool(ctx.error)) {
-               return;
-            }
-
-            std::advance(it, sizeof(V));
+            if (advance) std::advance(it, sizeof(V));
          }
       };
 
@@ -249,7 +239,6 @@ namespace glz
                break;
             }
 
-
             case eetf_tag::INTEGER:
             case eetf_tag::SMALL_INTEGER:
             case eetf_tag::NIL:
@@ -287,7 +276,8 @@ namespace glz
       };
 
       template <has_size V, class It0, class It1>
-      GLZ_ALWAYS_INLINE void mem_copy(glz::eetf_tag type, std::size_t sz, V&& value, is_context auto&& ctx, It0&& it, It1&& end)
+      GLZ_ALWAYS_INLINE void mem_copy(glz::eetf_tag type, std::size_t sz, V&& value, is_context auto&& ctx, It0&& it,
+                                      It1&& end)
       {
          using Dst = std::remove_cvref_t<V>;
          if (eetf::is_atom(type)) {
@@ -359,6 +349,40 @@ namespace glz
          }
       }
 
+      template <int_t V, class It0, class It1>
+      V read_number(std::size_t sz, is_context auto&& ctx, It0&& it, It1&& end)
+      {
+         std::int8_t sign{0};
+         detail::lereader::read(sign, ctx, it, end, true);
+         std::uint64_t u{0};
+         std::uint8_t d{0};
+         for (std::size_t i = 0; i < sz; ++i) {
+            detail::lereader::read(d, ctx, it, end, true);
+            if (bool(ctx.error)) [[unlikely]] {
+               return 0;
+            }
+            if (i < 8) {
+               u |= static_cast<std::uint64_t>(d) << (i * 8);
+            }
+            else {
+               if (d != 0) {
+                  ctx.error = error_code::parse_number_failure;
+                  return 0;
+               }
+            }
+         }
+
+         // check for overflow
+         if (sign) {
+            constexpr auto max_to_negate = static_cast<std::uint64_t>(-std::numeric_limits<std::int64_t>::min());
+            if (u > max_to_negate) {
+               return -1;
+            }
+            return -static_cast<V>(u);
+         }
+
+         return static_cast<V>(u);
+      }
    } // namespace detail
 
    template <class It0, class It1>
@@ -374,7 +398,7 @@ namespace glz
    [[nodiscard]] GLZ_ALWAYS_INLINE bool decode_version(is_context auto&& ctx, It0&& it, It1&& end)
    {
       std::uint8_t v;
-      detail::lereader::reada(v, ctx, it, end);
+      detail::lereader::read(v, ctx, it, end, true);
       if (bool(ctx.error)) [[unlikely]] {
          return false;
       }
@@ -412,7 +436,7 @@ namespace glz
 
       if (type == eetf_tag::FLOAT) {
          std::uint64_t v;
-         detail::bereader::reada(v, ctx, it, end);
+         detail::bereader::read(v, ctx, it, end, true);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
@@ -426,62 +450,44 @@ namespace glz
             value = static_cast<V>(v);
          }
          return;
-      } else if (type == eetf_tag::INTEGER) {
+      }
+      else if (type == eetf_tag::INTEGER) {
          std::uint32_t v;
-         detail::bereader::reada(v, ctx, it, end);
-         if (bool(ctx.error)) [[unlikely]] {
-            return;
-         }
-         value = static_cast<V>(v);
-      } else if (type == eetf_tag::SMALL_INTEGER) {
-         std::uint8_t v;
-         detail::lereader::reada(v, ctx, it, end);
+         detail::bereader::read(v, ctx, it, end, true);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
          value = static_cast<V>(v);
       }
+      else if (type == eetf_tag::SMALL_INTEGER) {
+         std::uint8_t v;
+         detail::lereader::read(v, ctx, it, end, true);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         value = static_cast<V>(v);
+      }
+      else if (type == eetf_tag::SMALL_BIG || type == eetf_tag::LARGE_BIG) {
+         if constexpr (std::is_floating_point_v<V>) {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+            value = static_cast<V>(detail::read_number<std::int64_t>(sz, ctx, it, end));
+         }
+         else {
+            if (sz > sizeof(V)) {
+               ctx.error = error_code::parse_number_failure;
+               return;
+            }
 
-      // Cast the scratch value through V (the decayed value type), never T. T is a forwarding
-      // reference, so static_cast<T>(v) forms a reference cast that fails to compile when the
-      // scratch type (long / long long) is a distinct type of the same width as V -- e.g. on
-      // platforms where int64_t is long long while long is also 64-bit (macOS/LLP64-style).
-      // if constexpr (std::floating_point<V>) {
-      //    double v;
-      //    detail::decode_impl([&](const char* buf, int* index) { return ei_decode_double(buf, index, &v); },
-      //                        std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
-      //    value = static_cast<V>(v);
-      // }
-      // else {
-      // if constexpr (sizeof(V) > sizeof(long)) {
-      //    if constexpr (std::is_signed_v<V>) {
-      //       long long v;
-      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_longlong(buf, index, &v); },
-      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
-      //       value = static_cast<V>(v);
-      //    }
-      //    else {
-      //       unsigned long long v;
-      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_ulonglong(buf, index, &v); },
-      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
-      //       value = static_cast<V>(v);
-      //    }
-      // }
-      // else {
-      //    if constexpr (std::is_signed_v<V>) {
-      //       long v;
-      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_long(buf, index, &v); },
-      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
-      //       value = static_cast<V>(v);
-      //    }
-      //    else {
-      //       unsigned long v;
-      //       detail::decode_impl([&](const char* buf, int* index) { return ei_decode_ulong(buf, index, &v); },
-      //                           std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
-      //       value = static_cast<V>(v);
-      //    }
-      // }
-      // }
+            if constexpr (std::is_signed_v<V>) {
+               value = static_cast<V>(detail::read_number<std::int64_t>(sz, ctx, it, end));
+            }
+            else {
+               value = static_cast<V>(detail::read_number<std::uint64_t>(sz, ctx, it, end));
+            }
+         }
+      }
    }
 
    template <has_size V, is_context Ctx, class It0, class It1>
@@ -493,7 +499,8 @@ namespace glz
          return;
       }
 
-      detail::mem_copy(type, sz, std::forward<V>(value), std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+      detail::mem_copy(type, sz, std::forward<V>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
+                       std::forward<It1>(end));
    }
 
    template <class It0, class It1>
@@ -626,8 +633,7 @@ namespace glz
       else if (eetf::is_list(type)) {
          if (eetf::is_string(type)) {
             std::string buff;
-            decode_token(buff, std::forward<Ctx>(ctx), std::forward<It0>(it),
-                             std::forward<It1>(end));
+            decode_token(buff, std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
@@ -646,7 +652,8 @@ namespace glz
             std::copy(buff.begin(), buff.end(), value.begin());
          }
          else {
-            decode_list<Opts>(std::forward<T>(value), std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+            decode_list<Opts>(std::forward<T>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
+                              std::forward<It1>(end));
          }
       }
       // else if tuple?
@@ -751,7 +758,7 @@ namespace glz
       detail::write_type(eetf_tag::LIST, std::forward<Args>(args)...);
       detail::write_type<detail::BigEndian>(len, std::forward<Args>(args)...);
 
-      for (const auto & c : value) {
+      for (const auto& c : value) {
          detail::write_type(eetf_tag::SMALL_INTEGER, std::forward<Args>(args)...);
          detail::write_type(c, std::forward<Args>(args)...);
       }
@@ -765,7 +772,8 @@ namespace glz
       if (arity <= 0xFF) {
          detail::write_type(eetf_tag::SMALL_TUPLE, std::forward<Args>(args)...);
          detail::write_type(static_cast<uint8_t>(arity), std::forward<Args>(args)...);
-      } else {
+      }
+      else {
          // TODO tests
          detail::write_type(eetf_tag::LARGE_TUPLE, std::forward<Args>(args)...);
          detail::write_type<detail::BigEndian>(arity, std::forward<Args>(args)...);
