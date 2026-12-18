@@ -14263,4 +14263,155 @@ suite yaml_self_constraint_tests = [] {
    };
 };
 
+struct yaml_control_string_t
+{
+   std::string s{};
+};
+
+// Issue #3160: double-quoted output sizing, signed and malformed base-prefixed integers, and
+// comments after a comma in a flow mapping.
+suite issue_3160_tests = [] {
+   // A control byte is written as the four byte escape \xXX, so the escaped form of 200 of them
+   // is 802 bytes. A fixed buffer too small for it must report buffer_overflow, not overrun.
+   "a fixed buffer too small for escaped control bytes reports buffer_overflow"_test = [] {
+      const yaml_control_string_t value{std::string(200, '\x01')};
+      std::array<char, 700> small{};
+      expect(glz::write<yaml_escape_opts{{.format = glz::YAML}}>(value, small).ec == glz::error_code::buffer_overflow);
+      std::array<char, 805> exact{}; // passed the old size check, one byte short of the output
+      expect(glz::write<yaml_escape_opts{{.format = glz::YAML}}>(value, exact).ec == glz::error_code::buffer_overflow);
+   };
+
+   "a fixed buffer with room receives the whole escaped string"_test = [] {
+      const auto escaped = [](std::string_view s) {
+         std::string out = "s: \"";
+         for (const char c : s) {
+            if (c == '\x01')
+               out += "\\x01";
+            else
+               out += c;
+         }
+         return out + "\"\n";
+      };
+
+      // All control bytes: the four byte per input byte ceiling is the exact size.
+      const yaml_control_string_t controls{std::string(200, '\x01')};
+      std::array<char, 2048> large{};
+      auto ec = glz::write<yaml_escape_opts{{.format = glz::YAML}}>(controls, large);
+      expect(!ec) << glz::format_error(ec);
+      expect(std::string_view{large.data(), ec.count} == escaped(controls.s));
+
+      // Mostly ordinary bytes: the ceiling does not fit this buffer but the escaped string does,
+      // so the writer measures it instead of rejecting it.
+      const yaml_control_string_t mixed{std::string(100, '\x01') + std::string(300, 'a')};
+      std::array<char, 1024> buffer{};
+      ec = glz::write<yaml_escape_opts{{.format = glz::YAML}}>(mixed, buffer);
+      expect(!ec) << glz::format_error(ec);
+      expect(std::string_view{buffer.data(), ec.count} == escaped(mixed.s));
+
+      std::string resizable;
+      expect(!glz::write<yaml_escape_opts{{.format = glz::YAML}}>(controls, resizable));
+      expect(resizable == escaped(controls.s));
+   };
+
+   // Without escape_control_characters a carriage return still forces the double-quoted style, and
+   // any other control byte in that string is escaped as well.
+   "control bytes in a double-quoted string are sized without the option"_test = [] {
+      const yaml_control_string_t value{"\r" + std::string(200, '\x02')};
+      std::array<char, 700> small{};
+      expect(glz::write<glz::yaml::yaml_opts{}>(value, small).ec == glz::error_code::buffer_overflow);
+      std::array<char, 2048> buffer{};
+      const auto ec = glz::write<glz::yaml::yaml_opts{}>(value, buffer);
+      expect(!ec);
+      yaml_control_string_t round_trip{};
+      expect(!glz::read_yaml(round_trip, std::string_view{buffer.data(), ec.count}));
+      expect(round_trip.s == value.s);
+   };
+
+   "signed base-prefixed integers parse"_test = [] {
+      const auto read_int = [](std::string_view yaml) {
+         int64_t v{};
+         const auto ec = glz::read_yaml(v, yaml);
+         return ec ? std::optional<int64_t>{} : std::optional<int64_t>{v};
+      };
+      expect(read_int("0x1A") == 26);
+      expect(read_int("-0x1A") == -26);
+      expect(read_int("+0x1A") == 26);
+      expect(read_int("-0o17") == -15);
+      expect(read_int("-0b101") == -5);
+      expect(read_int("-0xFF_FF") == -65535);
+   };
+
+   "base-prefixed integers at the limits of the type"_test = [] {
+      int8_t i8{};
+      expect(!glz::read_yaml(i8, std::string_view{"-0x80"}) && i8 == -128);
+      expect(!glz::read_yaml(i8, std::string_view{"0x7F"}) && i8 == 127);
+      expect(glz::read_yaml(i8, std::string_view{"0x80"}) == glz::error_code::parse_number_failure);
+      expect(glz::read_yaml(i8, std::string_view{"-0x81"}) == glz::error_code::parse_number_failure);
+
+      uint8_t u8{};
+      expect(!glz::read_yaml(u8, std::string_view{"0xFF"}) && u8 == 255);
+      expect(glz::read_yaml(u8, std::string_view{"0x100"}) == glz::error_code::parse_number_failure);
+      expect(glz::read_yaml(u8, std::string_view{"-0x1"}) == glz::error_code::parse_number_failure);
+
+      int64_t i64{};
+      expect(!glz::read_yaml(i64, std::string_view{"-0x8000000000000000"}) &&
+             i64 == (std::numeric_limits<int64_t>::min)());
+      expect(glz::read_yaml(i64, std::string_view{"0x8000000000000000"}) == glz::error_code::parse_number_failure);
+   };
+
+   "trailing junk after a base-prefixed integer is rejected"_test = [] {
+      for (const std::string_view yaml : {"0x1G", "0b1012", "0o18", "0xFFZ", "0x-5", "0x+5", "-0x", "0x_"}) {
+         int64_t v{};
+         expect(glz::read_yaml(v, yaml) == glz::error_code::parse_number_failure) << yaml;
+         double d{};
+         expect(glz::read_yaml(d, yaml) == glz::error_code::parse_number_failure) << yaml;
+      }
+   };
+
+   "a signed base-prefixed integer reads into a double"_test = [] {
+      double d{};
+      expect(!glz::read_yaml(d, std::string_view{"-0x1A"}) && d == -26.0);
+      expect(!glz::read_yaml(d, std::string_view{"+0b11"}) && d == 3.0);
+   };
+
+   "a comment after a comma in a flow mapping"_test = [] {
+      std::map<std::string, int> m{};
+      const std::string_view yaml = "{a: 1, # c\n b: 2}";
+      const auto ec = glz::read_yaml(m, yaml);
+      expect(!ec) << glz::format_error(ec, yaml);
+      expect(m == std::map<std::string, int>{{"a", 1}, {"b", 2}});
+   };
+
+   "a comment after a value in a flow mapping"_test = [] {
+      std::map<std::string, int> m{};
+      const std::string_view yaml = "{a: 1 # c\n , b: 2 # d\n}";
+      const auto ec = glz::read_yaml(m, yaml);
+      expect(!ec) << glz::format_error(ec, yaml);
+      expect(m == std::map<std::string, int>{{"a", 1}, {"b", 2}});
+   };
+
+   "comments after the opening brace and an implicit null in a flow mapping"_test = [] {
+      std::map<std::string, std::optional<int>> m{};
+      const std::string_view yaml = "{ # first\n a, # null\n b: , # also null\n c: 3}";
+      const auto ec = glz::read_yaml(m, yaml);
+      expect(!ec) << glz::format_error(ec, yaml);
+      expect(m.size() == 3);
+      expect(!m["a"].has_value() && !m["b"].has_value() && m["c"] == 3);
+   };
+
+   "comments between the elements of a flow sequence read into a tuple"_test = [] {
+      std::tuple<int, std::string, int> t{};
+      const std::string_view yaml = "[1, # one\n two # two\n , 3]";
+      const auto ec = glz::read_yaml(t, yaml);
+      expect(!ec) << glz::format_error(ec, yaml);
+      expect(t == std::tuple<int, std::string, int>{1, "two", 3});
+   };
+
+   // A comment must be separated from the token before it.
+   "a comment touching a comma in a flow mapping is rejected"_test = [] {
+      std::map<std::string, int> m{};
+      expect(bool(glz::read_yaml(m, std::string_view{"{a: 1,# c\n b: 2}"})));
+   };
+};
+
 int main() { return 0; }

@@ -187,6 +187,8 @@ neg_infinity: -.inf
 not_a_number: .nan
 ```
 
+Hex, octal and binary integers may carry a sign (`-0x1A`) and group digits with `_` (`0xFF_FF`). Every character after the prefix must be a digit of that base or `_`, so `0x1G` is a `parse_number_failure`, not `1`.
+
 ### Booleans
 
 ```yaml

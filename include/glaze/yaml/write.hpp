@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <limits>
+
 #include "glaze/core/buffer_traits.hpp"
 #include "glaze/core/chrono.hpp"
 #include "glaze/core/custom_meta.hpp"
@@ -151,12 +154,62 @@ namespace glz
 
    namespace yaml
    {
+      // The width of `str` written double-quoted by write_double_quoted_string, quotes included.
+      // Counted in 64 bits, where up to four bytes per input byte cannot wrap.
+      inline constexpr uint64_t double_quoted_width(std::string_view str) noexcept
+      {
+         uint64_t width = 2;
+         for (const char c : str) {
+            switch (c) {
+            case '"':
+            case '\\':
+            case '\n':
+            case '\r':
+            case '\t':
+            case '\0':
+               width += 2;
+               break;
+            default:
+               width += is_yaml_control(c) ? 4 : 1;
+               break;
+            }
+         }
+         return width;
+      }
+
       // Write a YAML double-quoted string with proper escaping
       template <auto Opts, class B>
       inline void write_double_quoted_string(std::string_view str, is_context auto&& ctx, B&& b, auto& ix)
       {
-         // Estimate max size: original + quotes + escapes
-         if (!ensure_space(ctx, b, ix + str.size() * 2 + 3 + write_padding_bytes)) [[unlikely]] {
+         // A control byte becomes the four byte escape \xXX, so four bytes per input byte plus the
+         // quotes bound the output.
+         const size_t n = str.size();
+         constexpr size_t size_limit = (std::numeric_limits<size_t>::max)();
+         size_t required{};
+         if (n <= (size_limit - ix - 2 - write_padding_bytes) / 4) [[likely]] {
+            required = ix + 2 + 4 * n + write_padding_bytes;
+            if constexpr (has_bounded_capacity<std::remove_cvref_t<B>>) {
+               // The ceiling is reached only by a string of nothing but control bytes. A resizable
+               // buffer merely over-allocates against it, but a fixed one would reject output that
+               // fits, so measure exactly when the ceiling does not fit and the floor of one byte
+               // per input byte still might.
+               const size_t capacity = buffer_traits<std::remove_cvref_t<B>>::capacity(b);
+               if (required > capacity && ix + 2 + n + write_padding_bytes <= capacity) {
+                  required = ix + size_t(double_quoted_width(str)) + write_padding_bytes;
+               }
+            }
+         }
+         else {
+            // Reachable only where size_t is 32 bits, for a string of a gigabyte or more: the
+            // ceiling would wrap, so measure the escaped width in 64 bits instead.
+            const uint64_t width = double_quoted_width(str);
+            if (width > size_limit - ix - write_padding_bytes) {
+               ctx.error = error_code::buffer_overflow;
+               return;
+            }
+            required = ix + size_t(width) + write_padding_bytes;
+         }
+         if (!ensure_space(ctx, b, required)) [[unlikely]] {
             return;
          }
 
