@@ -1449,4 +1449,81 @@ suite numeric_equality_across_alternatives = [] {
    };
 };
 
+// RFC 6902 copy duplicates a subtree, and a copy whose source an earlier copy grew doubles
+// the document per operation: forty copies of /a into /a/k0..k39 turn a 30 byte document into
+// 2^40 nodes from a 1.6 KB patch. The expansion budget refuses that with exceeded_max_expansion
+// while a copy that stays within the budget behaves exactly as before.
+suite patch_expansion_tests = [] {
+   "copy_amplification_is_bounded"_test = [] {
+      auto doc = glz::read_json<glz::generic>(R"({"a": {"k": "v"}})");
+      expect(doc.has_value());
+
+      glz::patch_document ops{};
+      for (int i = 0; i < 40; ++i) {
+         ops.push_back({glz::patch_op_type::copy, "/a/k" + std::to_string(i), std::nullopt, "/a"});
+      }
+
+      const auto before = glz::write_json(*doc).value_or("");
+      const auto ec = glz::patch(*doc, ops);
+      expect(ec.ec == glz::error_code::exceeded_max_expansion) << glz::format_error(ec, "");
+      // atomic by default: the document is rolled back to what it was
+      expect(glz::write_json(*doc).value_or("") == before);
+   };
+
+   "copy_amplification_is_bounded_without_atomic"_test = [] {
+      auto doc = glz::read_json<glz::generic>(R"({"a": {"k": "v"}})");
+      expect(doc.has_value());
+
+      glz::patch_document ops{};
+      for (int i = 0; i < 40; ++i) {
+         ops.push_back({glz::patch_op_type::copy, "/a/k" + std::to_string(i), std::nullopt, "/a"});
+      }
+
+      const auto ec = glz::patch(*doc, ops, {.atomic = false});
+      expect(ec.ec == glz::error_code::exceeded_max_expansion) << glz::format_error(ec, "");
+      // non-atomic: the growth already made stays, but it stopped at the budget, far short of 2^40
+      expect(doc->size() < 40u);
+   };
+
+   "copy_within_budget_unchanged"_test = [] {
+      auto doc = glz::read_json<glz::generic>(R"({"a": {"k": "v"}, "b": [1, 2, 3]})");
+      expect(doc.has_value());
+
+      glz::patch_document ops = {{glz::patch_op_type::copy, "/c", std::nullopt, "/b"},
+                                 {glz::patch_op_type::copy, "/d", std::nullopt, "/a"},
+                                 {glz::patch_op_type::copy, "/e", std::nullopt, "/a"}};
+      const auto ec = glz::patch(*doc, ops);
+      expect(!ec) << glz::format_error(ec, "");
+      expect(glz::equal((*doc)["c"], (*doc)["b"]));
+      expect(glz::equal((*doc)["d"], (*doc)["a"]));
+      expect(glz::equal((*doc)["e"], (*doc)["a"]));
+   };
+
+   "explicit_expansion_budget_is_honored"_test = [] {
+      auto doc = glz::read_json<glz::generic>(R"({"a": {"k": "v"}})");
+      expect(doc.has_value());
+
+      // copying /a adds its two nodes
+      glz::patch_document ops = {{glz::patch_op_type::copy, "/c", std::nullopt, "/a"}};
+
+      auto tight = *doc;
+      const auto refused = glz::patch(tight, ops, {.atomic = false, .max_expansion_nodes = 1});
+      expect(refused.ec == glz::error_code::exceeded_max_expansion) << glz::format_error(refused, "");
+
+      auto loose = *doc;
+      const auto allowed = glz::patch(loose, ops, {.atomic = false, .max_expansion_nodes = 1000});
+      expect(!allowed) << glz::format_error(allowed, "");
+      expect(loose.contains("c"));
+
+      // 0 is the seeded default, not "unlimited"
+      auto seeded = *doc;
+      glz::patch_document many{};
+      for (int i = 0; i < 40; ++i) {
+         many.push_back({glz::patch_op_type::copy, "/a/k" + std::to_string(i), std::nullopt, "/a"});
+      }
+      const auto bounded = glz::patch(seeded, many, {.atomic = false, .max_expansion_nodes = 0});
+      expect(bounded.ec == glz::error_code::exceeded_max_expansion) << glz::format_error(bounded, "");
+   };
+};
+
 int main() { return 0; }
