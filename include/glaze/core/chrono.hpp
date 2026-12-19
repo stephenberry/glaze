@@ -475,7 +475,8 @@ namespace glz
             return;
          }
 
-         const hh_mm_ss tod{floor<Duration>(wall.time - dp)};
+         // Month and year ticks are not whole days. Keep the remainder in the common duration.
+         const hh_mm_ss tod{wall.time - dp};
          const auto hr = static_cast<unsigned>(tod.hours().count());
          const auto mi = static_cast<unsigned>(tod.minutes().count());
          const auto sc = static_cast<unsigned>(tod.seconds().count()) + (wall.leap_second ? 1u : 0u);
