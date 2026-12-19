@@ -33,6 +33,21 @@ namespace glz
          tokenization_error error;
       };
 
+      // std::find rather than std::string_view::find/rfind: expressions given as template arguments are tokenized at
+      // compile time, and libstdc++'s string_view::find (__builtin_memchr) is not a constant expression over a
+      // template parameter object once -fsanitize=undefined instruments it.
+      inline constexpr size_t find_char(std::string_view s, char c, size_t pos = 0) noexcept
+      {
+         const auto it = std::find(s.begin() + (std::min)(pos, s.size()), s.end(), c);
+         return it == s.end() ? std::string_view::npos : size_t(it - s.begin());
+      }
+
+      inline constexpr size_t rfind_char(std::string_view s, char c) noexcept
+      {
+         const auto it = std::find(s.rbegin(), s.rend(), c);
+         return it == s.rend() ? std::string_view::npos : size_t(s.rend() - it) - 1;
+      }
+
       /**
        * @brief Trims leading whitespace characters from a string_view.
        *
@@ -174,7 +189,7 @@ namespace glz
             size_t start = 0;
             while (start < token.size()) {
                // Find the next '['
-               auto open = token.find('[', start);
+               auto open = find_char(token, '[', start);
                if (open == std::string_view::npos) {
                   // No more bracketed segments
                   if (start < token.size()) {
@@ -189,7 +204,7 @@ namespace glz
                      final_tokens.push_back(token.substr(start, open - start));
                   }
                   // Now find the closing bracket ']'
-                  auto close = token.find(']', open + 1);
+                  auto close = find_char(token, ']', open + 1);
                   if (close == std::string_view::npos) {
                      // Mismatched bracket
                      return tokenization_error::unbalanced_brackets;
@@ -301,7 +316,9 @@ namespace glz
          }
          int value;
          auto result = std::from_chars(s.data(), s.data() + s.size(), value);
-         if (result.ec == std::errc()) {
+         // A token such as "0abc" parses as 0 and leaves the rest unconsumed, which is not a
+         // valid index or step.
+         if (result.ec == std::errc() && result.ptr == s.data() + s.size()) {
             return value;
          }
          return std::nullopt;
@@ -313,14 +330,14 @@ namespace glz
          ArrayParseResult result;
 
          // Find the first '['
-         auto open_pos = token.find('[');
+         auto open_pos = find_char(token, '[');
          if (open_pos == std::string_view::npos) {
             // No array access, just a key.
             result.key = token;
             return result;
          }
 
-         auto close_pos = token.rfind(']');
+         auto close_pos = rfind_char(token, ']');
          if (close_pos == std::string_view::npos || close_pos < open_pos) {
             // Mismatched brackets -> error
             result.key = token.substr(0, open_pos);
@@ -736,7 +753,12 @@ namespace glz
                // would overflow int32 and wrap to a negative index.
                std::size_t dest = 0;
                for (int64_t i = start_idx; i < end_idx; i += step_idx) {
-                  value[dest++] = std::move(value[size_t(i)]);
+                  // Skip the self-move when the first selected element is already in place:
+                  // moving an object into itself leaves it in a moved-from state.
+                  if (dest != size_t(i)) {
+                     value[dest] = std::move(value[size_t(i)]);
+                  }
+                  ++dest;
                }
                value.resize(dest);
             }

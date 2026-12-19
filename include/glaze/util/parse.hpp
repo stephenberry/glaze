@@ -468,8 +468,20 @@ namespace glz
    template <char C, match_invalid_end_opts Opts>
    GLZ_ALWAYS_INLINE bool match_invalid_end(is_context auto& ctx, auto&& it, auto end) noexcept
    {
+      // There is no character to match at the end of the input, so report the truncation
+      // rather than the character that was expected there.
+      if constexpr (not Opts.null_terminated) {
+         if (it == end) [[unlikely]] {
+            ctx.error = error_code::unexpected_end;
+            return true;
+         }
+      }
+
       if (*it != C) [[unlikely]] {
-         if constexpr (C == '"') {
+         if (Opts.null_terminated && *it == '\0') {
+            ctx.error = error_code::unexpected_end;
+         }
+         else if constexpr (C == '"') {
             ctx.error = error_code::expected_quote;
          }
          else if constexpr (C == ',') {
