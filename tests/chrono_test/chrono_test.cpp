@@ -805,6 +805,25 @@ suite chrono_edge_case_tests = [] {
       expect(json.value() == "\"2024-12-13T15:30:45.123456789Z\"") << json.value();
    };
 
+   "month_and_year_ticks_preserve_time_of_day"_test = [] {
+      using namespace std::chrono;
+
+      const auto check = [](auto ticks, std::string_view expected) {
+         const sys_time<decltype(ticks)> tp{ticks};
+         auto json = glz::write_json(tp);
+         expect(json.value() == expected) << json.value();
+
+         sys_time<decltype(ticks)> parsed{};
+         expect(!glz::read_json(parsed, json.value()));
+         expect(parsed == tp);
+      };
+      check(months{1}, "\"1970-01-31T10:29:06Z\"");
+      check(months{600}, "\"2020-01-01T03:00:00Z\"");
+      check(years{1}, "\"1971-01-01T05:49:12Z\"");
+      check(years{50}, "\"2020-01-01T03:00:00Z\"");
+      check(months{-1}, "\"1969-12-01T13:30:54Z\"");
+   };
+
    "far_range_dates_do_not_wrap"_test = [] {
       using namespace std::chrono;
 
