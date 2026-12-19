@@ -155,27 +155,8 @@ namespace glz
 
       struct any_t final
       {
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Weverything"
          template <class T>
-            requires(!std::same_as<T, const char*> && !std::same_as<T, std::nullptr_t>)
-         [[maybe_unused]] constexpr operator T() const;
-#pragma clang diagnostic pop
-#elif defined(_MSC_VER)
-         template <class T>
-            requires(!std::same_as<T, const char*> && !std::same_as<T, std::nullptr_t>)
-         [[maybe_unused]] constexpr operator T() const;
-#else
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-declarations"
-         template <class T>
-            requires(!std::same_as<T, const char*> && !std::same_as<T, std::nullptr_t>)
-         [[maybe_unused]] constexpr operator T() const;
-#pragma GCC diagnostic pop
-#endif
-
-         [[maybe_unused]] constexpr operator std::string_view() const { return {}; }
+         constexpr operator T() const;
       };
 
       inline constexpr size_t max_pure_reflection_count = 128;
