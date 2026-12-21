@@ -4657,7 +4657,9 @@ namespace glz
                   emplace_runtime_variant(value, I);
                }
 
-               std::visit([&](auto&& v) { parse<JSON>::op<Options>(v, ctx, it, end); }, value);
+               // The alternative is known to be I here. A std::visit would instantiate the parser
+               // of every alternative for each one tried, quadratic in the number of alternatives.
+               parse<JSON>::op<Options>(std::get<I>(value), ctx, it, end);
                if (bool(ctx.error) && !charge_speculation(ctx, size_t(it - copy_it))) {
                   exhausted = true; // only rejected attempts are charged; see charge_speculation
                }
