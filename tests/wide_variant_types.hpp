@@ -14,6 +14,11 @@
 // Variants with more alternatives than fit in one 64-bit word, for exercising the readers' per-alternative
 // candidate bit sets beyond their first word. Alternative I is an object whose single key "k<I>" belongs to
 // no other alternative, so each document names exactly one alternative.
+//
+// 65 alternatives is the size to test with: it spills one alternative into a second word, whose other 63
+// bits are padding. The readers handle the set only through bit_array, so a wider variant adds no reader
+// coverage, while every alternative adds a reader and a writer to compile; bit_array itself is tested at
+// three words and more in utility_formats.
 namespace wide_variant
 {
    constexpr size_t n_digits(size_t v)

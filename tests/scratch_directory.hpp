@@ -100,4 +100,15 @@ namespace glz_test
       std::filesystem::path root{};
       std::filesystem::path previous{};
    };
+
+   // A test compiled from several source files needs one directory for all of them, in place before the
+   // first suite of whichever file the runtime initializes first. Each file binds a reference to this from a
+   // namespace-scope variable of its own (static, so that its initialization is ordered within the file),
+   // declared ahead of its suites: the first call creates the directory, and every file shares it. An inline
+   // variable would not do: its initialization may be deferred until it is used, and nothing uses it.
+   inline const scratch_directory& shared_scratch_directory(const std::string_view test_name)
+   {
+      static const scratch_directory directory{test_name};
+      return directory;
+   }
 }

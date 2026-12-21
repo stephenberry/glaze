@@ -1,7 +1,7 @@
 // Glaze Library
 // For the license information refer to glaze.hpp
 
-// Variants with more than 64 alternatives. Key deduction narrows a candidate bit set that spans several
+// Variants with more than 64 alternatives. Key deduction narrows a candidate bit set that spans two
 // words, and the lone survivor must be read back as exactly the alternative that was written.
 
 #include <string>
@@ -71,8 +71,6 @@ suite json_wide_variant_tests = [] {
       roundtrip_every_alternative<variant<65>, tolerant>();
       unknown_keys_around_every_alternative<variant<65>>();
    };
-
-   "untagged 129 alternatives"_test = [] { roundtrip_every_alternative<variant<129>>(); };
 
    "untagged unknown key is rejected"_test = [] {
       variant<65> v{};
