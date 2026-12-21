@@ -79,30 +79,30 @@ namespace glz
       }
 
       template <typename Endian = LittleEndian>
-      GLZ_ALWAYS_INLINE void write_type(auto&& value, auto&& /* ctx */, auto&& b, auto&& ix)
+      GLZ_ALWAYS_INLINE void write_unit(auto&& unit, auto&& /* ctx */, auto&& b, auto&& ix)
       {
-         using V = std::decay_t<decltype(value)>;
+         using V = std::decay_t<decltype(unit)>;
          constexpr auto n = sizeof(V);
          ix = resize_buffer(b, ix, n);
 
-         constexpr auto is_volatile = std::is_volatile_v<std::remove_reference_t<decltype(value)>>;
+         constexpr auto is_volatile = std::is_volatile_v<std::remove_reference_t<decltype(unit)>>;
          if constexpr (std::is_same_v<Endian, LittleEndian>) {
             if constexpr (is_volatile) {
-               const V temp = value;
+               const V temp = unit;
                std::memcpy(&b[ix], &temp, n);
             }
             else {
-               std::memcpy(&b[ix], &value, n);
+               std::memcpy(&b[ix], &unit, n);
             }
          }
          else {
             if constexpr (is_volatile) {
-               const V temp = value;
+               const V temp = unit;
                const auto view = std::views::counted(reinterpret_cast<const uint8_t*>(&temp), n);
                std::copy(std::ranges::rbegin(view), std::ranges::rend(view), &b[ix]);
             }
             else {
-               const auto view = std::views::counted(reinterpret_cast<const uint8_t*>(&value), n);
+               const auto view = std::views::counted(reinterpret_cast<const uint8_t*>(&unit), n);
                std::copy(std::ranges::rbegin(view), std::ranges::rend(view), &b[ix]);
             }
          }
@@ -131,13 +131,13 @@ namespace glz
          };
 
          if (value < 256 && value >= 0) {
-            write_type(eetf_tag::SMALL_INTEGER, ctx, b, ix);
-            write_type(static_cast<uint8_t>(value), ctx, b, ix);
+            write_unit(eetf_tag::SMALL_INTEGER, ctx, b, ix);
+            write_unit(static_cast<uint8_t>(value), ctx, b, ix);
          }
          else if (value <= std::numeric_limits<int32_t>::max() && check_min_value()) {
             // TODO tests
-            write_type(eetf_tag::INTEGER, ctx, b, ix);
-            write_type(static_cast<int32_t>(value), ctx, b, ix);
+            write_unit(eetf_tag::INTEGER, ctx, b, ix);
+            write_unit(static_cast<int32_t>(value), ctx, b, ix);
          }
          else {
             // TODO tests
@@ -153,16 +153,16 @@ namespace glz
                }
             }();
 
-            write_type(eetf_tag::SMALL_BIG, ctx, b, ix);
+            write_unit(eetf_tag::SMALL_BIG, ctx, b, ix);
             auto arity_ix = ix; // store index to write later
-            write_type(arity, ctx, b, ix);
-            write_type(uint8_t(value < 0), ctx, b, ix);
+            write_unit(arity, ctx, b, ix);
+            write_unit(uint8_t(value < 0), ctx, b, ix);
             while (uv) {
-               write_type(static_cast<uint8_t>(uv & 0xFF), ctx, b, ix);
+               write_unit(static_cast<uint8_t>(uv & 0xFF), ctx, b, ix);
                uv >>= 8;
                arity++;
             }
-            write_type(arity, ctx, b, arity_ix);
+            write_unit(arity, ctx, b, arity_ix);
          }
       }
 
@@ -240,69 +240,42 @@ namespace glz
             case eetf_tag::INTEGER:
             case eetf_tag::SMALL_INTEGER:
             case eetf_tag::NIL:
-               break;
-
-            // not supported, but has to be skipped
-            case eetf_tag::FLOAT: // unsupported string float format (yet)
-               off_ += 31;
-               ctx.error = error_code::feature_not_supported;
-               break;
-
-            case eetf_tag::NEW_PID:
-               off_ += 3;
-               [[fallthrough]];
-            case eetf_tag::PID:
-               off_ += 4 + 4 + 1;
-               // add N (atom)
-               ctx.error = error_code::feature_not_supported;
-               break;
-            
+            case eetf_tag::EXPORT:
             case eetf_tag::V4_PORT:
-               off_ += 4;
-               [[fallthrough]];
             case eetf_tag::NEW_PORT:
-               off_ += 3;
-               [[fallthrough]];
             case eetf_tag::PORT:
-               off_ = 4 + 1;
-               // add N (atom)
-               ctx.error = error_code::feature_not_supported;
+            case eetf_tag::NEW_PID:
+            case eetf_tag::PID:
+               break;
+
+            case eetf_tag::FLOAT:
+               off_ += 31;
                break;
 
             case eetf_tag::NEWER_REFERENCE:
-               off_ += 3;
-               [[fallthrough]];
             case eetf_tag::NEW_REFERENCE:
-               // ids
                std::uint16_t len;
                bereader::read(len, ctx, next, end);
-               off_ += len * sizeof(std::uint32_t);
-               // add N (atom)
-            // case eetf_tag::REFERENCE: // later?
-               ctx.error = error_code::feature_not_supported;
-               break;
-
-            case eetf_tag::EXPORT:
-               // add N1, N2 (atom)
-               // add N3 (small integer)
-               ctx.error = error_code::feature_not_supported;
+               sz = len;
                break;
 
             case eetf_tag::NEW_FUN:
                std::uint32_t o;
                bereader::read(o, ctx, next, end);
-               off_ +=  o - sizeof(std::uint32_t);
-               ctx.error = error_code::feature_not_supported;
+               off_ += o;
                break;
 
             default:
-               ctx.error = error_code::feature_not_supported;
+               ctx.error = error_code::elements_not_convertible_to_design;
                break;
             }
          }
 
          void advance(is_context auto&& ctx, auto&& it, auto&& end)
          {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
             if (check_invalid_offset(ctx, it, end, off_)) return;
             std::advance(it, off_);
          }
@@ -425,7 +398,7 @@ namespace glz
    } // namespace detail
 
    template <class It0, class It1>
-   GLZ_ALWAYS_INLINE eetf_tag get_type(size_t& s, is_context auto&& ctx, It0&& it, It1&& end, bool advance = false)
+   GLZ_ALWAYS_INLINE eetf_tag get_type(std::size_t& s, is_context auto&& ctx, It0&& it, It1&& end, bool advance = false)
    {
       detail::type_extract tw(ctx, it, end);
       s = tw.sz;
@@ -458,8 +431,8 @@ namespace glz
          return;
       }
 
-      switch (type)
-      {
+      std::size_t off{0};
+      switch (type) {
       case eetf_tag::SMALL_ATOM:
       case eetf_tag::SMALL_ATOM_UTF8:
       case eetf_tag::ATOM_UTF8:
@@ -468,19 +441,89 @@ namespace glz
       case eetf_tag::BIT_BINARY:
       case eetf_tag::BINARY:
       case eetf_tag::SMALL_BIG:
-      case eetf_tag::LARGE_BIG:
+      case eetf_tag::LARGE_BIG: {
          if (check_invalid_offset(ctx, it, end, sz)) return;
          std::advance(it, sz);
          break;
+      }
 
       case eetf_tag::SMALL_TUPLE:
       case eetf_tag::LARGE_TUPLE:
       case eetf_tag::LIST:
-      case eetf_tag::MAP:
-         while(--sz) {
+      case eetf_tag::MAP: {
+         while (--sz) {
             skip_term(ctx, it, end);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
          }
          break;
+      }
+
+      case eetf_tag::NEWER_REFERENCE:
+         off += 3;
+         [[fallthrough]];
+      case eetf_tag::NEW_REFERENCE: {
+         off += 1;
+         // skip Node (atom)
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         sz *= sizeof(std::uint32_t) + off;
+         if (check_invalid_offset(ctx, it, end, sz)) return;
+         std::advance(it, sz);
+         break;
+      }
+
+      case eetf_tag::EXPORT:
+         // add N1, N2 (atom)
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         // add N3 (small integer)
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         break;
+
+      case eetf_tag::V4_PORT:
+         off += 4;
+         [[fallthrough]];
+      case eetf_tag::NEW_PORT:
+         off += 3;
+         [[fallthrough]];
+      case eetf_tag::PORT:
+         off = 4 + 1;
+         // add N (atom)
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         if (check_invalid_offset(ctx, it, end, off)) return;
+         std::advance(it, off);
+         break;
+
+      case eetf_tag::NEW_PID:
+         off += 3;
+         [[fallthrough]];
+      case eetf_tag::PID: {
+         off += 4 + 4 + 1;
+         // add N (atom)
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         if (check_invalid_offset(ctx, it, end, off)) return;
+         std::advance(it, off);
+         break;
+      }
 
       default:
          break;
@@ -767,17 +810,17 @@ namespace glz
    template <class... Args>
    GLZ_ALWAYS_INLINE void encode_version(Args&&... args)
    {
-      detail::write_type(static_cast<std::uint8_t>(eetf_magic_version), std::forward<Args>(args)...);
+      detail::write_unit(static_cast<std::uint8_t>(eetf_magic_version), std::forward<Args>(args)...);
    }
 
    template <class... Args>
    GLZ_ALWAYS_INLINE void encode_boolean(const bool value, Args&&... args)
    {
-      detail::write_type(eetf_tag::SMALL_ATOM_UTF8, std::forward<Args>(args)...);
+      detail::write_unit(eetf_tag::SMALL_ATOM_UTF8, std::forward<Args>(args)...);
 
       using namespace std::string_view_literals;
       const std::string_view v{value ? "true"sv : "false"sv};
-      detail::write_type(static_cast<uint8_t>(v.size()), std::forward<Args>(args)...);
+      detail::write_unit(static_cast<uint8_t>(v.size()), std::forward<Args>(args)...);
       detail::write_buffer(v, std::forward<Args>(args)...);
    }
 
@@ -786,8 +829,8 @@ namespace glz
    {
       using V = std::remove_cvref_t<T>;
       if constexpr (std::floating_point<V>) {
-         detail::write_type(eetf_tag::FLOAT_NEW, std::forward<Args>(args)...);
-         detail::write_type<detail::BigEndian>(value, std::forward<Args>(args)...);
+         detail::write_unit(eetf_tag::FLOAT_NEW, std::forward<Args>(args)...);
+         detail::write_unit<detail::BigEndian>(value, std::forward<Args>(args)...);
       }
       else {
          detail::write_integer(value, std::forward<Args>(args)...);
@@ -798,12 +841,12 @@ namespace glz
    GLZ_ALWAYS_INLINE void encode_atom_len(auto&& value, std::size_t sz, is_context auto&& ctx, auto&& b, auto&& ix)
    {
       if (sz > max_atom_len) {
-         ctx.error = error_code::seek_failure;
+         ctx.error = error_code::constraint_violated;
          return;
       }
 
-      detail::write_type(eetf_tag::ATOM_UTF8, ctx, b, ix);
-      detail::write_type<detail::BigEndian>(static_cast<uint16_t>(sz), ctx, b, ix);
+      detail::write_unit(eetf_tag::ATOM_UTF8, ctx, b, ix);
+      detail::write_unit<detail::BigEndian>(static_cast<uint16_t>(sz), ctx, b, ix);
       detail::write_buffer(value, ctx, b, ix);
    }
 
@@ -818,41 +861,41 @@ namespace glz
    {
       const auto len = value.size();
       if (len == 0) {
-         detail::write_type(eetf_tag::NIL, std::forward<Args>(args)...);
+         detail::write_unit(eetf_tag::NIL, std::forward<Args>(args)...);
          return;
       }
 
       // TODO tests
       if (len <= 0xFFFF) {
-         detail::write_type(eetf_tag::STRING, std::forward<Args>(args)...);
-         detail::write_type<detail::BigEndian>(static_cast<uint16_t>(len), std::forward<Args>(args)...);
+         detail::write_unit(eetf_tag::STRING, std::forward<Args>(args)...);
+         detail::write_unit<detail::BigEndian>(static_cast<uint16_t>(len), std::forward<Args>(args)...);
          detail::write_buffer(value, std::forward<Args>(args)...);
          return;
       }
 
       // TODO tests
-      detail::write_type(eetf_tag::LIST, std::forward<Args>(args)...);
-      detail::write_type<detail::BigEndian>(len, std::forward<Args>(args)...);
+      detail::write_unit(eetf_tag::LIST, std::forward<Args>(args)...);
+      detail::write_unit<detail::BigEndian>(len, std::forward<Args>(args)...);
 
       for (const auto& c : value) {
-         detail::write_type(eetf_tag::SMALL_INTEGER, std::forward<Args>(args)...);
-         detail::write_type(c, std::forward<Args>(args)...);
+         detail::write_unit(eetf_tag::SMALL_INTEGER, std::forward<Args>(args)...);
+         detail::write_unit(c, std::forward<Args>(args)...);
       }
 
-      detail::write_type(eetf_tag::NIL, std::forward<Args>(args)...);
+      detail::write_unit(eetf_tag::NIL, std::forward<Args>(args)...);
    }
 
    template <class... Args>
    GLZ_ALWAYS_INLINE void encode_tuple_header(std::uint32_t arity, Args&&... args)
    {
       if (arity <= 0xFF) {
-         detail::write_type(eetf_tag::SMALL_TUPLE, std::forward<Args>(args)...);
-         detail::write_type(static_cast<uint8_t>(arity), std::forward<Args>(args)...);
+         detail::write_unit(eetf_tag::SMALL_TUPLE, std::forward<Args>(args)...);
+         detail::write_unit(static_cast<uint8_t>(arity), std::forward<Args>(args)...);
       }
       else {
          // TODO tests
-         detail::write_type(eetf_tag::LARGE_TUPLE, std::forward<Args>(args)...);
-         detail::write_type<detail::BigEndian>(arity, std::forward<Args>(args)...);
+         detail::write_unit(eetf_tag::LARGE_TUPLE, std::forward<Args>(args)...);
+         detail::write_unit<detail::BigEndian>(arity, std::forward<Args>(args)...);
       }
    }
 
@@ -860,12 +903,12 @@ namespace glz
    GLZ_ALWAYS_INLINE void encode_list_header(std::uint32_t arity, Args&&... args)
    {
       if (arity == 0) {
-         detail::write_type(eetf_tag::NIL, std::forward<Args>(args)...);
+         detail::write_unit(eetf_tag::NIL, std::forward<Args>(args)...);
          return;
       }
 
-      detail::write_type(eetf_tag::LIST, std::forward<Args>(args)...);
-      detail::write_type<detail::BigEndian>(arity, std::forward<Args>(args)...);
+      detail::write_unit(eetf_tag::LIST, std::forward<Args>(args)...);
+      detail::write_unit<detail::BigEndian>(arity, std::forward<Args>(args)...);
    }
 
    template <class... Args>
@@ -877,8 +920,8 @@ namespace glz
    template <class... Args>
    GLZ_ALWAYS_INLINE void encode_map_header(std::uint32_t arity, Args&&... args)
    {
-      detail::write_type(eetf_tag::MAP, std::forward<Args>(args)...);
-      detail::write_type<detail::BigEndian>(arity, std::forward<Args>(args)...);
+      detail::write_unit(eetf_tag::MAP, std::forward<Args>(args)...);
+      detail::write_unit<detail::BigEndian>(arity, std::forward<Args>(args)...);
    }
 
 } // namespace glz

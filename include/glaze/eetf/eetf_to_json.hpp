@@ -84,7 +84,6 @@ namespace glz
 
          auto write_sequence = [](size_t arity, auto&& ctx, auto&& it, auto&& end, Buffer& out, auto&& ix,
                                   auto recursive_depth) {
-
             dump('[', out, ix);
             while (arity--) {
                term_to_json_value<Opts>(ctx, it, end, out, ix, recursive_depth);
@@ -109,7 +108,7 @@ namespace glz
          // another, the empty list included since it is written as `[]`; scalars do not, so as in
          // the readers a scalar may sit inside the deepest container the limit allows.
          const bool opens_level = eetf::cmp::is<eetf::in, eetf_tag::LIST, eetf_tag::NIL, eetf_tag::SMALL_TUPLE,
-                                          eetf_tag::LARGE_TUPLE, eetf_tag::MAP>(type);
+                                                eetf_tag::LARGE_TUPLE, eetf_tag::MAP>(type);
          if (opens_level && recursive_depth >= max_recursive_depth_limit) [[unlikely]] {
             ctx.error = error_code::exceeded_max_recursive_depth;
             return;
@@ -195,7 +194,7 @@ namespace glz
                return;
             }
             // A proper list terminates with ERL_NIL_EXT, a single tag byte. Read that tag directly
-            // rather than through get_type/ei_get_type, which reads a 2-4 byte length header off the
+            // rather than through get_type, which reads a 2-4 byte length header off the
             // raw pointer (past end when the tail tag is the final byte) for any other term type.
             if (static_cast<eetf_tag>(*it) != eetf_tag::NIL) {
                ctx.error = error_code::array_element_not_found;
@@ -244,7 +243,7 @@ namespace glz
                if (invalid_end(ctx, it, end)) [[unlikely]] {
                   return;
                }
-               // Read the key tag directly rather than through get_type/ei_get_type, which reads a
+               // Read the key tag directly rather than through get_type, which reads a
                // 2-4 byte length header off the raw pointer (past end when the tag is the final byte).
                // is_string/is_atom accept the raw, un-normalized tag, and term_to_json_value re-reads
                // and bounds-checks the full key below. Widen to int so the tag clears the int_t
