@@ -11,6 +11,12 @@
 #include "glaze/util/parse.hpp"
 #include "glaze/util/string_literal.hpp"
 
+// VS2026 IntelliSense (cpfe.dll) aborts while parsing `result_t{unexpected(...)}`:
+// deducing the std::unexpected alias template from a braced-init-list inside an
+// expected-alias instantiation hits a parser bug (Microsoft DevCommunity
+// t/11179578). Spelling the template argument explicitly avoids that path; the
+// resulting type is identical. The error type is error_ctx at every site below.
+
 namespace glz
 {
    [[nodiscard]] inline constexpr bool maybe_numeric_key(const sv key)
@@ -49,7 +55,7 @@ namespace glz
       }
 
       if (bool(ctx.error)) [[unlikely]] {
-         return result_t{unexpected(error_ctx{0, ctx.error})};
+         return result_t{unexpected<error_ctx>(error_ctx{0, ctx.error})};
       }
 
       if constexpr (N == 0) {
@@ -212,7 +218,7 @@ namespace glz
          });
 
          if (bool(ctx.error)) [[unlikely]] {
-            return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+            return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
          }
 
          return ret;
@@ -230,11 +236,11 @@ namespace glz
          T value{};
          context ctx{};
          if (const auto ec = glz::read<Opts>(value, *str, ctx); ec) {
-            return unexpected(ec);
+            return unexpected<error_ctx>(ec);
          }
          return value;
       }
-      return unexpected(str.error());
+      return unexpected<error_ctx>(str.error());
    }
 
    template <string_literal Str, auto Opts = opts{}>
@@ -244,7 +250,7 @@ namespace glz
       if (s) {
          return sv{reinterpret_cast<const char*>(s->data()), s->size()};
       }
-      return unexpected(s.error());
+      return unexpected<error_ctx>(s.error());
    }
 
    // write_at replaces a value in place, which needs the index-based erase/insert of a std::string.
@@ -293,7 +299,7 @@ namespace glz
       auto start = it;
 
       if (buffer.size() == 0) [[unlikely]] {
-         return result_t{unexpected(error_ctx{0, error_code::no_read_input})};
+         return result_t{unexpected<error_ctx>(error_ctx{0, error_code::no_read_input})};
       }
 
       // Empty pointer means return the whole document
@@ -309,7 +315,7 @@ namespace glz
          // holds only the characters before the '~' and the rest of the pointer is gone, so
          // carrying on would resolve "/a~2/b" to "/a".
          if (next_remaining.data() == nullptr) [[unlikely]] {
-            return result_t{unexpected(error_ctx{size_t(it - start), error_code::invalid_json_pointer})};
+            return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::invalid_json_pointer})};
          }
          if (token.empty() && remaining_ptr.size() > 0 && remaining_ptr[0] == '/') {
             // Empty token after '/' is valid (represents empty string key)
@@ -320,11 +326,11 @@ namespace glz
          const bool is_last = remaining_ptr.empty();
 
          if (skip_ws<Opts>(ctx, it, end)) {
-            return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+            return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
          }
 
          if (it >= end) {
-            return result_t{unexpected(error_ctx{size_t(it - start), error_code::unexpected_end})};
+            return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::unexpected_end})};
          }
 
          if (*it == '{') {
@@ -333,11 +339,11 @@ namespace glz
 
             while (true) {
                if (skip_ws<Opts>(ctx, it, end)) {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
 
                if (it >= end) {
-                  return result_t{unexpected(error_ctx{size_t(it - start), error_code::unexpected_end})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::unexpected_end})};
                }
 
                if (*it == '}') {
@@ -345,30 +351,30 @@ namespace glz
                }
 
                if (*it != '"') {
-                  return result_t{unexpected(error_ctx{size_t(it - start), error_code::expected_quote})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::expected_quote})};
                }
                ++it;
 
                auto key_start = it;
                skip_string_view(ctx, it, end);
                if (bool(ctx.error)) [[unlikely]] {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
                const sv key_content{key_start, size_t(it - key_start)};
                ++it; // skip closing quote
 
                if (skip_ws<Opts>(ctx, it, end)) {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
 
                if (it >= end || *it != ':') {
-                  return result_t{unexpected(error_ctx{
+                  return result_t{unexpected<error_ctx>(error_ctx{
                      size_t(it - start), it >= end ? error_code::unexpected_end : error_code::expected_colon})};
                }
                ++it;
 
                if (skip_ws<Opts>(ctx, it, end)) {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
 
                if (token.size() == key_content.size() && std::equal(token.begin(), token.end(), key_content.begin())) {
@@ -382,11 +388,11 @@ namespace glz
                // Skip this value
                skip_value<JSON>::op<Opts>(ctx, it, end);
                if (bool(ctx.error)) [[unlikely]] {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
 
                if (skip_ws<Opts>(ctx, it, end)) {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
 
                if (it < end && *it == ',') {
@@ -395,13 +401,13 @@ namespace glz
             }
 
             if (!found) {
-               return result_t{unexpected(error_ctx{size_t(it - start), error_code::key_not_found})};
+               return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::key_not_found})};
             }
          }
          else if (*it == '[') {
             const auto parsed_index = detail::parse_json_ptr_array_index(token);
             if (!parsed_index) {
-               return result_t{unexpected(error_ctx{size_t(it - start), error_code::array_element_not_found})};
+               return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::array_element_not_found})};
             }
             const size_t index = *parsed_index;
 
@@ -409,17 +415,17 @@ namespace glz
 
             for (size_t i = 0; i < index; ++i) {
                if (skip_ws<Opts>(ctx, it, end)) {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
                if (it >= end || *it == ']') {
-                  return result_t{unexpected(error_ctx{size_t(it - start), error_code::array_element_not_found})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::array_element_not_found})};
                }
                skip_value<JSON>::op<Opts>(ctx, it, end);
                if (bool(ctx.error)) [[unlikely]] {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
                if (skip_ws<Opts>(ctx, it, end)) {
-                  return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+                  return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
                }
                if (it < end && *it == ',') {
                   ++it;
@@ -427,10 +433,10 @@ namespace glz
             }
 
             if (skip_ws<Opts>(ctx, it, end)) {
-               return result_t{unexpected(error_ctx{size_t(it - start), ctx.error})};
+               return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), ctx.error})};
             }
             if (it >= end || *it == ']') {
-               return result_t{unexpected(error_ctx{size_t(it - start), error_code::array_element_not_found})};
+               return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::array_element_not_found})};
             }
 
             if (is_last) {
@@ -438,11 +444,11 @@ namespace glz
             }
          }
          else {
-            return result_t{unexpected(error_ctx{size_t(it - start), error_code::syntax_error})};
+            return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::syntax_error})};
          }
       }
 
-      return result_t{unexpected(error_ctx{size_t(it - start), error_code::syntax_error})};
+      return result_t{unexpected<error_ctx>(error_ctx{size_t(it - start), error_code::syntax_error})};
    }
 
    // Runtime version of write_at - write a JSON value at a runtime JSON pointer location
