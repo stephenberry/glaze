@@ -103,48 +103,48 @@ namespace glz
             dump(']', out, ix);
          };
 
-         const auto type = uint8_t(*it);
+         const auto type = static_cast<eetf_tag>(*it);
 
          // `recursive_depth` is the number of levels enclosing this term. Lists, tuples and maps open
          // another, the empty list included since it is written as `[]`; scalars do not, so as in
          // the readers a scalar may sit inside the deepest container the limit allows.
-         const bool opens_level = type == ERL_LIST_EXT || type == ERL_NIL_EXT || type == ERL_SMALL_TUPLE_EXT ||
-                                  type == ERL_LARGE_TUPLE_EXT || type == ERL_MAP_EXT;
+         const bool opens_level = eetf::cmp::is<eetf::in, eetf_tag::LIST, eetf_tag::NIL, eetf_tag::SMALL_TUPLE,
+                                          eetf_tag::LARGE_TUPLE, eetf_tag::MAP>(type);
          if (opens_level && recursive_depth >= max_recursive_depth_limit) [[unlikely]] {
             ctx.error = error_code::exceeded_max_recursive_depth;
             return;
          }
 
          switch (type) {
-         case ERL_SMALL_INTEGER_EXT:
-         case ERL_INTEGER_EXT: {
+         case eetf_tag::SMALL_INTEGER:
+         case eetf_tag::INTEGER: {
             // ei_decode_long reads the tag plus a fixed payload (1 byte for SMALL_INTEGER_EXT,
             // 4 for INTEGER_EXT) off the raw pointer; bound it before the decode.
-            if (check_invalid_offset(ctx, it, end, type == ERL_SMALL_INTEGER_EXT ? 2u : 5u)) return;
+            if (check_invalid_offset(ctx, it, end, type == eetf_tag::SMALL_INTEGER ? 2u : 5u)) return;
             term_to_json_number<Opts>(std::int64_t{}, ctx, it, end, out, ix);
             if (bool(ctx.error)) return;
             break;
          }
 
-         case ERL_SMALL_BIG_EXT: {
+         case eetf_tag::SMALL_BIG: {
             term_to_json_big_integer<Opts>(ctx, it, end, out, ix);
             if (bool(ctx.error)) return;
             break;
          }
 
-         case ERL_FLOAT_EXT:
-         case NEW_FLOAT_EXT: {
+         case eetf_tag::FLOAT_NEW:
+         case eetf_tag::FLOAT: {
             // ei_decode_double reads the tag plus a fixed payload (8 bytes for NEW_FLOAT_EXT, the
             // 31-byte ASCII form for the legacy FLOAT_EXT) off the raw pointer; bound it first.
-            if (check_invalid_offset(ctx, it, end, type == NEW_FLOAT_EXT ? 9u : 32u)) return;
+            if (check_invalid_offset(ctx, it, end, type == eetf_tag::FLOAT_NEW ? 9u : 32u)) return;
             term_to_json_number<Opts>(double{}, ctx, it, end, out, ix);
             if (bool(ctx.error)) return;
             break;
          }
 
-         case ERL_STRING_EXT:
-         case ERL_ATOM_EXT:
-         case ERL_ATOM_UTF8_EXT: {
+         case eetf_tag::STRING:
+         case eetf_tag::ATOM:
+         case eetf_tag::ATOM_UTF8: {
             ++it; // skip type
             const size_t len = get16be(ctx, it, end);
             if (bool(ctx.error)) return;
@@ -155,8 +155,8 @@ namespace glz
             break;
          }
 
-         case ERL_SMALL_ATOM_EXT:
-         case ERL_SMALL_ATOM_UTF8_EXT: {
+         case eetf_tag::SMALL_ATOM:
+         case eetf_tag::SMALL_ATOM_UTF8: {
             ++it; // skip type
             const size_t len = get8s(ctx, it, end);
             if (bool(ctx.error)) return;
@@ -178,7 +178,7 @@ namespace glz
             break;
          }
 
-         case ERL_LIST_EXT: {
+         case eetf_tag::LIST: {
             // decode_list_header reads the tag plus a 4-byte arity off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, 5u)) return;
             auto arity = decode_list_header(ctx, it, end);
@@ -197,7 +197,7 @@ namespace glz
             // A proper list terminates with ERL_NIL_EXT, a single tag byte. Read that tag directly
             // rather than through get_type/ei_get_type, which reads a 2-4 byte length header off the
             // raw pointer (past end when the tail tag is the final byte) for any other term type.
-            if (uint8_t(*it) != ERL_NIL_EXT) {
+            if (static_cast<eetf_tag>(*it) != eetf_tag::NIL) {
                ctx.error = error_code::array_element_not_found;
                return;
             }
@@ -205,17 +205,17 @@ namespace glz
             break;
          }
 
-         case ERL_NIL_EXT: {
+         case eetf_tag::NIL: {
             dump("[]", out, ix);
             ++it;
             break;
          }
 
-         case ERL_SMALL_TUPLE_EXT:
-         case ERL_LARGE_TUPLE_EXT: {
+         case eetf_tag::SMALL_TUPLE:
+         case eetf_tag::LARGE_TUPLE: {
             // decode_tuple_header reads the tag plus the arity (1 byte for SMALL_TUPLE_EXT, 4 for
             // LARGE_TUPLE_EXT) off the raw pointer; bound it.
-            if (check_invalid_offset(ctx, it, end, type == ERL_SMALL_TUPLE_EXT ? 2u : 5u)) return;
+            if (check_invalid_offset(ctx, it, end, type == eetf_tag::SMALL_TUPLE ? 2u : 5u)) return;
             auto arity = decode_tuple_header(ctx, it, end);
             if (bool(ctx.error)) {
                return;
@@ -224,7 +224,7 @@ namespace glz
             break;
          }
 
-         case ERL_MAP_EXT: {
+         case eetf_tag::MAP: {
             // decode_map_header reads the tag plus a 4-byte arity off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, 5u)) return;
             auto arity = decode_map_header(ctx, it, end);
@@ -283,7 +283,7 @@ namespace glz
             break;
          }
 
-         case ERL_BINARY_EXT: {
+         case eetf_tag::BINARY: {
             ++it; // skip type
             const size_t len = get32be(ctx, it, end);
             if (bool(ctx.error)) [[unlikely]] {

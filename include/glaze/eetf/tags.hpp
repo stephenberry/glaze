@@ -31,7 +31,7 @@ namespace glz
       LARGE_BIG = 'o',
       NEW_FUN = 'p',
       MAP = 't',
-      FUN = 'u',
+      // FUN = 'u', // Not emitted since OTP R8, and not decoded since OTP 23.
       EXPORT = 'q',
       V4_PORT = 'x',
    };

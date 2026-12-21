@@ -1,7 +1,5 @@
 #pragma once
 
-#include <ei.h>
-
 #include <glaze/concepts/container_concepts.hpp>
 #include <glaze/core/common.hpp>
 #include <glaze/core/context.hpp>
@@ -209,11 +207,13 @@ namespace glz
                type = eetf_tag::FLOAT;
                break;
 
+            case eetf_tag::BIT_BINARY:
+               off_ += 1; // bits
+               [[fallthrough]];
             case eetf_tag::LARGE_TUPLE:
             case eetf_tag::LIST:
             case eetf_tag::MAP:
-            case eetf_tag::BINARY:
-            case eetf_tag::BIT_BINARY: {
+            case eetf_tag::BINARY: {
                std::uint32_t o;
                bereader::read(o, ctx, next, end);
                sz = o;
@@ -242,18 +242,59 @@ namespace glz
             case eetf_tag::NIL:
                break;
 
+            // not supported, but has to be skipped
             case eetf_tag::FLOAT: // unsupported string float format (yet)
+               off_ += 31;
+               ctx.error = error_code::feature_not_supported;
+               break;
+
             case eetf_tag::NEW_PID:
-            case eetf_tag::V4_PORT:
-            case eetf_tag::NEW_PORT:
-            case eetf_tag::NEWER_REFERENCE:
-            case eetf_tag::PORT:
+               off_ += 3;
+               [[fallthrough]];
             case eetf_tag::PID:
-            case eetf_tag::EXPORT:
+               off_ += 4 + 4 + 1;
+               // add N (atom)
+               ctx.error = error_code::feature_not_supported;
+               break;
+            
+            case eetf_tag::V4_PORT:
+               off_ += 4;
+               [[fallthrough]];
+            case eetf_tag::NEW_PORT:
+               off_ += 3;
+               [[fallthrough]];
+            case eetf_tag::PORT:
+               off_ = 4 + 1;
+               // add N (atom)
+               ctx.error = error_code::feature_not_supported;
+               break;
+
+            case eetf_tag::NEWER_REFERENCE:
+               off_ += 3;
+               [[fallthrough]];
             case eetf_tag::NEW_REFERENCE:
-            case eetf_tag::REFERENCE:
+               // ids
+               std::uint16_t len;
+               bereader::read(len, ctx, next, end);
+               off_ += len * sizeof(std::uint32_t);
+               // add N (atom)
+            // case eetf_tag::REFERENCE: // later?
+               ctx.error = error_code::feature_not_supported;
+               break;
+
+            case eetf_tag::EXPORT:
+               // add N1, N2 (atom)
+               // add N3 (small integer)
+               ctx.error = error_code::feature_not_supported;
+               break;
+
             case eetf_tag::NEW_FUN:
-            case eetf_tag::FUN:
+               std::uint32_t o;
+               bereader::read(o, ctx, next, end);
+               off_ +=  o - sizeof(std::uint32_t);
+               ctx.error = error_code::feature_not_supported;
+               break;
+
             default:
                ctx.error = error_code::feature_not_supported;
                break;
@@ -266,11 +307,11 @@ namespace glz
             std::advance(it, off_);
          }
 
-         size_t sz;
+         std::size_t sz;
          eetf_tag type;
 
         private:
-         ptrdiff_t off_;
+         std::ptrdiff_t off_;
       };
 
       template <has_size V, class It0, class It1>
@@ -409,16 +450,41 @@ namespace glz
    }
 
    template <class It0, class It1>
-   auto skip_term(is_context auto&& ctx, It0&& it, It1&& end) noexcept
+   GLZ_ALWAYS_INLINE void skip_term(is_context auto&& ctx, It0&& it, It1&& end) noexcept
    {
-      int index{};
-      if (ei_skip_term(reinterpret_cast<const char*>(it), &index) < 0) {
-         ctx.error = error_code::syntax_error;
-         index = 0;
+      std::size_t sz;
+      const auto type = get_type(sz, ctx, it, end, true);
+      if (bool(ctx.error)) [[unlikely]] {
+         return;
       }
 
-      if (check_invalid_offset(ctx, it, end, index)) return;
-      std::advance(it, index);
+      switch (type)
+      {
+      case eetf_tag::SMALL_ATOM:
+      case eetf_tag::SMALL_ATOM_UTF8:
+      case eetf_tag::ATOM_UTF8:
+      case eetf_tag::ATOM:
+      case eetf_tag::STRING:
+      case eetf_tag::BIT_BINARY:
+      case eetf_tag::BINARY:
+      case eetf_tag::SMALL_BIG:
+      case eetf_tag::LARGE_BIG:
+         if (check_invalid_offset(ctx, it, end, sz)) return;
+         std::advance(it, sz);
+         break;
+
+      case eetf_tag::SMALL_TUPLE:
+      case eetf_tag::LARGE_TUPLE:
+      case eetf_tag::LIST:
+      case eetf_tag::MAP:
+         while(--sz) {
+            skip_term(ctx, it, end);
+         }
+         break;
+
+      default:
+         break;
+      }
    }
 
    template <num_t T, is_context Ctx, class It0, class It1>
