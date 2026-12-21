@@ -755,14 +755,7 @@ namespace glz
                      ix += key.size();
                   }
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   serialize<CBOR>::op<Opts>(get_member(value, member), ctx, b, ix);
                   if constexpr (is_output_streaming<decltype(b)>) {
@@ -805,14 +798,7 @@ namespace glz
                      ix += key.size();
                   }
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   serialize<CBOR>::op<Opts>(get_member(value, member), ctx, b, ix);
                   if constexpr (is_output_streaming<decltype(b)>) {

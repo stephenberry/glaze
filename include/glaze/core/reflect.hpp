@@ -811,6 +811,24 @@ namespace glz
       }
    }
 
+   // The element for member I of T, ready for get_member: the member itself from the tie of a reflectable
+   // aggregate, or otherwise the entry in glz::meta's value list (a member pointer, lambda, or other accessor).
+   //
+   // A function rather than an immediately invoked lambda in each writer's for_each body: MSVC (19.52) can
+   // resolve such a lambda to an unrelated lambda type elsewhere in the translation unit (errors C2440, C3536
+   // "cannot be used before it is initialized", C3889), and which writer it breaks depends on what else the
+   // file instantiates.
+   template <class T, size_t I, class Tie>
+   GLZ_ALWAYS_INLINE constexpr decltype(auto) reflected_element([[maybe_unused]] Tie&& t)
+   {
+      if constexpr (reflectable<T>) {
+         return get<I>(t);
+      }
+      else {
+         return get<I>(reflect<T>::values);
+      }
+   }
+
    // Check if a custom_t field at index I is null, given the parent value and tie.
    // Used by JSON/CBOR/BEVE write paths to skip null custom getter results.
    template <class T, size_t I, class Value, class Tie, class Ctx>
