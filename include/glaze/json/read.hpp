@@ -137,8 +137,16 @@ namespace glz
             }
          }
          else {
-            skip_value<JSON>::op<Opts>(ctx, it, end);
+            skip_unknown<Opts>(ctx, it, end);
          }
+      }
+
+      // Skips the value of an unknown key. It depends on no type, so it is kept out of line: every
+      // type read with the same options shares one copy of the skipper instead of inlining its own.
+      template <auto Opts, is_context Ctx, class It0, class It1>
+      GLZ_NO_INLINE static void skip_unknown(Ctx&& ctx, It0&& it, It1 end)
+      {
+         skip_value<JSON>::op<Opts>(ctx, it, end);
       }
    };
 
@@ -170,6 +178,40 @@ namespace glz
       return false;
    }
 
+   // Reads an unknown key and the colon after it. Returns true on error, like parse_ws_colon.
+   template <auto Opts>
+   GLZ_ALWAYS_INLINE bool parse_unknown_key(sv& key, is_context auto&& ctx, auto&& it, auto end)
+   {
+      auto* start = it;
+      uint64_t ascii_acc{};
+      skip_string_view(ctx, it, end, ascii_acc);
+      if (bool(ctx.error)) [[unlikely]]
+         return true;
+      if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]]
+         return true;
+      key = {start, size_t(it - start)};
+      ++it;
+      if constexpr (not Opts.null_terminated) {
+         if (it == end) [[unlikely]] {
+            ctx.error = error_code::unexpected_end;
+            return true;
+         }
+      }
+      return parse_ws_colon<Opts>(ctx, it, end);
+   }
+
+   // Skips an unknown key and its value, for a type with no unknown_read. Out of line like
+   // parse<JSON>::skip_unknown: every type read with the same options shares one copy.
+   template <auto Opts>
+   GLZ_NO_INLINE void skip_unknown_key(is_context auto&& ctx, auto&& it, auto end)
+   {
+      sv key{};
+      if (parse_unknown_key<Opts>(key, ctx, it, end)) {
+         return;
+      }
+      parse<JSON>::skip_unknown<Opts>(ctx, it, end);
+   }
+
    // Extracted from decode_index to reduce code duplication across instantiations.
    // This path handles unknown keys and doesn't depend on the field index I.
    template <auto Opts, class T, class Value>
@@ -179,27 +221,14 @@ namespace glz
       if constexpr (Opts.error_on_unknown_keys) {
          ctx.error = error_code::unknown_key;
       }
+      else if constexpr (not has_unknown_reader<std::decay_t<Value>>) {
+         skip_unknown_key<Opts>(ctx, it, end);
+      }
       else {
-         auto* start = it;
-         uint64_t ascii_acc{};
-         skip_string_view(ctx, it, end, ascii_acc);
-         if (bool(ctx.error)) [[unlikely]]
-            return;
-         if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]]
-            return;
-         const sv key = {start, size_t(it - start)};
-         ++it;
-         if constexpr (not Opts.null_terminated) {
-            if (it == end) [[unlikely]] {
-               ctx.error = error_code::unexpected_end;
-               return;
-            }
-         }
-
-         if (parse_ws_colon<Opts>(ctx, it, end)) {
+         sv key{};
+         if (parse_unknown_key<Opts>(key, ctx, it, end)) {
             return;
          }
-
          parse<JSON>::handle_unknown<Opts>(key, value, ctx, it, end);
       }
    }
