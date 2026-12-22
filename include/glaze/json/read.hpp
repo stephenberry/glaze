@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <charconv>
 #include <climits>
 #include <cwchar>
+#include <deque>
 #include <filesystem>
 #include <iterator>
 #include <ranges>
@@ -1982,7 +1984,20 @@ namespace glz
          if constexpr (string_view_t<T>) {
             GLZ_ASSERT_OWNS_ITS_BYTES(decltype(ctx));
          }
-         value.str = {it, static_cast<size_t>(end - it)}; // read entire contents as string
+         // read entire contents as string
+         if constexpr (has_streaming_state<decltype(ctx)>) {
+            if (ctx.stream.enabled()) {
+               std::string bytes{};
+               do {
+                  bytes.append(it, static_cast<size_t>(end - it));
+                  it = end;
+                  refill_window(ctx, it, end);
+               } while (it < end);
+               value.str = {bytes.data(), bytes.size()};
+               return;
+            }
+         }
+         value.str = {it, static_cast<size_t>(end - it)};
          it = end;
       }
    };
@@ -2028,6 +2043,10 @@ namespace glz
             if (bool(ctx.error)) [[unlikely]]
                return;
             value.emplace(std::move(v));
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+               return;
+            }
             if (skip_ws<Opts>(ctx, it, end)) {
                return;
             }
@@ -2100,6 +2119,10 @@ namespace glz
                parse<JSON>::op<ws_handled<Opts>()>(*value_it++, ctx, it, end);
                if (bool(ctx.error)) [[unlikely]]
                   return;
+               if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+                  ctx.error = error_code::unexpected_end;
+                  return;
+               }
                if (skip_ws<Opts>(ctx, it, end)) {
                   return;
                }
@@ -2314,6 +2337,10 @@ namespace glz
             parse<JSON>::op<Opts>(item.second, ctx, it, end);
             if (bool(ctx.error)) [[unlikely]]
                return;
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+               return;
+            }
 
             if (skip_ws<Opts>(ctx, it, end)) {
                return;
@@ -2416,6 +2443,20 @@ namespace glz
       template <auto Options>
       static void op(auto& value, is_context auto&& ctx, auto&& it, auto end)
       {
+         if constexpr (has_streaming_state<decltype(ctx)>) {
+            if (ctx.stream.enabled()) {
+               // Counting the elements to size the container looks ahead to the end of the array,
+               // which the window may not hold. Read them into something that grows instead.
+               std::deque<range_value_t<T>> elements{};
+               parse<JSON>::op<Options>(elements, ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+               value.resize(elements.size());
+               std::ranges::move(elements, value.begin());
+               return;
+            }
+         }
+
          constexpr auto Opts = ws_handled_off<Options>();
          if constexpr (!check_ws_handled(Options)) {
             if (skip_ws<Opts>(ctx, it, end)) {
@@ -2523,6 +2564,10 @@ namespace glz
                if (bool(ctx.error)) [[unlikely]]
                   return true;
             }
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+               return true;
+            }
             if (skip_ws<Opts>(ctx, it, end)) {
                return true;
             }
@@ -2588,6 +2633,10 @@ namespace glz
             }
             else [[unlikely]] {
                ctx.error = error_code::invalid_flag_input;
+               return;
+            }
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
                return;
             }
 

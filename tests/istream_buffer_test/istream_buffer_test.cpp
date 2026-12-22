@@ -4,11 +4,14 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <forward_list>
 #include <fstream>
 #include <limits>
+#include <list>
 #include <map>
 #include <mutex>
 #include <random>
+#include <set>
 #include <span>
 #include <sstream>
 #include <thread>
@@ -18,6 +21,7 @@
 #include "glaze/file/raw_or_file.hpp"
 #include "glaze/json.hpp"
 #include "glaze/json/chrono_format.hpp"
+#include "glaze/json/flatten_map.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;
@@ -5302,6 +5306,32 @@ struct glz::meta<unknown_method_t>
 struct no_members_t
 {};
 
+struct stream_flags_t
+{
+   bool alpha{};
+   bool beta{};
+};
+
+template <>
+struct glz::meta<stream_flags_t>
+{
+   using T = stream_flags_t;
+   static constexpr auto value = flags("alpha", &T::alpha, "beta", &T::beta);
+};
+
+struct flattened_t
+{
+   std::map<int, int> entries{};
+   int b{};
+};
+
+template <>
+struct glz::meta<flattened_t>
+{
+   using T = flattened_t;
+   static constexpr auto value = object("entries", glz::flatten_map<&T::entries>, "b", &T::b);
+};
+
 template <class Raw>
 struct holds_raw_t
 {
@@ -5334,12 +5364,12 @@ suite moved_window_tests = [] {
 
    // Reads `doc` whole and through a 512 byte window, from a source that fills it in one go and from
    // one that delivers a few bytes at a time, and hands each streamed result to `check`.
-   constexpr auto stream_both_ways = []<class T>(const std::string& doc, T, auto&& check) {
-      T whole{};
+   constexpr auto stream_both_ways = []<class T>(const std::string& doc, const T& initial, auto&& check) {
+      T whole = initial;
       const auto whole_ec = glz::read<lax>(whole, doc);
       const auto stream = [&](std::istream& in) {
          glz::istream_buffer<512> buffer{in};
-         T value{};
+         T value = initial;
          const auto ec = glz::read<lax>(value, buffer);
          expect(buffer.size() <= buffer.buffer_capacity()) << "the window's size wrapped around: " << buffer.size();
          check(whole_ec, whole, ec, value);
@@ -5473,6 +5503,87 @@ suite moved_window_tests = [] {
             else {
                expect(value == whole) << doc.size();
             }
+         });
+      }
+   };
+
+   // The readers below used to read whatever the window held and never refill it, so that a document
+   // wider than the window failed, or for glz::text was cut off and reported as a success.
+   //
+   // `document(n)` has n elements. It has to read as it does from a whole buffer, and with its last
+   // byte missing it has to fail.
+   const auto refills_between_elements = [=](auto&& initial, auto&& document) {
+      for (size_t n = 1; n < 400; n += 3) {
+         const std::string doc = document(n);
+         stream_both_ways(doc, initial, [&](auto&& whole_ec, auto&& whole, auto&& ec, auto&& value) {
+            expect(!whole_ec);
+            expect(!ec) << doc.size();
+            expect(value == whole) << doc.size();
+         });
+         stream_both_ways(doc.substr(0, doc.size() - 1), initial,
+                          [&](auto&&, auto&&, auto&& ec, auto&&) { expect(bool(ec)) << doc.size(); });
+      }
+   };
+   const auto ints = [=](const size_t n) { return "[" + repeat(n, "123") + "]"; };
+
+   "a container that already has elements refills"_test = [=] {
+      refills_between_elements(std::vector<int>(1000), ints);
+      refills_between_elements(std::vector<int>(50), ints);
+      refills_between_elements(std::list<int>(1000), ints);
+      refills_between_elements(std::array<int, 400>{}, ints);
+      refills_between_elements(std::vector<bool>(1000), [=](const size_t n) { return "[" + repeat(n, "true") + "]"; });
+   };
+
+   "a set refills"_test = [=] {
+      refills_between_elements(std::set<int>{}, [](const size_t n) {
+         std::string doc = "[0";
+         for (size_t i = 1; i < n; ++i) {
+            doc += "," + std::to_string(i);
+         }
+         return doc + "]";
+      });
+   };
+
+   "a container that has to be sized up front refills"_test = [=] {
+      refills_between_elements(std::forward_list<int>{}, ints);
+      refills_between_elements(std::forward_list<int>(1000), ints);
+   };
+
+   "a tuple refills"_test = [=] {
+      using text_t = std::string;
+      refills_between_elements(
+         std::tuple<text_t, text_t, text_t, text_t, text_t, text_t, text_t, text_t>{},
+         [=](const size_t n) { return "[" + repeat(8, "\"" + std::string(n % 200, 'x') + "\"") + "]"; });
+   };
+
+   "flags, concatenated pairs and flattened maps refill"_test = [=] {
+      const auto matches = [&](const std::string& doc, auto&& initial, auto&& read_back) {
+         stream_both_ways(doc, initial, [&](auto&& whole_ec, auto&& whole, auto&& ec, auto&& value) {
+            expect(!whole_ec);
+            expect(!ec) << doc.size();
+            expect(read_back(value) == read_back(whole)) << doc.size();
+         });
+      };
+      for (size_t n = 1; n < 400; n += 3) {
+         matches("[" + repeat(n, R"("alpha")") + R"(,"beta"])", stream_flags_t{},
+                 [](auto&& v) { return std::pair{v.alpha, v.beta}; });
+         matches("{" + repeat(n, R"("key":123)") + "}", std::vector<std::pair<std::string, int>>{},
+                 [](auto&& v) { return v; });
+         std::string entries;
+         for (size_t i = 0; i < n; ++i) {
+            entries += (i ? "," : "") + std::to_string(i) + ",7";
+         }
+         matches(R"({"entries":[)" + entries + R"(],"b":3})", flattened_t{},
+                 [](auto&& v) { return std::pair{v.entries, v.b}; });
+      }
+   };
+
+   "glz::text is the whole stream, not the first window of it"_test = [=] {
+      for (size_t n = 1; n < 3000; n += 41) {
+         const std::string doc = repeat(n, "x", "\n");
+         stream_both_ways(doc, glz::text{}, [&](auto&&, auto&&, auto&& ec, auto&& value) {
+            expect(!ec) << n;
+            expect(value.str == doc) << n << " read as " << value.str.size();
          });
       }
    };
