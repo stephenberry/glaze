@@ -3428,3 +3428,198 @@ suite generic_array_into_typed_array_elements = [] {
       expect(bool(glz::read_beve(a, write_generic_array(std::tuple{1.0, 2.0}))));
    };
 };
+
+namespace beve_3158
+{
+   struct nullable_wrap
+   {
+      std::optional<int> v{};
+   };
+
+   struct glaze_val_holder
+   {
+      int a = 1;
+      nullable_wrap empty{};
+      nullable_wrap filled{42};
+   };
+
+   struct custom_holder
+   {
+      int raw = 5;
+      std::optional<int> opt_raw{};
+      int get_raw() const { return raw * 2; }
+      void set_raw(int v) { raw = v / 2; }
+      std::optional<int> get_opt() const { return opt_raw; }
+      void set_opt(std::optional<int> v) { opt_raw = v; }
+   };
+}
+
+template <>
+struct glz::meta<beve_3158::nullable_wrap>
+{
+   static constexpr auto value = &beve_3158::nullable_wrap::v;
+};
+
+template <>
+struct glz::meta<beve_3158::custom_holder>
+{
+   using T = beve_3158::custom_holder;
+   static constexpr auto value =
+      object("raw", custom<&T::set_raw, &T::get_raw>, "opt", custom<&T::set_opt, &T::get_opt>);
+};
+
+suite beve_3158_tests = [] {
+   "beve_size matches write_beve for nullable maps, glaze_value, and custom fields"_test = [] {
+      {
+         std::map<std::string, std::optional<int>> m{{"a", 1}, {"b", std::nullopt}, {"c", 3}};
+         std::string buf{};
+         expect(not glz::write_beve(m, buf));
+         expect(glz::beve_size(m) == buf.size());
+
+         constexpr glz::opts keep_nulls{.format = glz::BEVE, .skip_null_members = false};
+         buf.clear();
+         expect(not glz::write<keep_nulls>(m, buf));
+         expect(glz::beve_size<keep_nulls>(m) == buf.size());
+      }
+
+      {
+         beve_3158::glaze_val_holder h{};
+         std::string buf{};
+         expect(not glz::write_beve(h, buf));
+         expect(glz::beve_size(h) == buf.size());
+
+         constexpr glz::opts keep_nulls{.format = glz::BEVE, .skip_null_members = false};
+         buf.clear();
+         expect(not glz::write<keep_nulls>(h, buf));
+         expect(glz::beve_size<keep_nulls>(h) == buf.size());
+      }
+
+      {
+         beve_3158::custom_holder h{};
+         std::string buf{};
+         expect(not glz::write_beve(h, buf));
+         expect(glz::beve_size(h) == buf.size());
+
+         h.opt_raw = 7;
+         buf.clear();
+         expect(not glz::write_beve(h, buf));
+         expect(glz::beve_size(h) == buf.size());
+
+         buf.clear();
+         expect(not glz::write_beve_untagged(h, buf));
+         expect(glz::beve_size_untagged(h) == buf.size());
+      }
+
+      {
+         std::vector<int> v{1, 2, 3, 4};
+         const size_t sz = glz::beve_size(v);
+         std::vector<char> padded(sz + glz::write_padding_bytes);
+         std::span<char> sp{padded.data(), padded.size()};
+         const auto ec = glz::write_beve(v, sp);
+         expect(not ec);
+         expect(ec.count == sz);
+      }
+   };
+
+   "vector and set of string_view and fixed char arrays round-trip in BEVE"_test = [] {
+      {
+         std::vector<std::string_view> orig{"hi", "", "glaze"};
+         std::string buf{};
+         expect(not glz::write_beve(orig, buf));
+         std::vector<std::string_view> rt{};
+         expect(not glz::read_beve(rt, buf));
+         expect(rt == orig);
+      }
+
+      {
+         std::vector<std::array<char, 4>> orig{{'a', 'b', 'c', 'd'}, {'x', 'y', '\0', '\0'}};
+         std::string buf{};
+         expect(not glz::write_beve(orig, buf));
+         std::vector<std::array<char, 4>> rt{};
+         expect(not glz::read_beve(rt, buf));
+         expect(rt == orig);
+
+         // Oversized string element is rejected instead of overflowing the fixed char array
+         std::vector<std::string> too_long{"12345"};
+         buf.clear();
+         expect(not glz::write_beve(too_long, buf));
+         std::vector<std::array<char, 4>> bad{};
+         expect(glz::read_beve(bad, buf).ec == glz::error_code::syntax_error);
+      }
+
+      {
+         std::set<std::string_view> orig{"alpha", "beta"};
+         std::string buf{};
+         expect(not glz::write_beve(orig, buf));
+         std::set<std::string_view> rt{};
+         expect(not glz::read_beve(rt, buf));
+         expect(rt == orig);
+      }
+
+      {
+         std::set<std::array<char, 4>> orig{{'a', 'b', '\0', '\0'}, {'c', 'd', 'e', 'f'}};
+         std::string buf{};
+         expect(not glz::write_beve(orig, buf));
+         std::set<std::array<char, 4>> rt{};
+         expect(not glz::read_beve(rt, buf));
+         expect(rt == orig);
+      }
+   };
+
+   "zero-copy span rejects unaligned buffer bases"_test = [] {
+      struct aligned_beve_opts : glz::opts
+      {
+         bool aligned_arrays = true;
+      };
+      constexpr aligned_beve_opts aligned_opts{{.format = glz::BEVE}};
+
+      {
+         std::vector<uint64_t> data{1, 2, 3, 4};
+         std::string buf{};
+         expect(not glz::write<aligned_opts>(data, buf));
+
+         // Aligned buffer succeeds (dynamic and fixed extent)
+         std::vector<char> aligned_storage(buf.size());
+         std::memcpy(aligned_storage.data(), buf.data(), buf.size());
+         std::span<const uint64_t> ok_dyn{};
+         expect(not glz::read_beve(ok_dyn, aligned_storage));
+         expect(ok_dyn.size() == 4 && ok_dyn[3] == 4);
+
+         std::span<const uint64_t, 4> ok_fix{data.data(), 4};
+         expect(not glz::read_beve(ok_fix, aligned_storage));
+         expect(ok_fix[0] == 1 && ok_fix[3] == 4);
+
+         // Shifted by 1 byte breaks uint64_t alignment and must error instead of UB
+         std::vector<char> shifted(buf.size() + 1);
+         std::memcpy(shifted.data() + 1, buf.data(), buf.size());
+         std::string_view unaligned_view{shifted.data() + 1, buf.size()};
+         std::span<const uint64_t> bad_sp{};
+         expect(glz::read_beve(bad_sp, unaligned_view).ec == glz::error_code::constraint_violated);
+      }
+
+      {
+         std::vector<std::complex<double>> data{{1.0, 2.0}, {3.0, 4.0}};
+         std::string buf{};
+         expect(not glz::write<aligned_opts>(data, buf));
+
+         std::vector<char> shifted(buf.size() + 1);
+         std::memcpy(shifted.data() + 1, buf.data(), buf.size());
+         std::string_view unaligned_view{shifted.data() + 1, buf.size()};
+         std::span<const std::complex<double>> bad_sp{};
+         expect(glz::read_beve(bad_sp, unaligned_view).ec == glz::error_code::constraint_violated);
+      }
+
+      {
+         // Empty aligned array from an unaligned buffer returns an empty span cleanly
+         std::vector<uint64_t> empty_data{};
+         std::string buf{};
+         expect(not glz::write<aligned_opts>(empty_data, buf));
+         std::vector<char> shifted(buf.size() + 1);
+         std::memcpy(shifted.data() + 1, buf.data(), buf.size());
+         std::string_view unaligned_view{shifted.data() + 1, buf.size()};
+         std::span<const uint64_t> empty_sp{};
+         expect(not glz::read_beve(empty_sp, unaligned_view));
+         expect(empty_sp.empty());
+      }
+   };
+};
