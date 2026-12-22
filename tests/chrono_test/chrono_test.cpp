@@ -805,6 +805,25 @@ suite chrono_edge_case_tests = [] {
       expect(json.value() == "\"2024-12-13T15:30:45.123456789Z\"") << json.value();
    };
 
+   "month_and_year_ticks_preserve_time_of_day"_test = [] {
+      using namespace std::chrono;
+
+      const auto check = [](auto ticks, std::string_view expected) {
+         const sys_time<decltype(ticks)> tp{ticks};
+         auto json = glz::write_json(tp);
+         expect(json.value() == expected) << json.value();
+
+         sys_time<decltype(ticks)> parsed{};
+         expect(!glz::read_json(parsed, json.value()));
+         expect(parsed == tp);
+      };
+      check(months{1}, "\"1970-01-31T10:29:06Z\"");
+      check(months{600}, "\"2020-01-01T03:00:00Z\"");
+      check(years{1}, "\"1971-01-01T05:49:12Z\"");
+      check(years{50}, "\"2020-01-01T03:00:00Z\"");
+      check(months{-1}, "\"1969-12-01T13:30:54Z\"");
+   };
+
    "far_range_dates_do_not_wrap"_test = [] {
       using namespace std::chrono;
 
@@ -875,7 +894,8 @@ suite chrono_edge_case_tests = [] {
       expect(tp.time_since_epoch() == (nanoseconds::min)());
       expect(glz::read_json(tp, "\"1677-09-21T00:12:43.145224191Z\"") == glz::error_code::parse_error);
 
-      // So the largest value of the type round-trips through the writer.
+      // So the largest and smallest values of the type round-trip through the writer. The smallest
+      // falls inside a day whose midnight is out of range.
       const sys_time<nanoseconds> largest{(nanoseconds::max)()};
       auto json = glz::write_json(largest);
       expect(json.has_value());
@@ -883,6 +903,13 @@ suite chrono_edge_case_tests = [] {
       sys_time<nanoseconds> back{};
       expect(!glz::read_json(back, json.value()));
       expect(back == largest);
+
+      const sys_time<nanoseconds> smallest{(nanoseconds::min)()};
+      json = glz::write_json(smallest);
+      expect(json.has_value());
+      expect(json.value() == "\"1677-09-21T00:12:43.145224192Z\"") << json.value();
+      expect(!glz::read_json(back, json.value()));
+      expect(back == smallest);
    };
 
    "narrow_rep_target_rejects_unrepresentable_dates"_test = [] {
@@ -1813,6 +1840,12 @@ suite date_format_tests = [] {
 
       expect(!glz::read_json(r, R"({"tp":"2262-04-11T23:47:16"})"));
       expect(r.tp.time_since_epoch() == nanoseconds{seconds{9223372036}});
+
+      // The smallest value falls inside a day whose midnight is out of range.
+      r.tp = sys_time<nanoseconds>{(nanoseconds::min)()};
+      std::string json;
+      expect(!glz::write_json(r, json));
+      expect(json == R"({"tp":"1677-09-21T00:12:43"})") << json;
    };
 
    "date_format_narrow_rep_member_rejects_unrepresentable_dates"_test = [] {
@@ -1910,6 +1943,21 @@ suite calendar_leap_second_and_range_tests = [] {
       std::string buffer;
       expect(glz::write_toml(far, buffer) == glz::error_code::constraint_violated);
       expect(glz::write_cbor(far, buffer) == glz::error_code::constraint_violated);
+   };
+
+   "years_that_wrap_into_range_are_rejected"_test = [] {
+      // std::chrono::year is 16 bits wide, so the years 67506 and -63566 both read back as 1970.
+      for (const int count : {23936532, -23936532}) {
+         const sys_days date{days{count}};
+         const sys_seconds time{date};
+         std::string buffer;
+         expect(glz::write_json(date, buffer) == glz::error_code::constraint_violated);
+         expect(glz::write_json(time, buffer) == glz::error_code::constraint_violated);
+         expect(glz::write_json(CompactTime{time}, buffer) == glz::error_code::constraint_violated);
+         expect(glz::write_yaml(time, buffer) == glz::error_code::constraint_violated);
+         expect(glz::write_toml(time, buffer) == glz::error_code::constraint_violated);
+         expect(glz::write_cbor(time, buffer) == glz::error_code::constraint_violated);
+      }
    };
 };
 

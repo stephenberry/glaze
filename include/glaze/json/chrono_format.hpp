@@ -94,14 +94,18 @@ namespace glz
             if (!chrono_detail::to_wall_clock(wrapper.val, wall, ctx.error)) [[unlikely]] {
                return;
             }
-            const auto dp = floor<days>(wall.time);
-            const year_month_day ymd{dp};
+            const auto [day, time_of_day] = chrono_detail::split_day(wall.time);
+            if (!chrono_detail::has_iso_year(day)) [[unlikely]] {
+               ctx.error = error_code::constraint_violated;
+               return;
+            }
+            const year_month_day ymd{sys_days{duration_cast<days>(day)}};
             f.year = static_cast<int>(ymd.year());
             f.month = static_cast<int>(static_cast<unsigned>(ymd.month()));
             f.day = static_cast<int>(static_cast<unsigned>(ymd.day()));
 
             // hh_mm_ss at seconds precision: %S emits integer seconds only (60 in a leap second).
-            const hh_mm_ss tod{floor<seconds>(wall.time - dp)};
+            const hh_mm_ss tod{floor<seconds>(time_of_day)};
             f.hour = static_cast<int>(tod.hours().count());
             f.minute = static_cast<int>(tod.minutes().count());
             f.second = static_cast<int>(tod.seconds().count()) + (wall.leap_second ? 1 : 0);
