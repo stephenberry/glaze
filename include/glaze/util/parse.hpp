@@ -543,6 +543,20 @@ namespace glz
       }
    }
 
+   // Matches the character that closes a value. The input may end right after it, so unlike match_invalid_end
+   // only a missing closing character is an error, and a null terminator in its place is a truncation.
+   template <char C, match_invalid_end_opts Opts>
+   GLZ_ALWAYS_INLINE bool match_close(is_context auto& ctx, auto&& it) noexcept
+   {
+      if (match<C>(ctx, it)) [[unlikely]] {
+         if (Opts.null_terminated && *it == '\0') {
+            ctx.error = error_code::unexpected_end;
+         }
+         return true;
+      }
+      return false;
+   }
+
    // Always bounded. A padded input could skip the length test, but it is one predicted compare
    // against a value already in a register, next to a literal compare that has to happen anyway --
    // far too little to be worth a second instantiation of every reader that matches a keyword.

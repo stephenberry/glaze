@@ -277,7 +277,7 @@ namespace glz
             json_ptr = json_ptr.substr(size_t(ptr - json_ptr.data()));
          }
          else {
-            auto [p, ec] = std::from_chars(&json_ptr[1], json_ptr.data() + json_ptr.size(), key);
+            auto [p, ec] = std::from_chars(json_ptr.data() + 1, json_ptr.data() + json_ptr.size(), key);
             if (ec != std::errc{}) return false;
             json_ptr = json_ptr.substr(p - json_ptr.data());
          }

@@ -2333,6 +2333,12 @@ suite json_pointer = [] {
       std::map<float, int> float_map{{0.5f, 3}};
       expect(glz::get<int>(float_map, "/0.5").value().get() == 3);
 
+      // An empty token is not a number, so it names no entry
+      std::map<int, int> int_map{{1, 5}};
+      expect(glz::get<int>(int_map, "/1").value().get() == 5);
+      expect(glz::get<int>(int_map, "/").error().ec == glz::error_code::nonexistent_json_ptr);
+      expect(glz::get<int>(double_map, "/").error().ec == glz::error_code::nonexistent_json_ptr);
+
       // A type mismatch is reported as get_wrong_type, not as a missing path
       auto wrong_type = glz::get<int>(thing, "/thing_ptr/b");
       expect(!wrong_type.has_value());
@@ -4229,18 +4235,22 @@ suite json_reader_strictness_tests = [] {
          int b{};
       };
       constexpr auto lax = glz::opts{.error_on_unknown_keys = false};
+      constexpr auto lax_comments = glz::opts{.comments = true, .error_on_unknown_keys = false};
 
       for (const char* doc : {R"({"a":1,"z":})", R"({"a":1,"z":,"b":2})"}) {
          lax_struct value{};
          expect(glz::read<lax>(value, std::string(doc)).ec == glz::error_code::syntax_error) << doc;
+         expect(glz::read<lax_comments>(value, std::string(doc)).ec == glz::error_code::syntax_error) << doc;
       }
 
       std::vector<glz::skip> skips{};
       expect(glz::read_json(skips, std::string("[,]")).ec == glz::error_code::syntax_error);
+      expect(glz::read<lax_comments>(skips, std::string("[,]")).ec == glz::error_code::syntax_error);
 
       // A real value after an unknown key still skips cleanly.
       lax_struct control{};
       expect(not glz::read<lax>(control, std::string(R"({"a":1,"z":7})")));
+      expect(not glz::read<lax_comments>(control, std::string(R"({"a":1,"z":/*note*/7})")));
    };
 
    "truncated input reports unexpected_end"_test = [] {
@@ -4263,6 +4273,30 @@ suite json_reader_strictness_tests = [] {
          two_members value{};
          expect(glz::read<terminated>(value, std::string(doc)).ec == glz::error_code::unexpected_end) << doc;
       }
+   };
+
+   "truncated fixed-size values report unexpected_end"_test = [] {
+      const auto rejects = [](const auto& initial, const char* doc, const glz::error_code expected) {
+         constexpr auto terminated = glz::opts{};
+         constexpr auto bounded = glz::opts{.null_terminated = false};
+         auto terminated_value = initial;
+         expect(glz::read<terminated>(terminated_value, std::string(doc)).ec == expected) << doc;
+         auto bounded_value = initial;
+         expect(glz::read<bounded>(bounded_value, std::string(doc)).ec == expected) << doc;
+      };
+
+      for (const char* doc : {"[1", "[1,2"}) {
+         rejects(std::array<int, 2>{}, doc, glz::error_code::unexpected_end);
+         rejects(std::tuple<int, int>{}, doc, glz::error_code::unexpected_end);
+         rejects(std::complex<double>{}, doc, glz::error_code::unexpected_end);
+         rejects(std::vector<int>{7, 8, 9}, doc, glz::error_code::unexpected_end);
+      }
+      rejects(std::pair<std::string, int>{}, R"({"a":1)", glz::error_code::unexpected_end);
+
+      // A wrong character is still reported as such
+      rejects(std::array<int, 2>{}, "[1 2]", glz::error_code::expected_bracket);
+      rejects(std::tuple<int, int>{}, "[1,2}", glz::error_code::expected_bracket);
+      rejects(std::pair<std::string, int>{}, R"({"a":1])", glz::error_code::expected_brace);
    };
 
    "array<char, N> accepts exactly N characters"_test = [] {

@@ -475,6 +475,9 @@ namespace glz
             return;
          }
       }
+      if (skip_rejects_leading_delimiter(ctx, *it)) {
+         return;
+      }
       switch (*it) {
       case '{': {
          skip_object<Opts>(ctx, it, end);

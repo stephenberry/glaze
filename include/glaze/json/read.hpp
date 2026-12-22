@@ -648,7 +648,7 @@ namespace glz
          if (skip_ws<Opts>(ctx, it, end)) {
             return;
          }
-         match<']'>(ctx, it);
+         match_close<']', Opts>(ctx, it);
          --ctx.depth;
       }
    };
@@ -810,15 +810,22 @@ namespace glz
 // Every floating-point type that is not float or double is read with std::from_chars: 12-byte
 // long double on i386, 16-byte long double elsewhere, and the 8-byte long double of MSVC/ARM,
 // which is a distinct type even though it matches double's precision. libc++ has no long double
-// overload, so there the type keeps the existing double path instead.
+// overload, so long double cannot be read there.
 #if !defined(_LIBCPP_VERSION)
             if constexpr (std::floating_point<V> && not is_any_of<V, float, double>) {
-               auto [ptr, ec] = std::from_chars(it, end, value);
-               if (ec != std::errc()) {
+               // std::from_chars also takes forms JSON does not have, such as "nan", "01" and "1.", so the
+               // number is delimited by the validating scan, which stops after a leading zero.
+               const auto start = it;
+               skip_number_with_validation(ctx, it, end);
+               if (bool(ctx.error) || (it != end && is_digit(uint8_t(*it)))) [[unlikely]] {
                   ctx.error = error_code::parse_number_failure;
                   return;
                }
-               it = ptr;
+               const auto [ptr, ec] = std::from_chars(start, it, value);
+               if (ec != std::errc() || ptr != it) {
+                  ctx.error = error_code::parse_number_failure;
+                  return;
+               }
             }
             else
 #endif
@@ -2167,7 +2174,8 @@ namespace glz
                   return;
                }
                else [[unlikely]] {
-                  ctx.error = error_code::expected_bracket;
+                  ctx.error =
+                     (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end : error_code::expected_bracket;
                   return;
                }
             }
@@ -2507,7 +2515,7 @@ namespace glz
             }
             ++i;
          }
-         match<']'>(ctx, it);
+         match_close<']', Opts>(ctx, it);
          --ctx.depth;
       }
    };
@@ -2596,7 +2604,7 @@ namespace glz
          else {
             if (bool(ctx.error)) [[unlikely]]
                return;
-            match<']'>(ctx, it);
+            match_close<']', Opts>(ctx, it);
             --ctx.depth;
             if constexpr (not Opts.null_terminated) {
                if (it == end) {
@@ -2799,7 +2807,7 @@ namespace glz
             return;
          }
 
-         match<'}'>(ctx, it);
+         match_close<'}', Opts>(ctx, it);
          --ctx.depth;
          if constexpr (not Opts.null_terminated) {
             if (it == end) {
@@ -3814,7 +3822,7 @@ namespace glz
                   return false;
                }
             }
-            if (match<'}'>(ctx, it)) {
+            if (match_close<'}', Opts>(ctx, it)) {
                return false;
             }
             return true;
@@ -4826,7 +4834,7 @@ namespace glz
          if (skip_ws<Opts>(ctx, it, end)) {
             return;
          }
-         match<']'>(ctx, it);
+         match_close<']', Opts>(ctx, it);
          --ctx.depth;
       }
    };
@@ -4917,7 +4925,7 @@ namespace glz
                   if (skip_ws<Opts>(ctx, it, end)) {
                      return;
                   }
-                  match<'}'>(ctx, it);
+                  match_close<'}', Opts>(ctx, it);
                   --ctx.depth;
                }
                else {

@@ -209,6 +209,7 @@ suite jmespath_slice_tests = [] {
 
    "slice negative step start past end"_test = [] {
       // [start:end:-1] with start >= size clamped the start index to size and read
+      // value[size] (one past the end) on the first move. The reversed read also
       // aliased the in-place compaction, so even an in-bounds start returned garbage.
       std::vector<int> data{1, 2, 3, 4, 5};
       std::string buffer{};

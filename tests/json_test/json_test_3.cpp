@@ -2309,6 +2309,32 @@ suite long_double_buffer_tests = [] {
 };
 #endif
 
+// libc++ has no std::from_chars for long double, so it cannot be read there.
+#if !defined(_LIBCPP_VERSION)
+suite long_double_read_tests = [] {
+   "long double reads the JSON number grammar only"_test = [] {
+      for (const char* doc : {"0", "-0", "1.5", "-2.25e2", "1E+3", "0.5"}) {
+         long double value{};
+         double expected{};
+         expect(not glz::read_json(value, std::string(doc))) << doc;
+         expect(not glz::read_json(expected, std::string(doc))) << doc;
+         expect(value == static_cast<long double>(expected)) << doc;
+      }
+
+      // std::from_chars takes most of these
+      for (const char* doc : {"nan", "inf", "-inf", "infinity", "01", "-01", "1.", ".5", "+1", "1.5e", "-", "1.e2"}) {
+         long double value{};
+         expect(glz::read_json(value, std::string(doc)).ec == glz::error_code::parse_number_failure) << doc;
+      }
+
+      std::vector<long double> values{};
+      expect(not glz::read_json(values, std::string("[1.5, -2]")));
+      expect(values == std::vector<long double>{1.5L, -2.0L});
+      expect(bool(glz::read_json(values, std::string("[01]"))));
+   };
+};
+#endif
+
 // MinGW defines __STDCPP_FLOAT128_T__ but its <charconv> has no std::float128_t overloads
 #if defined(__STDCPP_FLOAT128_T__) && !defined(__APPLE__) && !defined(__MINGW32__)
 suite float128_test = [] {
