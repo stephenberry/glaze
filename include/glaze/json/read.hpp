@@ -481,31 +481,8 @@ namespace glz
          const auto index = decode_hash<JSON, T, HashInfo, HashInfo.type>::op(it, end);
 
          if (index >= N) [[unlikely]] {
-            if constexpr (Opts.error_on_unknown_keys) {
-               ctx.error = error_code::unknown_key;
-               return;
-            }
-            else {
-               auto start = it;
-               skip_string_view(ctx, it, end);
-               if (bool(ctx.error)) [[unlikely]]
-                  return;
-               if (validate_utf8_span<Opts>(ctx, start, it)) [[unlikely]]
-                  return;
-               const sv key = {start, size_t(it - start)};
-               ++it; // skip the quote
-               if constexpr (not Opts.null_terminated) {
-                  if (it == end) [[unlikely]] {
-                     ctx.error = error_code::unexpected_end;
-                     return;
-                  }
-               }
-               if (parse_ws_colon<Opts>(ctx, it, end)) {
-                  return;
-               }
-               parse<JSON>::handle_unknown<Opts>(key, value, ctx, it, end);
-               return;
-            }
+            decode_index_unknown_key<Opts, T>(value, ctx, it, end);
+            return;
          }
 
          if constexpr (N == 2) {
