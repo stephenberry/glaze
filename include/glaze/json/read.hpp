@@ -3164,8 +3164,8 @@ namespace glz
                   static_assert(bool(hash_info<T>.type));
 
                   if (*it != '"') [[unlikely]] {
-                     ctx.error = (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end
-                                                                       : error_code::expected_quote;
+                     ctx.error =
+                        (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end : error_code::expected_quote;
                      return;
                   }
                   ++it;
