@@ -284,6 +284,30 @@ glz::registry<pretty_opts, glz::REST> registry;
 
 ## API Documentation Generation
 
+### OpenAPI Document
+
+`enable_openapi_spec` serves an [OpenAPI](https://spec.openapis.org/oas/v3.1.0) 3.1 document that describes the server's routes, which a client generator can turn into a typed client:
+
+```cpp
+glz::http_server server;
+server.mount("/api", registry.endpoints);
+server.enable_openapi_spec("/openapi.json", "User API", "1.0.0");
+```
+
+- A registry describes the body and response types of its routes. A component is named after its C++ type, with the characters OpenAPI does not allow replaced: `shop::order` is `shop.order`, and `shop::page<shop::order>` is `shop.page_shop.order`.
+- If registries with different options describe a type differently, each description is a component of its own, and the later ones are numbered: `shop.order`, `shop.order_2`.
+- Path parameters and wildcards are described as strings.
+
+A route you add yourself can describe its types through `glz::route_spec`. The schema may be written by hand or by `glz::write_json_schema`. The component is named by `request_body_type_name` or `response_type_name`, or else by the schema's title:
+
+```cpp
+server.post("/orders", create_order, {
+    .description = "Create an order",
+    .request_body_schema = glz::write_json_schema<shop::order>().value(),
+    .response_schema = glz::write_json_schema<shop::receipt>().value()
+});
+```
+
 ### Endpoint Discovery
 
 ```cpp
