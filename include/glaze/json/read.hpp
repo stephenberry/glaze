@@ -648,7 +648,7 @@ namespace glz
          if (skip_ws<Opts>(ctx, it, end)) {
             return;
          }
-         match<']'>(ctx, it);
+         match_close<']', Opts>(ctx, it);
          --ctx.depth;
       }
    };
@@ -807,15 +807,25 @@ namespace glz
             }
          }
          else {
-// float128_t requires std::from_chars for floating-point, unavailable on older Apple platforms (iOS < 16.3)
-#if !defined(_LIBCPP_VERSION) || defined(_LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT)
-            if constexpr (is_float128<V>) {
-               auto [ptr, ec] = std::from_chars(it, end, value);
-               if (ec != std::errc()) {
+// Every floating-point type that is not float or double is read with std::from_chars: 12-byte
+// long double on i386, 16-byte long double elsewhere, and the 8-byte long double of MSVC/ARM,
+// which is a distinct type even though it matches double's precision. libc++ has no long double
+// overload, so long double cannot be read there.
+#if !defined(_LIBCPP_VERSION)
+            if constexpr (std::floating_point<V> && not is_any_of<V, float, double>) {
+               // std::from_chars also takes forms JSON does not have, such as "nan", "01" and "1.", so the
+               // number is delimited by the validating scan, which stops after a leading zero.
+               const auto start = it;
+               skip_number_with_validation(ctx, it, end);
+               if (bool(ctx.error) || (it != end && is_digit(uint8_t(*it)))) [[unlikely]] {
                   ctx.error = error_code::parse_number_failure;
                   return;
                }
-               it = ptr;
+               const auto [ptr, ec] = std::from_chars(start, it, value);
+               if (ec != std::errc() || ptr != it) {
+                  ctx.error = error_code::parse_number_failure;
+                  return;
+               }
             }
             else
 #endif
@@ -1597,12 +1607,15 @@ namespace glz
             value[n] = '\0';
          }
          else if constexpr (array_char_t<T>) {
-            if ((n + 1) > value.size()) {
+            if (n > value.size()) {
                ctx.error = error_code::unexpected_end;
                return;
             }
             std::memcpy(value.data(), start, n);
-            value[n] = '\0';
+            // JSON strings carry their length; zero the unused tail like the binary formats do.
+            if (n < value.size()) {
+               std::memset(value.data() + n, 0, value.size() - n);
+            }
          }
          else if constexpr (static_string_t<T>) {
             if (n > value.capacity()) {
@@ -1661,12 +1674,14 @@ namespace glz
          }
          else if constexpr (array_char_t<T>) {
             const size_t n = it - start;
-            if ((n + 1) > value.size()) {
+            if (n > value.size()) {
                ctx.error = error_code::unexpected_end;
                return;
             }
             std::memcpy(value.data(), start, n);
-            value[n] = '\0';
+            if (n < value.size()) {
+               std::memset(value.data() + n, 0, value.size() - n);
+            }
          }
          else if constexpr (static_string_t<T>) {
             const size_t n = it - start;
@@ -2159,7 +2174,8 @@ namespace glz
                   return;
                }
                else [[unlikely]] {
-                  ctx.error = error_code::expected_bracket;
+                  ctx.error =
+                     (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end : error_code::expected_bracket;
                   return;
                }
             }
@@ -2224,7 +2240,8 @@ namespace glz
                      return;
                   }
                   else [[unlikely]] {
-                     ctx.error = error_code::expected_bracket;
+                     ctx.error = (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end
+                                                                       : error_code::expected_bracket;
                      return;
                   }
                }
@@ -2498,7 +2515,7 @@ namespace glz
             }
             ++i;
          }
-         match<']'>(ctx, it);
+         match_close<']', Opts>(ctx, it);
          --ctx.depth;
       }
    };
@@ -2587,7 +2604,7 @@ namespace glz
          else {
             if (bool(ctx.error)) [[unlikely]]
                return;
-            match<']'>(ctx, it);
+            match_close<']', Opts>(ctx, it);
             --ctx.depth;
             if constexpr (not Opts.null_terminated) {
                if (it == end) {
@@ -2790,7 +2807,7 @@ namespace glz
             return;
          }
 
-         match<'}'>(ctx, it);
+         match_close<'}', Opts>(ctx, it);
          --ctx.depth;
          if constexpr (not Opts.null_terminated) {
             if (it == end) {
@@ -3147,7 +3164,8 @@ namespace glz
                   static_assert(bool(hash_info<T>.type));
 
                   if (*it != '"') [[unlikely]] {
-                     ctx.error = error_code::expected_quote;
+                     ctx.error = (Opts.null_terminated && *it == '\0') ? error_code::unexpected_end
+                                                                       : error_code::expected_quote;
                      return;
                   }
                   ++it;
@@ -3804,7 +3822,7 @@ namespace glz
                   return false;
                }
             }
-            if (match<'}'>(ctx, it)) {
+            if (match_close<'}', Opts>(ctx, it)) {
                return false;
             }
             return true;
@@ -4816,7 +4834,7 @@ namespace glz
          if (skip_ws<Opts>(ctx, it, end)) {
             return;
          }
-         match<']'>(ctx, it);
+         match_close<']', Opts>(ctx, it);
          --ctx.depth;
       }
    };
@@ -4907,7 +4925,7 @@ namespace glz
                   if (skip_ws<Opts>(ctx, it, end)) {
                      return;
                   }
-                  match<'}'>(ctx, it);
+                  match_close<'}', Opts>(ctx, it);
                   --ctx.depth;
                }
                else {

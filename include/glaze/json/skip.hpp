@@ -13,6 +13,17 @@
 
 namespace glz
 {
+   // A value cannot start with a delimiter. The skippers below consume bare tokens up to the next delimiter, so
+   // without this check `{"a":1,"z":}` and `[,]` would skip an empty value and parse successfully.
+   GLZ_ALWAYS_INLINE bool skip_rejects_leading_delimiter(is_context auto& ctx, const char c) noexcept
+   {
+      if (c == ',' || c == '}' || c == ']') [[unlikely]] {
+         ctx.error = error_code::syntax_error;
+         return true;
+      }
+      return false;
+   }
+
    template <>
    struct skip_value<JSON>
    {
@@ -224,6 +235,9 @@ namespace glz
       }
 
       const char open = *it;
+      if (skip_rejects_leading_delimiter(ctx, open)) {
+         return;
+      }
       if (open == '{' || open == '[') {
          ++it;
          size_t depth = 1;
@@ -349,6 +363,9 @@ namespace glz
                return;
             }
          }
+         if (skip_rejects_leading_delimiter(ctx, *it)) {
+            return;
+         }
          while (true) {
             switch (*it) {
             case '{':
@@ -457,6 +474,9 @@ namespace glz
          if (skip_ws<Opts>(ctx, it, end)) {
             return;
          }
+      }
+      if (skip_rejects_leading_delimiter(ctx, *it)) {
+         return;
       }
       switch (*it) {
       case '{': {

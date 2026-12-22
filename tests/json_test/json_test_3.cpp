@@ -2291,6 +2291,50 @@ suite bitset = [] {
    };
 };
 
+// Writing long double needs std::to_chars for floating point, which older Apple platforms lack.
+#if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
+suite long_double_buffer_tests = [] {
+   "long double writes into fixed size buffers"_test = [] {
+      {
+         char buffer[64]{};
+         expect(not glz::write_json(3.5L, buffer));
+         expect(std::string_view{buffer} == "3.5");
+      }
+      {
+         std::array<char, 64> buffer{};
+         expect(not glz::write_json(3.5L, buffer));
+         expect(std::string_view{buffer.data()} == "3.5");
+      }
+   };
+};
+#endif
+
+// libc++ has no std::from_chars for long double, so it cannot be read there.
+#if !defined(_LIBCPP_VERSION)
+suite long_double_read_tests = [] {
+   "long double reads the JSON number grammar only"_test = [] {
+      for (const char* doc : {"0", "-0", "1.5", "-2.25e2", "1E+3", "0.5"}) {
+         long double value{};
+         double expected{};
+         expect(not glz::read_json(value, std::string(doc))) << doc;
+         expect(not glz::read_json(expected, std::string(doc))) << doc;
+         expect(value == static_cast<long double>(expected)) << doc;
+      }
+
+      // std::from_chars takes most of these
+      for (const char* doc : {"nan", "inf", "-inf", "infinity", "01", "-01", "1.", ".5", "+1", "1.5e", "-", "1.e2"}) {
+         long double value{};
+         expect(glz::read_json(value, std::string(doc)).ec == glz::error_code::parse_number_failure) << doc;
+      }
+
+      std::vector<long double> values{};
+      expect(not glz::read_json(values, std::string("[1.5, -2]")));
+      expect(values == std::vector<long double>{1.5L, -2.0L});
+      expect(bool(glz::read_json(values, std::string("[01]"))));
+   };
+};
+#endif
+
 // MinGW defines __STDCPP_FLOAT128_T__ but its <charconv> has no std::float128_t overloads
 #if defined(__STDCPP_FLOAT128_T__) && !defined(__APPLE__) && !defined(__MINGW32__)
 suite float128_test = [] {
@@ -4420,6 +4464,19 @@ suite volatile_tests = [] {
       expect(!glz::read_json(i, "42"));
       expect(*ptr == 42);
       expect(i == 42);
+   };
+
+   "volatile array ignores extra initializers"_test = [] {
+      glz::volatile_array<uint16_t, 2> a{1, 2, 3, 4};
+      expect(a[0] == 1);
+      expect(a[1] == 2);
+
+      glz::volatile_array<uint16_t, 2> b{5, 6};
+      a.swap(b);
+      expect(a[0] == 5);
+      expect(a[1] == 6);
+      expect(b[0] == 1);
+      expect(b[1] == 2);
    };
 
    "volatile struct_for_volatile"_test = [] {

@@ -2629,6 +2629,11 @@ suite glaze_error_category_tests = [] {
       }
    };
 
+   "unknown error codes have a fallback message"_test = [] {
+      expect(glz::error_category.message(-1) == "unknown glaze error code -1");
+      expect(glz::error_category.message(1 << 30) == "unknown glaze error code 1073741824");
+   };
+
    "error_ctx_compatibility"_test = [] {
       glz::error_ctx ctx{};
       ctx.ec = glz::error_code::expected_comma;

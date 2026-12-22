@@ -616,6 +616,17 @@ suite json_streaming_skip_unknown_tests = [] {
       expect(bool(ec));
       expect(ec.ec == glz::error_code::unexpected_end);
    };
+
+   "a skipped unknown value cannot start with a delimiter"_test = [] {
+      // The buffered reader rejects these; the streaming skipper must agree rather than skip an empty value.
+      for (const std::string json : {R"({"id":1,"z":})", R"({"id":1,"z":,"name":"x"})", R"({"z":]})"}) {
+         std::istringstream iss(json);
+         glz::istream_buffer<1024> buffer(iss);
+         Record r{};
+         auto ec = glz::read_streaming<glz::opts{.error_on_unknown_keys = false}>(r, buffer);
+         expect(ec.ec == glz::error_code::syntax_error) << json;
+      }
+   };
 };
 
 suite json_roundtrip_tests = [] {
