@@ -392,7 +392,7 @@ level = "info"
 enabled = true
 ```
 
-Each element of an array of tables is checked on its own, so a single incomplete `[[items]]` entry is an error even when the others are complete.
+Each element of an array of tables is checked on its own, so a single incomplete `[[items]]` entry is an error even when the others are complete. The same goes for each struct in a map.
 
 The write side uses the same mechanism:
 
@@ -840,11 +840,42 @@ auto ec = glz::read_toml(config, toml);
 // config["cache"]["driver"] == "redis"
 ```
 
+A map can also hold structs or arrays of structs, at the root or as a member of a struct, and so can the elements of an array. Headers and dotted keys lead through any of these:
+
+```cpp
+struct server
+{
+   std::string host{};
+   int port{};
+};
+
+struct config
+{
+   std::map<std::string, server> servers{};
+   std::map<std::string, std::vector<server>> pools{};
+};
+
+config c{};
+std::string toml = R"(
+[servers.alpha]
+host = "alpha.example"
+port = 8080
+
+[[pools.eu]]
+host = "eu-1.example"
+)";
+
+auto ec = glz::read_toml(c, toml);
+// c.servers["alpha"].port == 8080
+// c.pools["eu"][0].host == "eu-1.example"
+```
+
+`glz::generic` members and variants with a map alternative work the same way.
+
 ### Limitations
 
 - **Null values**: TOML has no native null type. A struct field or map entry holding null (an empty `std::optional`, a null pointer, or a variant or `glz::generic` holding null) is omitted along with its key. In an array or tuple, the null alternative of a variant (such as a `glz::generic` null) is written as an empty string `""`, while an empty typed nullable such as `std::optional<int>` fails the write with `glz::error_code::feature_not_supported`. The reader never produces a null: a missing value (`a =`, `{u = }`, `[1, , 2]`) is a `syntax_error`.
 - **Type coercion**: The parser does not coerce types. If the variant has no matching alternative for the detected type, an error is returned.
-- **Array of tables in maps**: The `[[array_of_tables]]` syntax is not fully supported when reading into map types. Use struct-based types for this pattern.
 
 ## Control Characters
 
