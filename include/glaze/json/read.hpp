@@ -1964,18 +1964,8 @@ namespace glz
             skip_number<Opts>(ctx, it, end);
          }
          else {
-            if constexpr (has_streaming_state<decltype(ctx)> && not Opts.comments && not check_validate_skipped(Opts)) {
-               if (ctx.stream.enabled()) {
-                  // The value may outrun the window, so its bytes are collected as they go by.
-                  std::string bytes{};
-                  skip_value_streaming<Opts>(ctx, it, end, &bytes);
-                  if (bool(ctx.error)) [[unlikely]]
-                     return;
-                  value.str = {bytes.data(), bytes.size()};
-                  return;
-               }
-            }
-            skip_value<JSON>::op<Opts>(ctx, it, end);
+            skip_value_to<Opts>(value.str, ctx, it, end);
+            return;
          }
          if (bool(ctx.error)) [[unlikely]]
             return;

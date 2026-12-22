@@ -15,6 +15,7 @@
 
 #include "glaze/beve.hpp"
 #include "glaze/core/ostream_buffer.hpp"
+#include "glaze/file/raw_or_file.hpp"
 #include "glaze/json.hpp"
 #include "glaze/json/chrono_format.hpp"
 #include "ut/ut.hpp"
@@ -5301,10 +5302,11 @@ struct glz::meta<unknown_method_t>
 struct no_members_t
 {};
 
-struct holds_raw_json_t
+template <class Raw>
+struct holds_raw_t
 {
    int a{};
-   glz::raw_json raw{};
+   Raw raw{};
    int b{};
 };
 
@@ -5419,12 +5421,12 @@ suite moved_window_tests = [] {
       }
    };
 
-   "raw_json keeps all of a value that outruns the window"_test = [=] {
+   const auto keeps_all_of_a_long_value = [=]<class Raw>(holds_raw_t<Raw>) {
       for (size_t n = 1; n < 700; n += 5) {
          const std::string array = "[" + repeat(n, "123") + "]";
          const std::string object = R"({"k":")" + repeat(n, R"(]}\"{)", " ") + R"("})";
          for (const std::string& raw : {array, object}) {
-            stream_both_ways(R"({"a":1,"raw":)" + raw + R"(,"b":2})", holds_raw_json_t{},
+            stream_both_ways(R"({"a":1,"raw":)" + raw + R"(,"b":2})", holds_raw_t<Raw>{},
                              [&](auto&&, auto&&, auto&& ec, auto&& value) {
                                 expect(!ec) << raw.size();
                                 expect(value.raw.str == raw) << raw.size();
@@ -5433,6 +5435,27 @@ suite moved_window_tests = [] {
          }
       }
    };
+
+   "raw_json keeps all of a value that outruns the window"_test = [=] {
+      keeps_all_of_a_long_value(holds_raw_t<glz::raw_json>{});
+   };
+
+// glz::raw_or_file is deprecated; this keeps it working until it is removed.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#else
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+   "raw_or_file keeps all of a value that outruns the window"_test = [=] {
+      keeps_all_of_a_long_value(holds_raw_t<glz::raw_or_file>{});
+   };
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma warning(pop)
+#else
+#pragma GCC diagnostic pop
+#endif
 
    "a variant tried by trial and error goes back to its start or says it cannot"_test = [=] {
       using trial_t = std::variant<std::vector<int>, std::vector<double>>;

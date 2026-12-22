@@ -83,11 +83,7 @@ namespace glz
             }
          }
          else {
-            auto it_start = it;
-            skip_value<JSON>::op<Opts>(ctx, it, end);
-            if (bool(ctx.error)) [[unlikely]]
-               return;
-            value.str = {it_start, static_cast<size_t>(it - it_start)};
+            skip_value_to<Opts>(value.str, ctx, it, end);
          }
       }
    };

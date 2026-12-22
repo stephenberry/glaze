@@ -501,4 +501,27 @@ namespace glz
       }
       }
    }
+
+   // Skip a value and copy its text, as it stands in the input, into `raw`. The value may outrun a
+   // streaming read's window, so there its bytes are collected as they go by.
+   template <auto Opts>
+   GLZ_ALWAYS_INLINE void skip_value_to(auto& raw, is_context auto&& ctx, auto&& it, auto&& end)
+   {
+      if constexpr (has_streaming_state<decltype(ctx)> && not Opts.comments && not check_validate_skipped(Opts)) {
+         if (ctx.stream.enabled()) {
+            std::string bytes{};
+            skip_value_streaming<Opts>(ctx, it, end, &bytes);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            resync_window_end(ctx, end);
+            raw = {bytes.data(), bytes.size()};
+            return;
+         }
+      }
+      const auto start = it;
+      skip_value<JSON>::op<Opts>(ctx, it, end);
+      if (bool(ctx.error)) [[unlikely]]
+         return;
+      raw = {start, static_cast<size_t>(it - start)};
+   }
 }
