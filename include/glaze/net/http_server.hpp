@@ -3054,11 +3054,6 @@ namespace glz
          bool should_keep_alive = determine_keep_alive(headers, result.is_http_11, conn);
          conn->should_close = !should_keep_alive;
 
-         if (is_websocket_upgrade(headers)) {
-            handle_websocket_upgrade_with_conn(std::move(conn));
-            return;
-         }
-
          // Chunked request bodies are unsupported, so a request that carries
          // Transfer-Encoding cannot be framed by Content-Length. Treating it as a
          // zero-length body leaves the encoded payload in the buffer, where the
@@ -3078,6 +3073,17 @@ namespace glz
                send_error_response_with_close(conn, 400, "Bad Request");
                return;
             }
+         }
+
+         // The handshake is a GET (RFC 6455 4.1), and the socket goes to the WebSocket reader without a
+         // body being consumed, so any body here would be read as the session's opening frames.
+         if (is_websocket_upgrade(headers)) {
+            if (conn->request_.method != http_method::GET || content_length > 0) {
+               send_error_response_with_close(conn, 400, "Bad Request");
+               return;
+            }
+            handle_websocket_upgrade_with_conn(std::move(conn));
+            return;
          }
 
          // Reject oversized request bodies before allocating memory
