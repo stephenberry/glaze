@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "glaze/beve/header.hpp"
 #include "glaze/beve/key_traits.hpp"
 #include "glaze/core/filesystem_path.hpp"
@@ -505,15 +507,95 @@ namespace glz
       {
          static_assert(beve_key_traits<typename T::key_type>::valid);
 
+         using val_t = std::remove_cvref_t<detail::iterator_second_type<T>>;
+         constexpr bool may_skip = null_t<val_t> && Opts.skip_null_members;
+
+         size_t count = value.size();
+         if constexpr (may_skip) {
+            count = 0;
+            for (auto&& [k, v] : value) {
+               (void)k;
+               if (!skip_member<Opts>(v)) ++count;
+            }
+         }
+
          size_t result = 1; // tag byte
-         result += compressed_int_size(value.size()); // element count
+         result += compressed_int_size(count); // element count
 
          for (auto&& [k, v] : value) {
+            if constexpr (may_skip) {
+               if (skip_member<Opts>(v)) continue;
+            }
             result += calculate_size<BEVE, void>::template no_header<Opts>(k, offset + result);
             result += calculate_size<BEVE, void>::template op<Opts>(v, offset + result);
          }
 
          return result;
+      }
+   };
+
+   template <class T>
+      requires(is_specialization_v<T, custom_t>)
+   struct calculate_size<BEVE, T>
+   {
+      template <auto Opts>
+      [[nodiscard]] static size_t op(auto&& value, size_t offset = 0)
+      {
+         using V = std::decay_t<decltype(value)>;
+         using To = typename V::to_t;
+
+         if constexpr (std::is_member_pointer_v<To>) {
+            if constexpr (std::is_member_function_pointer_v<To>) {
+               using Tuple = typename inputs_as_tuple<To>::type;
+               if constexpr (glz::tuple_size_v<Tuple> == 0) {
+                  return calculate_size<BEVE, void>::template op<Opts>((value.val.*(value.to))(), offset);
+               }
+               else {
+                  static_assert(false_v<T>, "function cannot have inputs");
+                  return 0;
+               }
+            }
+            else if constexpr (std::is_member_object_pointer_v<To>) {
+               auto&& to = value.val.*(value.to);
+               using Func = std::decay_t<decltype(to)>;
+               if constexpr (is_specialization_v<Func, std::function>) {
+                  using Ret = typename function_traits<Func>::result_type;
+                  if constexpr (std::is_void_v<Ret>) {
+                     static_assert(false_v<T>, "custom getter must return a value");
+                     return 0;
+                  }
+                  else {
+                     using Tuple = typename function_traits<Func>::arguments;
+                     if constexpr (glz::tuple_size_v<Tuple> == 0) {
+                        return calculate_size<BEVE, void>::template op<Opts>(to(), offset);
+                     }
+                     else {
+                        static_assert(false_v<T>, "std::function cannot have inputs");
+                        return 0;
+                     }
+                  }
+               }
+               else {
+                  return calculate_size<BEVE, void>::template op<Opts>(to, offset);
+               }
+            }
+            else {
+               static_assert(false_v<T>, "invalid type for custom");
+               return 0;
+            }
+         }
+         else if constexpr (std::invocable<To, decltype(value.val)>) {
+            return calculate_size<BEVE, void>::template op<Opts>(std::invoke(value.to, value.val), offset);
+         }
+         else if constexpr (std::invocable<To, decltype(value.val), context&>) {
+            context ctx{};
+            return calculate_size<BEVE, void>::template op<Opts>(std::invoke(value.to, value.val, ctx), offset);
+         }
+         else {
+            static_assert(false_v<To>,
+                          "expected invocable function, perhaps you need const qualified input on your lambda");
+            return 0;
+         }
       }
    };
 
@@ -758,6 +840,18 @@ namespace glz
                         }
                      }
                   }
+                  else if constexpr (is_specialization_v<val_t, custom_t> && Options.skip_null_members &&
+                                     custom_getter_returns_nullable<val_t>()) {
+                     context ctx{};
+                     if (!is_custom_field_null<T, I>(value, t, ctx)) {
+                        ++member_count;
+                     }
+                  }
+                  else if constexpr (Options.skip_null_members && glaze_value_is_nullable<val_t>()) {
+                     if (!is_glaze_value_field_null<T, I>(value, t)) {
+                        ++member_count;
+                     }
+                  }
                   else if constexpr (check_skip_default_members(Options) && has_skippable_default<val_t>) {
                      decltype(auto) member = [&]() -> decltype(auto) {
                         if constexpr (reflectable<T>) {
@@ -880,6 +974,18 @@ namespace glz
                         }
                      }
                   }
+                  else if constexpr (is_specialization_v<val_t, custom_t> && Options.skip_null_members &&
+                                     custom_getter_returns_nullable<val_t>()) {
+                     context ctx{};
+                     if (is_custom_field_null<T, I>(value, t, ctx)) {
+                        return;
+                     }
+                  }
+                  else if constexpr (Options.skip_null_members && glaze_value_is_nullable<val_t>()) {
+                     if (is_glaze_value_field_null<T, I>(value, t)) {
+                        return;
+                     }
+                  }
 
                   if constexpr (check_skip_default_members(Options) && has_skippable_default<val_t>) {
                      decltype(auto) member_val = [&]() -> decltype(auto) {
@@ -899,14 +1005,7 @@ namespace glz
                   result += calculate_size<BEVE, std::remove_cvref_t<decltype(key)>>::template no_header_cx<key.size(),
                                                                                                             Opts>();
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   result += calculate_size<BEVE, void>::template op<Opts>(get_member(value, member), offset + result);
                }
@@ -928,14 +1027,7 @@ namespace glz
                   result += calculate_size<BEVE, std::remove_cvref_t<decltype(key)>>::template no_header_cx<key.size(),
                                                                                                             Opts>();
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   result += calculate_size<BEVE, void>::template op<Opts>(get_member(value, member), offset + result);
                }

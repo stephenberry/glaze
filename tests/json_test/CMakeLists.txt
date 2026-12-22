@@ -1,6 +1,13 @@
 project(json_test)
 
-set(JSON_TEST_SOURCES json_test.cpp)
+# Compiled from several source files so that no one file needs more memory to compile than a CI runner
+# can spare; see json_test_common.hpp
+set(JSON_TEST_SOURCES
+    json_test.cpp
+    json_test_2.cpp
+    json_test_3.cpp
+    json_test_4.cpp
+)
 set(JSON_VARIANT_SUPPORT_SOURCES json_variant_support_test.cpp)
 
 function(add_glz_json_test target)

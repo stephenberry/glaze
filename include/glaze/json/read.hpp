@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <charconv>
 #include <climits>
 #include <cwchar>
+#include <deque>
 #include <filesystem>
 #include <iterator>
 #include <ranges>
@@ -46,7 +48,7 @@ namespace glz
    struct parse<JSON>
    {
       template <auto Opts, class T, is_context Ctx, class It0, class It1>
-      GLZ_ALWAYS_INLINE static void op(T&& value, Ctx&& ctx, It0&& it, It1 end)
+      GLZ_ALWAYS_INLINE static void op(T&& value, Ctx&& ctx, It0&& it, It1&& end)
       {
          if constexpr (const_value_v<T>) {
             if constexpr (check_error_on_const_read(Opts)) {
@@ -61,6 +63,7 @@ namespace glz
             using V = std::remove_cvref_t<T>;
             from<JSON, V>::template op<Opts>(std::forward<T>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
                                              end);
+            resync_window_end(ctx, end); // a streaming read may have refilled
          }
       }
 
@@ -102,6 +105,9 @@ namespace glz
                if constexpr (std::is_void_v<ReturnType>) {
                   using TupleType = typename inputs_as_tuple<ReaderType>::type;
                   if constexpr (glz::tuple_size_v<TupleType> == 2) {
+                     // The key is a view of the input, and a streaming read may refill over it while
+                     // reading the value, so that read keeps a copy.
+                     const std::conditional_t<has_streaming_state<Ctx>, std::string, sv> held_key{key};
                      std::decay_t<glz::tuple_element_t<1, TupleType>> input{};
                      parse<JSON>::op<Opts>(input, ctx, it, end);
                      if (parse_failed(ctx.error)) [[unlikely]]
@@ -109,16 +115,16 @@ namespace glz
                      // Convert `sv` key to the method's first parameter type when needed
                      using KeyParam = std::decay_t<glz::tuple_element_t<0, TupleType>>;
                      if constexpr (std::is_same_v<KeyParam, sv>) {
-                        (value.*reader)(key, input);
+                        (value.*reader)(sv{held_key}, input);
                      }
                      else if constexpr (std::is_constructible_v<KeyParam, sv>) {
-                        (value.*reader)(KeyParam{key}, input);
+                        (value.*reader)(KeyParam{sv{held_key}}, input);
                      }
                      else if constexpr (std::is_constructible_v<KeyParam, const char*, size_t>) {
-                        (value.*reader)(KeyParam{key.data(), key.size()}, input);
+                        (value.*reader)(KeyParam{held_key.data(), held_key.size()}, input);
                      }
                      else if constexpr (std::is_constructible_v<KeyParam, std::string_view>) {
-                        (value.*reader)(KeyParam{std::string_view{key}}, input);
+                        (value.*reader)(KeyParam{std::string_view{held_key}}, input);
                      }
                      else {
                         static_assert(false_v<T>, "unknown_read key parameter type not handled");
@@ -137,8 +143,16 @@ namespace glz
             }
          }
          else {
-            skip_value<JSON>::op<Opts>(ctx, it, end);
+            skip_unknown<Opts>(ctx, it, end);
          }
+      }
+
+      // Skips the value of an unknown key. It depends on no type, so it is kept out of line: every
+      // type read with the same options shares one copy of the skipper instead of inlining its own.
+      template <auto Opts, is_context Ctx, class It0, class It1>
+      GLZ_NO_INLINE static void skip_unknown(Ctx&& ctx, It0&& it, It1 end)
+      {
+         skip_value<JSON>::op<Opts>(ctx, it, end);
       }
    };
 
@@ -170,6 +184,40 @@ namespace glz
       return false;
    }
 
+   // Reads an unknown key and the colon after it. Returns true on error, like parse_ws_colon.
+   template <auto Opts>
+   GLZ_ALWAYS_INLINE bool parse_unknown_key(sv& key, is_context auto&& ctx, auto&& it, auto end)
+   {
+      auto* start = it;
+      uint64_t ascii_acc{};
+      skip_string_view(ctx, it, end, ascii_acc);
+      if (bool(ctx.error)) [[unlikely]]
+         return true;
+      if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]]
+         return true;
+      key = {start, size_t(it - start)};
+      ++it;
+      if constexpr (not Opts.null_terminated) {
+         if (it == end) [[unlikely]] {
+            ctx.error = error_code::unexpected_end;
+            return true;
+         }
+      }
+      return parse_ws_colon<Opts>(ctx, it, end);
+   }
+
+   // Skips an unknown key and its value, for a type with no unknown_read. Out of line like
+   // parse<JSON>::skip_unknown: every type read with the same options shares one copy.
+   template <auto Opts>
+   GLZ_NO_INLINE void skip_unknown_key(is_context auto&& ctx, auto&& it, auto end)
+   {
+      sv key{};
+      if (parse_unknown_key<Opts>(key, ctx, it, end)) {
+         return;
+      }
+      parse<JSON>::skip_unknown<Opts>(ctx, it, end);
+   }
+
    // Extracted from decode_index to reduce code duplication across instantiations.
    // This path handles unknown keys and doesn't depend on the field index I.
    template <auto Opts, class T, class Value>
@@ -179,27 +227,14 @@ namespace glz
       if constexpr (Opts.error_on_unknown_keys) {
          ctx.error = error_code::unknown_key;
       }
+      else if constexpr (not has_unknown_reader<std::decay_t<Value>>) {
+         skip_unknown_key<Opts>(ctx, it, end);
+      }
       else {
-         auto* start = it;
-         uint64_t ascii_acc{};
-         skip_string_view(ctx, it, end, ascii_acc);
-         if (bool(ctx.error)) [[unlikely]]
-            return;
-         if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]]
-            return;
-         const sv key = {start, size_t(it - start)};
-         ++it;
-         if constexpr (not Opts.null_terminated) {
-            if (it == end) [[unlikely]] {
-               ctx.error = error_code::unexpected_end;
-               return;
-            }
-         }
-
-         if (parse_ws_colon<Opts>(ctx, it, end)) {
+         sv key{};
+         if (parse_unknown_key<Opts>(key, ctx, it, end)) {
             return;
          }
-
          parse<JSON>::handle_unknown<Opts>(key, value, ctx, it, end);
       }
    }
@@ -452,31 +487,8 @@ namespace glz
          const auto index = decode_hash<JSON, T, HashInfo, HashInfo.type>::op(it, end);
 
          if (index >= N) [[unlikely]] {
-            if constexpr (Opts.error_on_unknown_keys) {
-               ctx.error = error_code::unknown_key;
-               return;
-            }
-            else {
-               auto start = it;
-               skip_string_view(ctx, it, end);
-               if (bool(ctx.error)) [[unlikely]]
-                  return;
-               if (validate_utf8_span<Opts>(ctx, start, it)) [[unlikely]]
-                  return;
-               const sv key = {start, size_t(it - start)};
-               ++it; // skip the quote
-               if constexpr (not Opts.null_terminated) {
-                  if (it == end) [[unlikely]] {
-                     ctx.error = error_code::unexpected_end;
-                     return;
-                  }
-               }
-               if (parse_ws_colon<Opts>(ctx, it, end)) {
-                  return;
-               }
-               parse<JSON>::handle_unknown<Opts>(key, value, ctx, it, end);
-               return;
-            }
+            decode_index_unknown_key<Opts, T>(value, ctx, it, end);
+            return;
          }
 
          if constexpr (N == 2) {
@@ -1957,6 +1969,9 @@ namespace glz
       template <auto Opts>
       GLZ_ALWAYS_INLINE static void op(auto&& value, is_context auto&& ctx, auto&& it, auto end)
       {
+         if constexpr (string_view_t<T>) {
+            GLZ_ASSERT_OWNS_ITS_BYTES(decltype(ctx));
+         }
          auto it_start = it;
          if (*it == 'n') {
             match<"null", Opts>(ctx, it, end);
@@ -1965,13 +1980,11 @@ namespace glz
             skip_number<Opts>(ctx, it, end);
          }
          else {
-            skip_value<JSON>::op<Opts>(ctx, it, end);
+            skip_value_to<Opts>(value.str, ctx, it, end);
+            return;
          }
          if (bool(ctx.error)) [[unlikely]]
             return;
-         if constexpr (string_view_t<T>) {
-            GLZ_ASSERT_OWNS_ITS_BYTES(decltype(ctx));
-         }
          value.str = {it_start, static_cast<size_t>(it - it_start)};
       }
    };
@@ -1985,7 +1998,20 @@ namespace glz
          if constexpr (string_view_t<T>) {
             GLZ_ASSERT_OWNS_ITS_BYTES(decltype(ctx));
          }
-         value.str = {it, static_cast<size_t>(end - it)}; // read entire contents as string
+         // read entire contents as string
+         if constexpr (has_streaming_state<decltype(ctx)>) {
+            if (ctx.stream.enabled()) {
+               std::string bytes{};
+               do {
+                  bytes.append(it, static_cast<size_t>(end - it));
+                  it = end;
+                  refill_window(ctx, it, end);
+               } while (it < end);
+               value.str = {bytes.data(), bytes.size()};
+               return;
+            }
+         }
+         value.str = {it, static_cast<size_t>(end - it)};
          it = end;
       }
    };
@@ -2031,6 +2057,10 @@ namespace glz
             if (bool(ctx.error)) [[unlikely]]
                return;
             value.emplace(std::move(v));
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+               return;
+            }
             if (skip_ws<Opts>(ctx, it, end)) {
                return;
             }
@@ -2103,13 +2133,17 @@ namespace glz
                parse<JSON>::op<ws_handled<Opts>()>(*value_it++, ctx, it, end);
                if (bool(ctx.error)) [[unlikely]]
                   return;
+               if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+                  ctx.error = error_code::unexpected_end;
+                  return;
+               }
                if (skip_ws<Opts>(ctx, it, end)) {
                   return;
                }
                if (*it == ',') {
                   ++it;
 
-                  if constexpr (!Opts.minified && !Opts.comments) {
+                  if constexpr (!Opts.minified && !Opts.comments && !has_streaming_state<decltype(ctx)>) {
                      if (ws_size && ws_size < size_t(end - it)) {
                         skip_matching_ws(ws_start, it, ws_size);
                      }
@@ -2150,22 +2184,8 @@ namespace glz
             if constexpr (emplace_backable<T> || has_try_emplace_back<T>) {
                while (it < end) {
                   // Streaming refill point: at start of each iteration, ensure buffer has data
-                  if constexpr (has_streaming_state<decltype(ctx)>) {
-                     if (ctx.stream.enabled()) {
-                        const size_t consumed = static_cast<size_t>(it - ctx.stream.data());
-                        const size_t remaining = ctx.stream.size() - consumed;
-                        // Refill when less than half of buffer remains to ensure space for next element
-                        if (remaining <= ctx.stream.size() / 2 || it >= end) {
-                           const char* new_it;
-                           const char* new_end;
-                           ctx.stream.consume_and_refill(consumed, new_it, new_end);
-                           it = new_it;
-                           end = new_end;
-                           if (it >= end && ctx.stream.at_eof()) {
-                              break; // No more data, exit loop normally
-                           }
-                        }
-                     }
+                  if (!top_up_window<2>(ctx, it, end)) {
+                     break; // No more data, exit loop normally
                   }
 
                   if constexpr (has_try_emplace_back<T>) {
@@ -2182,22 +2202,9 @@ namespace glz
                      return;
 
                   // Streaming refill point: after parsing each element, refill if buffer is low
-                  if constexpr (has_streaming_state<decltype(ctx)>) {
-                     if (ctx.stream.enabled()) {
-                        const size_t consumed = static_cast<size_t>(it - ctx.stream.data());
-                        // Refill when less than 25% of buffer remains to ensure enough space for next element
-                        if (ctx.stream.size() - consumed <= ctx.stream.size() / 4 || it >= end) {
-                           const char* new_it;
-                           const char* new_end;
-                           ctx.stream.consume_and_refill(consumed, new_it, new_end);
-                           it = new_it;
-                           end = new_end;
-                           if (it >= end && ctx.stream.at_eof()) {
-                              ctx.error = error_code::unexpected_end;
-                              return;
-                           }
-                        }
-                     }
+                  if (!top_up_window<4>(ctx, it, end)) [[unlikely]] {
+                     ctx.error = error_code::unexpected_end;
+                     return;
                   }
 
                   if (skip_ws<Opts>(ctx, it, end)) {
@@ -2206,7 +2213,7 @@ namespace glz
                   if (*it == ',') [[likely]] {
                      ++it;
 
-                     if constexpr (!Opts.minified && !Opts.comments) {
+                     if constexpr (!Opts.minified && !Opts.comments && !has_streaming_state<decltype(ctx)>) {
                         if (ws_size && ws_size < size_t(end - it)) {
                            skip_matching_ws(ws_start, it, ws_size);
                         }
@@ -2345,6 +2352,10 @@ namespace glz
             parse<JSON>::op<Opts>(item.second, ctx, it, end);
             if (bool(ctx.error)) [[unlikely]]
                return;
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+               return;
+            }
 
             if (skip_ws<Opts>(ctx, it, end)) {
                return;
@@ -2447,6 +2458,20 @@ namespace glz
       template <auto Options>
       static void op(auto& value, is_context auto&& ctx, auto&& it, auto end)
       {
+         if constexpr (has_streaming_state<decltype(ctx)>) {
+            if (ctx.stream.enabled()) {
+               // Counting the elements to size the container looks ahead to the end of the array,
+               // which the window may not hold. Read them into something that grows instead.
+               std::deque<range_value_t<T>> elements{};
+               parse<JSON>::op<Options>(elements, ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+               value.resize(elements.size());
+               std::ranges::move(elements, value.begin());
+               return;
+            }
+         }
+
          constexpr auto Opts = ws_handled_off<Options>();
          if constexpr (!check_ws_handled(Options)) {
             if (skip_ws<Opts>(ctx, it, end)) {
@@ -2554,6 +2579,10 @@ namespace glz
                if (bool(ctx.error)) [[unlikely]]
                   return true;
             }
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+               return true;
+            }
             if (skip_ws<Opts>(ctx, it, end)) {
                return true;
             }
@@ -2619,6 +2648,10 @@ namespace glz
             }
             else [[unlikely]] {
                ctx.error = error_code::invalid_flag_input;
+               return;
+            }
+            if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
                return;
             }
 
@@ -2865,6 +2898,10 @@ namespace glz
                      parse<JSON>::handle_unknown<Opts>(key, value, ctx, it, end);
                      if (bool(ctx.error)) [[unlikely]]
                         return;
+                     if (!top_up_window<4>(ctx, it, end)) [[unlikely]] {
+                        ctx.error = error_code::unexpected_end;
+                        return;
+                     }
 
                      if (skip_ws<Opts>(ctx, it, end)) {
                         return;
@@ -2970,23 +3007,9 @@ namespace glz
                }
 
                // Streaming refill point: at start of each iteration, ensure buffer has data
-               if constexpr (has_streaming_state<decltype(ctx)>) {
-                  if (ctx.stream.enabled()) {
-                     const size_t consumed = static_cast<size_t>(it - ctx.stream.data());
-                     const size_t remaining = ctx.stream.size() - consumed;
-                     // Refill when less than half of buffer remains to ensure space for next key-value pair
-                     if (remaining <= ctx.stream.size() / 2 || it >= end) {
-                        const char* new_it;
-                        const char* new_end;
-                        ctx.stream.consume_and_refill(consumed, new_it, new_end);
-                        it = new_it;
-                        end = new_end;
-                        if (it >= end && ctx.stream.at_eof()) {
-                           ctx.error = error_code::unexpected_end;
-                           return;
-                        }
-                     }
-                  }
+               if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+                  ctx.error = error_code::unexpected_end;
+                  return;
                }
 
                if (*it == '}') {
@@ -3050,7 +3073,7 @@ namespace glz
                   }
 
                   if constexpr ((not Opts.minified) && (num_members > 1 || not Opts.error_on_unknown_keys) &&
-                                (!Opts.comments)) {
+                                (!Opts.comments) && !has_streaming_state<decltype(ctx)>) {
                      if (ws_size && ws_size < size_t(end - it)) {
                         skip_matching_ws(ws_start, it, ws_size);
                      }
@@ -3104,7 +3127,6 @@ namespace glz
                            skip_value<JSON>::op<Opts>(ctx, it, end);
                            if (bool(ctx.error)) [[unlikely]]
                               return;
-                           resync_window_end(ctx, end); // a streaming skip refills
                            if (skip_ws<Opts>(ctx, it, end)) {
                               return;
                            }
@@ -3115,6 +3137,10 @@ namespace glz
                      parse<JSON>::handle_unknown<Opts>(key, value, ctx, it, end);
                      if (bool(ctx.error)) [[unlikely]]
                         return;
+                     if (!top_up_window<4>(ctx, it, end)) [[unlikely]] {
+                        ctx.error = error_code::unexpected_end;
+                        return;
+                     }
                      if constexpr (not Opts.null_terminated) {
                         if (it == end) [[unlikely]] {
                            ctx.error = error_code::unexpected_end;
@@ -3170,6 +3196,10 @@ namespace glz
                         parse<JSON>::handle_unknown<Opts>(key, value, ctx, it, end);
                         if (bool(ctx.error)) [[unlikely]]
                            return;
+                        if (!top_up_window<4>(ctx, it, end)) [[unlikely]] {
+                           ctx.error = error_code::unexpected_end;
+                           return;
+                        }
 
                         if (skip_ws<Opts>(ctx, it, end)) {
                            return;
@@ -3285,22 +3315,9 @@ namespace glz
                }
 
                // Streaming refill point: after parsing each key-value pair, refill if buffer is low
-               if constexpr (has_streaming_state<decltype(ctx)>) {
-                  if (ctx.stream.enabled()) {
-                     const size_t consumed = static_cast<size_t>(it - ctx.stream.data());
-                     // Refill when less than 25% of buffer remains to ensure enough space for next element
-                     if (ctx.stream.size() - consumed <= ctx.stream.size() / 4 || it >= end) {
-                        const char* new_it;
-                        const char* new_end;
-                        ctx.stream.consume_and_refill(consumed, new_it, new_end);
-                        it = new_it;
-                        end = new_end;
-                        if (it >= end && ctx.stream.at_eof()) {
-                           ctx.error = error_code::unexpected_end;
-                           return;
-                        }
-                     }
-                  }
+               if (!top_up_window<4>(ctx, it, end)) [[unlikely]] {
+                  ctx.error = error_code::unexpected_end;
+                  return;
                }
 
                if (skip_ws<Opts>(ctx, it, end)) {
@@ -3523,6 +3540,26 @@ namespace glz
       return ctx.error == error_code::exceeded_max_recursive_depth;
    }
 
+   // Go back to where a rejected variant alternative began, nesting level included, so that the next
+   // one can be tried from there. False when a streaming read has already released those bytes, which
+   // leaves nothing more to try. The error then says so, unless this was the last alternative: with
+   // nothing left to retry, what that one failed on is the better report.
+   template <auto Opts>
+   [[nodiscard]] GLZ_ALWAYS_INLINE bool rewind_alternative(is_context auto&& ctx, const auto& start,
+                                                           const uint32_t depth, auto&& it, auto&& end,
+                                                           const bool last) noexcept
+   {
+      const auto error = ctx.error;
+      const auto message = ctx.custom_error_message;
+      const bool rewound = start.rewind(ctx, it, end);
+      if (!rewound && last) {
+         ctx.error = error;
+         ctx.custom_error_message = message;
+      }
+      rewind_depth<Opts>(ctx, depth);
+      return rewound;
+   }
+
    // Process variant alternatives by iterating directly over variant indices
    // (replaces tuple_cat + tuple iteration approach)
    template <class Variant, template <class> class Trait>
@@ -3557,7 +3594,7 @@ namespace glz
                   if constexpr (Trait<V>::value && glaze_const_value_t<V>) {
                      // run time substitute to compare to const value
                      std::remove_const_t<std::remove_pointer_t<std::remove_const_t<meta_wrapper_t<V>>>> substitute{};
-                     auto copy_it{it};
+                     const auto start = make_rewind_anchor(ctx, it);
                      // A rejected alternative may have bailed out inside a container, which leaves its
                      // nesting level counted (see enter_depth). Rewind the depth with the iterator so
                      // trying N alternatives cannot spend N levels of the recursion budget.
@@ -3572,7 +3609,7 @@ namespace glz
                      }
                      else {
                         // Rejected: charge the bytes it parsed before we rewind. See charge_speculation.
-                        if (!charge_speculation(ctx, size_t(it - copy_it))) {
+                        if (!charge_speculation(ctx, start.distance(ctx, it))) {
                            exhausted = true;
                         }
                         if constexpr (not Options.null_terminated) {
@@ -3580,8 +3617,9 @@ namespace glz
                               ctx.error = error_code::none;
                            }
                         }
-                        it = copy_it;
-                        rewind_depth<Options>(ctx, copy_depth);
+                        if (!rewind_alternative<Options>(ctx, start, copy_depth, it, end, false)) [[unlikely]] {
+                           exhausted = true;
+                        }
                      }
                   }
                });
@@ -3605,13 +3643,13 @@ namespace glz
                   }
                   using V = std::variant_alternative_t<I, Variant>;
                   if constexpr (Trait<V>::value && !glaze_const_value_t<V>) {
-                     auto copy_it{it};
+                     const auto start = make_rewind_anchor(ctx, it);
                      const auto copy_depth{ctx.depth}; // rewound with `it`; see the note above
                      if (!std::holds_alternative<V>(value)) {
                         value = V{};
                      }
                      parse<JSON>::op<ws_handled<Options>()>(std::get<V>(value), ctx, it, end);
-                     if (bool(ctx.error) && !charge_speculation(ctx, size_t(it - copy_it))) {
+                     if (bool(ctx.error) && !charge_speculation(ctx, start.distance(ctx, it))) {
                         exhausted = true; // only rejected attempts are charged; see charge_speculation
                      }
                      if (!bool(ctx.error)) {
@@ -3622,13 +3660,16 @@ namespace glz
                            num_t<V> || bool_t<V> || string_t<V> || std::is_enum_v<V> || tuple_t<V> || is_std_tuple<V>;
 
                         if constexpr (is_complete_type) {
-                           if (ctx.error == error_code::end_reached && it > copy_it && not speculation_exhausted(ctx)) {
+                           if (ctx.error == error_code::end_reached && start.distance(ctx, it) > 0 &&
+                               not speculation_exhausted(ctx)) {
                               found_match = true;
                               ctx.error = error_code::none;
                            }
                            else {
-                              it = copy_it;
-                              rewind_depth<Options>(ctx, copy_depth);
+                              if (!rewind_alternative<Options>(ctx, start, copy_depth, it, end,
+                                                               non_const_idx + 1 == non_const_count)) [[unlikely]] {
+                                 exhausted = true;
+                              }
                               if (non_const_idx + 1 < non_const_count && not exhausted &&
                                   not variant_alternative_exhausted(ctx)) {
                                  ctx.error = error_code::none;
@@ -3636,8 +3677,10 @@ namespace glz
                            }
                         }
                         else {
-                           it = copy_it;
-                           rewind_depth<Options>(ctx, copy_depth);
+                           if (!rewind_alternative<Options>(ctx, start, copy_depth, it, end,
+                                                            non_const_idx + 1 == non_const_count)) [[unlikely]] {
+                              exhausted = true;
+                           }
                            if (non_const_idx + 1 < non_const_count && not exhausted &&
                                not variant_alternative_exhausted(ctx)) {
                               ctx.error = error_code::none;
@@ -3645,8 +3688,10 @@ namespace glz
                         }
                      }
                      else {
-                        it = copy_it;
-                        rewind_depth<Options>(ctx, copy_depth);
+                        if (!rewind_alternative<Options>(ctx, start, copy_depth, it, end,
+                                                         non_const_idx + 1 == non_const_count)) [[unlikely]] {
+                           exhausted = true;
+                        }
                         if (non_const_idx + 1 < non_const_count && not exhausted &&
                             not variant_alternative_exhausted(ctx)) {
                            ctx.error = error_code::none;
@@ -4332,7 +4377,6 @@ namespace glz
                            skip_value<JSON>::op<Opts>(ctx, it, end);
                            if (bool(ctx.error)) [[unlikely]]
                               return;
-                           resync_window_end(ctx, end); // a streaming skip refills
                            if (skip_ws<Opts>(ctx, it, end)) {
                               return;
                            }
@@ -4424,7 +4468,6 @@ namespace glz
                      skip_value<JSON>::op<Opts>(ctx, it, end);
                      if (bool(ctx.error)) [[unlikely]]
                         return;
-                     resync_window_end(ctx, end); // a streaming skip refills
                      if (skip_ws<Opts>(ctx, it, end)) {
                         return;
                      }
@@ -4657,7 +4700,7 @@ namespace glz
             for_each<N>([&]<size_t I>() {
                if (parsed || exhausted || variant_alternative_exhausted(ctx)) return;
 
-               auto copy_it = it;
+               const auto start = make_rewind_anchor(ctx, it);
                // A rejected alternative may have bailed out inside a container, which leaves its
                // nesting level counted (see enter_depth), so the depth rewinds with the iterator.
                const auto copy_depth = ctx.depth;
@@ -4667,8 +4710,10 @@ namespace glz
                   emplace_runtime_variant(value, I);
                }
 
-               std::visit([&](auto&& v) { parse<JSON>::op<Options>(v, ctx, it, end); }, value);
-               if (bool(ctx.error) && !charge_speculation(ctx, size_t(it - copy_it))) {
+               // The alternative is known to be I here. A std::visit would instantiate the parser
+               // of every alternative for each one tried, quadratic in the number of alternatives.
+               parse<JSON>::op<Options>(std::get<I>(value), ctx, it, end);
+               if (bool(ctx.error) && !charge_speculation(ctx, start.distance(ctx, it))) {
                   exhausted = true; // only rejected attempts are charged; see charge_speculation
                }
 
@@ -4678,7 +4723,8 @@ namespace glz
                else if constexpr (not Options.null_terminated) {
                   // In non-null-terminated mode, if we hit end_reached after advancing the iterator,
                   // it means we successfully parsed the value but couldn't skip trailing whitespace
-                  if (ctx.error == error_code::end_reached && it > copy_it && not speculation_exhausted(ctx)) {
+                  if (ctx.error == error_code::end_reached && start.distance(ctx, it) > 0 &&
+                      not speculation_exhausted(ctx)) {
                      // We advanced the iterator, so we did parse something -- unless what advanced it
                      // was an abandoned attempt, which is what a spent speculation budget means.
                      parsed = true;
@@ -4686,8 +4732,9 @@ namespace glz
                   }
                   else {
                      // Reset for next attempt (unless this is the last type)
-                     it = copy_it;
-                     rewind_depth<Options>(ctx, copy_depth);
+                     if (!rewind_alternative<Options>(ctx, start, copy_depth, it, end, I + 1 == N)) [[unlikely]] {
+                        exhausted = true;
+                     }
                      if constexpr (I + 1 < N) {
                         if (not exhausted && not variant_alternative_exhausted(ctx)) {
                            ctx.error = error_code::none; // Clear error for next attempt
@@ -4697,8 +4744,9 @@ namespace glz
                }
                else {
                   // Reset for next attempt (unless this is the last type)
-                  it = copy_it;
-                  rewind_depth<Options>(ctx, copy_depth);
+                  if (!rewind_alternative<Options>(ctx, start, copy_depth, it, end, I + 1 == N)) [[unlikely]] {
+                     exhausted = true;
+                  }
                   if constexpr (I + 1 < N) {
                      if (not exhausted && not variant_alternative_exhausted(ctx)) {
                         ctx.error = error_code::none; // Clear error for next attempt

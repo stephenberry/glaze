@@ -26,7 +26,10 @@ namespace glz
    template <class Unexpected>
    unexpected(Unexpected) -> unexpected<Unexpected>;
 #else
-   template <class Unexpected>
-   using unexpected = std::unexpected<Unexpected>;
+   // Name the standard template directly instead of aliasing it: VS2026's
+   // IntelliSense parser (cpfe.dll) dies on alias-template CTAD for
+   // std::unexpected (Microsoft DevCommunity t/11179578). A using-declaration
+   // is not an alias and keeps the same type identity.
+   using std::unexpected;
 #endif
 }

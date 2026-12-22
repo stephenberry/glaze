@@ -305,9 +305,13 @@ namespace ut
 {
    // outputter, reporter, and runner have explicit constructors rather than being aggregates. With MSVC 19.52,
    // aggregate initialization here left reporter.outputter null, crashing the first global suite to run.
-   inline struct
+   //
+   // The types are named so that cfg is one object in the whole program. A test executable may be compiled
+   // from several source files, and with an unnamed type each file would have its own cfg, its own reporter,
+   // and its own summary.
+   inline struct config
    {
-      struct
+      struct clog_stream
       {
          friend constexpr decltype(auto) operator<<([[maybe_unused]] auto& os, [[maybe_unused]] const auto& t)
          {

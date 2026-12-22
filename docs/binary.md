@@ -35,14 +35,14 @@ BEVE spends as little as two bytes per nesting level, so a small hostile buffer 
 
 ## Calculate BEVE Size
 
-The `glz::beve_size` function calculates the exact number of bytes needed to serialize a value to BEVE format, without actually performing the serialization. This is useful when you need to pre-allocate a buffer of the exact size, such as when writing to shared memory for inter-process communication.
+The `glz::beve_size` function calculates the exact number of bytes written when serializing a value to BEVE format, without performing the serialization. When writing into a fixed-size buffer such as `std::span<char>`, allocate `size + glz::write_padding_bytes` bytes of capacity so the writer's bounds checks succeed; `ec.count` equals `size`.
 
 **Basic Usage**
 
 ```c++
 my_struct s{};
 size_t size = glz::beve_size(s);
-// size contains the exact number of bytes needed to serialize s
+// size contains the exact number of bytes written for s
 ```
 
 **Shared Memory Example**
@@ -56,17 +56,18 @@ struct SensorData {
    std::vector<double> readings;
 };
 
-// Calculate size before allocation
+// Calculate encoded size before allocation
 SensorData data{12345, 98.6, {1.0, 2.0, 3.0}};
 size_t size = glz::beve_size(data);
 
-// Allocate shared memory with exact size
-void* shm = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+// Allocate shared memory with write_padding_bytes of slack for fixed-buffer bounds checks
+size_t capacity = size + glz::write_padding_bytes;
+void* shm = mmap(nullptr, capacity, PROT_READ | PROT_WRITE,
                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
-// Serialize directly to pre-allocated buffer
-std::span<char> buffer{static_cast<char*>(shm), size};
-glz::write_beve(data, buffer);
+// Serialize directly to pre-allocated buffer (ec.count == size)
+std::span<char> buffer{static_cast<char*>(shm), capacity};
+auto ec = glz::write_beve(data, buffer);
 ```
 
 **Untagged Size Calculation**
@@ -368,6 +369,12 @@ glz::read<glz::opts{.format = glz::BEVE}>(view, buffer);
 
 > [!IMPORTANT]
 > The buffer must outlive the span. The span points into the buffer's memory.
+
+> [!IMPORTANT]
+> The buffer must start at an address aligned for `T`, because the writer pads each array relative to the start of the message. If the data is not aligned, the read returns `error_code::constraint_violated`.
+>
+> - `std::vector<char>` storage is aligned for every numeric type. The contents of a short `std::string` may not be, since libc++ can store them at an odd address inside the string object.
+> - A message inside a larger buffer, such as a network frame, must sit at an aligned address or be copied out before it is read.
 
 ### Zero-Copy Struct Members
 

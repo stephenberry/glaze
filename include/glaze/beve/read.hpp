@@ -1693,6 +1693,9 @@ namespace glz
             }
          }
          else if constexpr (str_t<V>) {
+            if constexpr (string_view_t<V>) {
+               GLZ_ASSERT_OWNS_ITS_BYTES(decltype(ctx));
+            }
             constexpr uint8_t type = uint8_t(3) << 3;
             constexpr uint8_t string_indicator = uint8_t(1) << 5;
             constexpr uint8_t header = tag::typed_array | type | string_indicator;
@@ -1723,9 +1726,11 @@ namespace glz
                   ctx.error = error_code::unexpected_end;
                   return;
                }
-               V str;
-               str.resize(length);
-               std::memcpy(str.data(), it, length);
+               V str{};
+               from<BEVE, V>::store(str, ctx, it, length);
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
                it += length;
                value.emplace(std::move(str));
             }
@@ -1746,7 +1751,8 @@ namespace glz
    // Zero-copy specialization for std::span<const T> with numeric typed arrays.
    // Instead of copying data, the span is set to point directly into the BEVE buffer.
    // The buffer must outlive the span.
-   // For multi-byte types: requires an aligned typed array and little-endian host.
+   // For multi-byte types: requires an aligned typed array, a buffer whose start is aligned for T, and a
+   // little-endian host.
    // For single-byte types: accepts standard typed arrays on any endianness.
    template <class T, size_t Extent>
       requires(std::is_const_v<T> && beve_num_array_t<std::remove_const_t<T>>)
@@ -1787,6 +1793,13 @@ namespace glz
             if constexpr (Extent != std::dynamic_extent) {
                if (n != Extent) [[unlikely]] {
                   ctx.error = error_code::syntax_error;
+                  return;
+               }
+            }
+
+            if constexpr (Extent == 0 || Extent == std::dynamic_extent) {
+               if (n == 0) {
+                  value = std::span<T, Extent>{};
                   return;
                }
             }
@@ -1850,6 +1863,20 @@ namespace glz
             if (typed_array_out_of_bounds(ctx, it, end, n, sizeof(V), padding)) return;
             it += padding;
 
+            if constexpr (Extent == 0 || Extent == std::dynamic_extent) {
+               if (n == 0) {
+                  value = std::span<T, Extent>{};
+                  return;
+               }
+            }
+
+            // Alignment padding in BEVE is computed relative to byte 0 of the message, so an
+            // unaligned buffer base leaves the payload pointer misaligned for V.
+            if (reinterpret_cast<uintptr_t>(&(*it)) % alignof(V) != 0) [[unlikely]] {
+               ctx.error = error_code::constraint_violated;
+               return;
+            }
+
             value = std::span<T, Extent>{reinterpret_cast<const V*>(&(*it)), n};
             it += n * sizeof(V);
          }
@@ -1858,7 +1885,8 @@ namespace glz
 
    // Zero-copy specialization for std::span<const std::complex<X>>: the span points directly at the interleaved
    // components in the BEVE buffer, which must outlive it.
-   // For multi-byte components: requires an aligned complex array (sub-type 2) and a little-endian host.
+   // For multi-byte components: requires an aligned complex array (sub-type 2), a buffer whose start is aligned
+   // for X, and a little-endian host.
    // For single-byte components: no alignment is needed, so either complex array sub-type is accepted.
    template <class T, size_t Extent>
       requires(std::is_const_v<T> && complex_t<std::remove_const_t<T>>)
@@ -1912,6 +1940,18 @@ namespace glz
          }
 
          if (typed_array_out_of_bounds(ctx, it, end, n, sizeof(V))) return;
+         if constexpr (Extent == 0 || Extent == std::dynamic_extent) {
+            if (n == 0) {
+               value = std::span<T, Extent>{};
+               return;
+            }
+         }
+         if constexpr (alignof(V) > 1) {
+            if (reinterpret_cast<uintptr_t>(&(*it)) % alignof(V) != 0) [[unlikely]] {
+               ctx.error = error_code::constraint_violated;
+               return;
+            }
+         }
          value = std::span<T, Extent>{reinterpret_cast<const V*>(&(*it)), n};
          it += n * sizeof(V);
       }
@@ -2327,6 +2367,9 @@ namespace glz
             }
          }
          else if constexpr (str_t<V>) {
+            if constexpr (string_view_t<V>) {
+               GLZ_ASSERT_OWNS_ITS_BYTES(decltype(ctx));
+            }
             constexpr uint8_t type = uint8_t(3) << 3;
             constexpr uint8_t string_indicator = uint8_t(1) << 5;
             constexpr uint8_t header = tag::typed_array | type | string_indicator;
@@ -2405,13 +2448,16 @@ namespace glz
                   }
                }
 
-               x.resize(length);
+               from<BEVE, V>::store(x, ctx, it, length);
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
 
-               if constexpr (check_shrink_to_fit(Opts) && has_shrink_to_fit<decltype(x)>) {
+               if constexpr (!string_view_t<V> && !array_char_t<V> && check_shrink_to_fit(Opts) &&
+                             has_shrink_to_fit<decltype(x)>) {
                   x.shrink_to_fit();
                }
 
-               std::memcpy(x.data(), it, length);
                it += length;
             }
          }

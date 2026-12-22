@@ -1,6 +1,12 @@
 project(beve_test)
 
-add_executable(${PROJECT_NAME} ${PROJECT_NAME}.cpp)
+# Compiled from several source files so that no one file needs more memory to compile than a CI runner
+# can spare; see beve_test_common.hpp
+add_executable(${PROJECT_NAME}
+    ${PROJECT_NAME}.cpp
+    ${PROJECT_NAME}_2.cpp
+    ${PROJECT_NAME}_3.cpp
+)
 
 target_link_libraries(${PROJECT_NAME} PRIVATE glz_test_common)
 
