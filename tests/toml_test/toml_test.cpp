@@ -6463,7 +6463,7 @@ suite recursion_depth_tests = [] {
    };
 
    "deeply nested table header is bounded"_test = [] {
-      // A table header recurses through ensure_map_path, one frame per segment. A leading key-value
+      // A table header recurses through resolve_map_header, one frame per segment. A leading key-value
       // line is required so the document map reader is active when the header is parsed.
       std::string toml = "x = 1\n[a";
       for (int i = 0; i < 100000; ++i) toml += ".a";
@@ -7458,6 +7458,214 @@ struct map_duplicate_element
 struct map_duplicate_array
 {
    std::vector<map_duplicate_element> arr{};
+};
+
+struct map_header_item
+{
+   int x{};
+   int y{};
+};
+
+struct map_header_server
+{
+   std::string host{};
+   int port{};
+   std::map<std::string, int> limits{};
+   std::vector<map_header_item> routes{};
+   std::optional<map_header_item> tls{};
+};
+
+struct map_header_config
+{
+   std::string host{};
+   std::map<std::string, map_header_server> servers{};
+   std::map<std::string, std::map<std::string, int>> groups{};
+   std::map<std::string, std::vector<map_header_item>> lists{};
+   std::map<std::string, std::optional<map_header_item>> maybe{};
+   std::map<std::string, std::optional<std::vector<map_header_item>>> maybe_lists{};
+   std::vector<std::map<std::string, map_header_item>> stages{};
+   glz::generic extra{};
+   std::variant<int, std::map<std::string, glz::generic>> either{};
+};
+
+struct map_header_required
+{
+   std::string host{};
+   int port{};
+   std::optional<map_header_item> tls{};
+};
+
+struct map_header_required_config
+{
+   std::map<std::string, map_header_required> servers{};
+   std::map<std::string, std::vector<map_header_required>> pools{};
+};
+
+// A header or dotted key that leads through a map. Its lines used to be read as though they belonged to the
+// struct that holds the map.
+suite toml_map_header_tests = [] {
+   // Each document has to read as the one beside it does, which holds the same data in inline tables
+   const auto reads_as = []<class T>(T, const std::string& input, const std::string& inline_form) {
+      T value{};
+      T expected{};
+      const auto ec = glz::read_toml(value, input);
+      expect(not ec) << glz::format_error(ec, input);
+      const auto expected_ec = glz::read_toml(expected, inline_form);
+      expect(not expected_ec) << glz::format_error(expected_ec, inline_form);
+      const auto json = glz::write_json(value).value_or("error");
+      expect(json == glz::write_json(expected).value_or("expected error")) << input << json;
+   };
+
+   "a header into a map leaves the enclosing struct alone"_test = [] {
+      const std::string input = "host = \"front\"\n[servers.alpha]\nhost = \"alpha.example\"\nport = 1\n";
+      map_header_config config{};
+      const auto ec = glz::read_toml(config, input);
+      expect(not ec) << glz::format_error(ec, input);
+      expect(config.host == "front");
+      expect(config.servers.size() == 1);
+      expect(config.servers["alpha"].host == "alpha.example");
+      expect(config.servers["alpha"].port == 1);
+   };
+
+   "headers and dotted keys pass through a map member"_test = [&] {
+      for (const auto& [input, inline_form] : std::vector<std::pair<std::string, std::string>>{
+              // structs in a map
+              {"[servers.a]\nport = 1\n[servers.b]\nport = 2\n", "servers = {a = {port = 1}, b = {port = 2}}"},
+              {"[servers.a]\nport = 1\n[servers.a.tls]\nx = 2\n", "servers = {a = {port = 1, tls = {x = 2}}}"},
+              {"[servers.a.tls]\nx = 2\n[servers.a]\nport = 1\n", "servers = {a = {port = 1, tls = {x = 2}}}"},
+              {"[servers.a.limits]\ncpu = 4\n[servers]\nb.port = 1\n",
+               "servers = {a = {limits = {cpu = 4}}, b = {port = 1}}"},
+              {"[[servers.a.routes]]\nx = 1\n[[servers.a.routes]]\ny = 2\n",
+               "servers = {a = {routes = [{x = 1}, {y = 2}]}}"},
+              {"servers.a.port = 1\nservers.a.tls.x = 2\n", "servers = {a = {port = 1, tls = {x = 2}}}"},
+              {"servers = {a.port = 1, a.host = \"h\"}\n", "servers = {a = {port = 1, host = \"h\"}}"},
+              {"[servers.a]\nport = 1\n[groups.g]\nk = 2\n[servers.a.tls]\nx = 3\n",
+               "servers = {a = {port = 1, tls = {x = 3}}}\ngroups = {g = {k = 2}}"},
+              {"[servers.a] # comment\n\nport = 1", "servers = {a = {port = 1}}"},
+              {"[servers.a]", "servers = {a = {}}"},
+              // other values in a map
+              {"[groups.g]\nk = 1\n[groups.h]\nk = 2\n", "groups = {g = {k = 1}, h = {k = 2}}"},
+              {"groups.g.k = 1\n", "groups = {g = {k = 1}}"},
+              {"[maybe.a]\nx = 1\n[maybe.b]", "maybe = {a = {x = 1}, b = {}}"},
+              {"[[lists.a]]\nx = 1\n[[lists.b]]\nx = 2\n[[lists.a]]\nx = 3\n",
+               "lists = {a = [{x = 1}, {x = 3}], b = [{x = 2}]}"},
+              {"[[maybe_lists.a]]\nx = 1\n[[maybe_lists.a]]\ny = 2\n", "maybe_lists = {a = [{x = 1}, {y = 2}]}"},
+              // maps in an array
+              {"[[stages]]\n[stages.build]\nx = 1\n[[stages]]\ntest.x = 2\n[stages.lint]\ny = 3\n",
+               "stages = [{build = {x = 1}}, {test = {x = 2}, lint = {y = 3}}]"},
+              // generic and variant members
+              {"[extra]\na = 1\n[extra.b]\nc = 2\n", "extra = {a = 1, b = {c = 2}}"},
+              {"[extra.b.c]\nd = 1\n[extra]\na = 2\n", "extra = {b = {c = {d = 1}}, a = 2}"},
+              {"extra.a.b = 1\n", "extra = {a = {b = 1}}"},
+              {"[[extra.list]]\na = 1\n[extra.list.sub]\nb = 2\n[[extra.list]]\n",
+               "extra = {list = [{a = 1, sub = {b = 2}}, {}]}"},
+              {"[[extra]]\na = 1\n[[extra]]\n[extra.sub]\nb = 2\n[[extra.list]]\nc = 3\n",
+               "extra = [{a = 1}, {sub = {b = 2}, list = [{c = 3}]}]"},
+              {"[either.a]\nb = 1\n", "either = {a = {b = 1}}"},
+           }) {
+         reads_as(map_header_config{}, input, inline_form);
+      }
+   };
+
+   "headers and dotted keys reach the structs in a root map"_test = [&] {
+      using servers_t = std::map<std::string, map_header_server>;
+      reads_as(servers_t{}, "[a]\nport = 1\n[b]\nport = 2\n", "a = {port = 1}\nb = {port = 2}");
+      reads_as(servers_t{}, "[a.tls]\nx = 1\n[a]\nport = 2\n", "a = {port = 2, tls = {x = 1}}");
+      reads_as(servers_t{}, "a.port = 1\na.limits.cpu = 2\n", "a = {port = 1, limits = {cpu = 2}}");
+      reads_as(servers_t{}, "[[a.routes]]\nx = 1\n[[a.routes]]\nx = 2\n", "a = {routes = [{x = 1}, {x = 2}]}");
+
+      using lists_t = std::map<std::string, std::vector<map_header_config>>;
+      reads_as(lists_t{}, "[[a]]\nhost = \"h\"\n[[a.lists.b]]\nx = 1\n[a.groups.g]\nk = 2\n[[a]]\n",
+               "a = [{host = \"h\", lists = {b = [{x = 1}]}, groups = {g = {k = 2}}}, {}]");
+   };
+
+   "a table in a map is still defined only once"_test = [] {
+      for (const std::string input : {
+              "[servers.a]\nport = 1\n[servers.a]\nhost = \"h\"\n",
+              "[servers.a]\nport = 1\nport = 2\n",
+              "[servers.a.tls]\nx = 1\n[servers.a]\ntls.x = 2\n",
+              "[servers]\na = {port = 1}\n[servers.a]\nhost = \"h\"\n",
+              "[servers]\na.port = 1\n[servers.a]\nhost = \"h\"\n",
+              "servers = {a = {port = 1}}\n[servers.b]\nport = 2\n",
+              "[servers.a]\nport = 1\n[servers]\na.host = \"h\"\n",
+              "[[lists.a]]\nx = 1\n[lists.a]\nx = 2\n",
+              "[[lists.a]]\nx = 1\n[lists]\na.x = 2\n",
+              "[extra]\na = 1\n[[extra]]\na = 2\n",
+              "[[extra]]\na = 1\n[extra]\na = 2\n",
+              "[extra.a]\nb = 1\n[extra.a]\nc = 2\n",
+           }) {
+         map_header_config config{};
+         expect(glz::read_toml(config, input).ec == glz::error_code::syntax_error) << input;
+      }
+   };
+
+   "a header into something that is not a table is an error"_test = [] {
+      for (const std::string input : {
+              "[host.a]\nhost = \"h\"\n",
+              "[servers.a.port.b]\nhost = \"h\"\n",
+              "[servers.a.port]\nhost = \"h\"\n",
+              "[groups.g.k]\nhost = \"h\"\n",
+              "[lists.a.b]\nhost = \"h\"\n",
+              "host.a = \"h\"\n",
+           }) {
+         map_header_config config{};
+         expect(bool(glz::read_toml(config, input))) << input;
+         expect(config.host.empty()) << input;
+      }
+   };
+
+   "what a map held before the read"_test = [] {
+      map_header_config config{};
+      config.servers["a"].host = "kept";
+      config.servers["b"].port = 7;
+      config.lists["a"] = {{8, 8}, {9, 9}};
+      config.extra = 5.0;
+      const std::string input = "[servers.a]\nport = 1\n[[lists.a]]\nx = 1\n[extra.k]\nz = 2\n";
+      // A second read of the same document is not a redefinition
+      for (int read = 0; read < 2; ++read) {
+         const auto ec = glz::read_toml(config, input);
+         expect(not ec) << glz::format_error(ec, input);
+         expect(config.servers["a"].host == "kept" && config.servers["a"].port == 1);
+         expect(config.servers["b"].port == 7);
+         expect(config.lists["a"].size() == 1 && config.lists["a"][0].x == 1 && config.lists["a"][0].y == 0);
+         expect(config.extra["k"]["z"].get<double>() == 2.0);
+      }
+   };
+
+   "required keys of the structs in a map"_test = [] {
+      constexpr glz::opts strict{.format = glz::TOML, .error_on_missing_keys = true};
+      const std::string both = "host = \"h\"\nport = 1\n";
+      for (const auto& [input, complete] : std::vector<std::pair<std::string, bool>>{
+              {"pools = {}\n[servers.a]\n" + both, true},
+              {"pools = {}\n[servers.a.tls]\nx = 1\ny = 2\n[servers.a]\n" + both, true},
+              {"pools = {}\n[servers]\na.host = \"h\"\na.port = 1\n", true},
+              {"pools = {}\n[servers.a]\n" + both + "[servers.b]\nhost = \"h\"\n", false},
+              {"pools = {}\n[servers.a.tls]\nx = 1\ny = 2\n", false},
+              {"pools = {}\n[servers.a]\n" + both + "[servers.a.tls]\nx = 1\n", false},
+              {"pools = {}\nservers = {a.host = \"h\", a.port = 1}\n", true},
+              {"pools = {}\nservers = {a.host = \"h\"}\n", false},
+              {"servers = {}\n[[pools.p]]\n" + both + "[[pools.p]]\n" + both, true},
+              {"servers = {}\n[[pools.p]]\nport = 1\n[[pools.p]]\n" + both, false},
+           }) {
+         map_header_required_config config{};
+         const auto ec = glz::read<strict>(config, input);
+         expect(ec.ec == (complete ? glz::error_code::none : glz::error_code::missing_key)) << input;
+      }
+
+      std::map<std::string, map_header_required> root{};
+      expect(not glz::read<strict>(root, "[a]\n" + both));
+      const auto ec = glz::read<strict>(root, std::string{"[b]\nhost = \"h\"\n"});
+      expect(ec.ec == glz::error_code::missing_key);
+      expect(ec.custom_error_message == "port") << ec.custom_error_message;
+   };
+
+   "a deep header into a generic member is bounded"_test = [] {
+      std::string input = "[extra";
+      for (int i = 0; i < 100000; ++i) input += ".a";
+      map_header_config config{};
+      expect(glz::read_toml(config, input + "]\n").ec == glz::error_code::exceeded_max_recursive_depth);
+      expect(glz::read_toml(config, input.substr(1) + " = 1\n").ec == glz::error_code::exceeded_max_recursive_depth);
+   };
 };
 
 suite toml_map_duplicate_key_tests = [] {
