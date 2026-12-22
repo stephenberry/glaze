@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 
 #include "glaze/core/context.hpp"
 
@@ -121,13 +122,18 @@ namespace glz
 
    // Re-derive the window's edge after handing the input to another reader.
    //
-   // parse<Format>::op takes `end` by value, so a reader that refills partway through leaves the
+   // from<Format, T>::op takes `end` by value, so a reader that refills partway through leaves the
    // caller holding an edge from the window the parse started in. `it` moved with the refill, and
-   // the two stop describing the same span -- offsets taken from them then run past the buffer.
+   // the two stop describing the same span. The last window is usually shorter than the one before
+   // it, and the bytes past its edge are left over from that earlier window: checked against the old
+   // edge, a document that was cut short goes on to read them as if they were input.
+   //
+   // parse<JSON>::op and skip_value<JSON>::op do this for their callers. A reader that calls
+   // from<JSON, T>::op or handle_unknown itself has to do it before it looks at `end` again.
    template <class Ctx, class End>
    GLZ_ALWAYS_INLINE void resync_window_end(Ctx& ctx, End& end) noexcept
    {
-      if constexpr (has_streaming_state<Ctx>) {
+      if constexpr (has_streaming_state<Ctx> && std::is_assignable_v<End&, const char*>) {
          if (ctx.stream.enabled()) {
             end = ctx.stream.data() + ctx.stream.size();
          }
@@ -146,6 +152,10 @@ namespace glz
    // subtraction underflows the byte count handed to consume(); the buffer's size then wraps and
    // the next refill memmoves a garbage length.
    //
+   // Once the source is exhausted there is nothing to pull in, and the window stays where it is.
+   // Releasing the bytes behind `it` then would only take them from a reader that means to come
+   // back to them (see rewind_anchor).
+   //
    // A context with no streaming state -- every buffered read -- compiles this away to nothing.
    template <class Ctx, class It, class End>
    GLZ_ALWAYS_INLINE void refill_window(Ctx& ctx, It& it, End& end) noexcept
@@ -154,6 +164,10 @@ namespace glz
          if (ctx.stream.enabled()) {
             const char* const window = ctx.stream.data();
             const size_t size = ctx.stream.size();
+            if (ctx.stream.source_at_eof()) {
+               end = window + size;
+               return;
+            }
             const size_t offset = (it > window) ? size_t(it - window) : 0;
             const size_t consumed = (offset < size) ? offset : size;
 
@@ -165,6 +179,52 @@ namespace glz
          }
       }
    }
+
+   // A container's refill point, between one of its elements and the next: refill once no more than
+   // 1/Fraction of the window is left unread, so that the next element has room. `end` is the
+   // current window's edge afterwards whether or not this refilled. False means that the input has
+   // run out.
+   //
+   // A refill moves the window, so nothing may be held into it across this call, or across reading
+   // an element: not a pointer to compare against later, and not a view of a key.
+   template <size_t Fraction, class Ctx, class It, class End>
+   [[nodiscard]] GLZ_ALWAYS_INLINE bool top_up_window(Ctx& ctx, It& it, End& end) noexcept
+   {
+      if constexpr (has_streaming_state<Ctx>) {
+         if (ctx.stream.enabled()) {
+            const char* const window = ctx.stream.data();
+            const size_t size = ctx.stream.size();
+            end = window + size;
+            if (it >= end || size_t(end - it) <= size / Fraction) {
+               refill_window(ctx, it, end);
+               return it < end || !ctx.stream.source_at_eof();
+            }
+         }
+      }
+      return true;
+   }
+
+   // Detaches a context from its stream while it reads some other buffer, such as a file that a
+   // streamed document includes. The refill points act on the stream's window, and the iterators of
+   // the other buffer have nothing to do with it.
+   template <class Ctx>
+   struct detached_stream_scope
+   {
+      explicit detached_stream_scope(Ctx&) noexcept {}
+   };
+
+   template <has_streaming_state Ctx>
+   struct detached_stream_scope<Ctx>
+   {
+      Ctx& ctx;
+      streaming_state outer;
+
+      explicit detached_stream_scope(Ctx& c) noexcept : ctx(c), outer(std::exchange(c.stream, streaming_state{})) {}
+      ~detached_stream_scope() { ctx.stream = outer; }
+
+      detached_stream_scope(const detached_stream_scope&) = delete;
+      detached_stream_scope& operator=(const detached_stream_scope&) = delete;
+   };
 
    // A position in the input that a reader means to come back to after reading past it -- how a
    // variant re-reads an object once it knows which alternative it holds.
@@ -209,6 +269,18 @@ namespace glz
          }
          it = pos;
          return true;
+      }
+
+      // How many bytes have been read since the anchor was taken.
+      template <class Ctx>
+      [[nodiscard]] GLZ_ALWAYS_INLINE size_t distance(Ctx& ctx, const It& it) const noexcept
+      {
+         if constexpr (has_streaming_state<Ctx>) {
+            if (ctx.stream.enabled()) {
+               return ctx.stream.bytes_consumed() + size_t(it - ctx.stream.data()) - offset;
+            }
+         }
+         return size_t(it - pos);
       }
    };
 

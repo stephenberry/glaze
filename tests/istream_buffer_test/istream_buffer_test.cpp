@@ -5268,4 +5268,223 @@ suite variant_rewind_streaming_tests = [] {
    };
 };
 
+// A refill moves the window, and the last window is usually shorter than the one before it: past its
+// edge lie bytes left over from the earlier one. A reader that carries a position across a refill --
+// the old edge, a pointer to compare against, a view of a key, a place to come back to -- reads those
+// bytes as input. That surfaced as documents cut short reading successfully with values they do not
+// contain, and as complete documents losing elements.
+//
+// Every test sweeps the document's size, so that its interesting part crosses the window's edge.
+struct moved_window_t
+{
+   int a{};
+   int b{};
+   std::vector<int> v{};
+   std::vector<std::string> s{};
+};
+
+struct unknown_method_t
+{
+   int a{};
+   std::map<std::string, size_t> seen{};
+   void add(const glz::sv& key, const std::vector<int>& values) { seen[std::string(key)] = values.size(); }
+};
+
+template <>
+struct glz::meta<unknown_method_t>
+{
+   using T = unknown_method_t;
+   static constexpr auto value = object("a", &T::a);
+   static constexpr auto unknown_read{&T::add};
+};
+
+struct no_members_t
+{};
+
+struct holds_raw_json_t
+{
+   int a{};
+   glz::raw_json raw{};
+   int b{};
+};
+
+struct includes_midway_t
+{
+   glz::file_include inc{};
+   int i{};
+   std::vector<int> v{};
+   int j{};
+};
+
+suite moved_window_tests = [] {
+   static constexpr glz::opts lax{.error_on_unknown_keys = false};
+
+   constexpr auto repeat = [](const size_t n, const std::string_view element, const std::string_view separator = ",") {
+      std::string out;
+      for (size_t i = 0; i < n; ++i) {
+         if (i) {
+            out += separator;
+         }
+         out += element;
+      }
+      return out;
+   };
+
+   // Reads `doc` whole and through a 512 byte window, from a source that fills it in one go and from
+   // one that delivers a few bytes at a time, and hands each streamed result to `check`.
+   constexpr auto stream_both_ways = []<class T>(const std::string& doc, T, auto&& check) {
+      T whole{};
+      const auto whole_ec = glz::read<lax>(whole, doc);
+      const auto stream = [&](std::istream& in) {
+         glz::istream_buffer<512> buffer{in};
+         T value{};
+         const auto ec = glz::read<lax>(value, buffer);
+         expect(buffer.size() <= buffer.buffer_capacity()) << "the window's size wrapped around: " << buffer.size();
+         check(whole_ec, whole, ec, value);
+      };
+      std::istringstream fast{doc};
+      stream(fast);
+      slow_stringbuf chunks{doc, 7};
+      std::istream slow{&chunks};
+      stream(slow);
+   };
+
+   "a document cut short is never completed from leftover bytes"_test = [=] {
+      size_t accepted = 0;
+      const auto must_fail = [&](auto&& whole_ec, auto&&, auto&& ec, auto&&) {
+         expect(bool(whole_ec));
+         accepted += !ec;
+      };
+      for (size_t n = 30; n < 90; ++n) {
+         for (size_t pad = 0; pad < 12; ++pad) {
+            const std::string gap(pad, ' ');
+            // The repeated element is itself a plausible continuation of what the document lacks.
+            const std::string skipped = R"({"x":[)" + gap + repeat(n, R"({"q":1,"a":5})");
+            for (const char* tail : {R"(],"b":)", R"(],"k":)", R"(],"k)", R"(],)", R"(])"}) {
+               stream_both_ways(skipped + tail, moved_window_t{}, must_fail);
+            }
+            stream_both_ways(R"({"s":[)" + gap + repeat(n, R"("1}1}1}1}")") + R"(],"b":)", moved_window_t{}, must_fail);
+            stream_both_ways("[[" + gap + repeat(n, R"("1]1]1]1]")") + "],",
+                             std::tuple<std::vector<std::string>, int>{}, must_fail);
+            stream_both_ways(R"({"k":[)" + gap + repeat(n, R"("}}}}}}}}")") + "]",
+                             std::pair<std::string, std::vector<std::string>>{}, must_fail);
+         }
+      }
+      expect(accepted == 0u) << accepted << " truncated documents were read successfully";
+   };
+
+   "a complete document reads the same through a window"_test = [=] {
+      size_t different = 0;
+      const auto must_match = [&](auto&& whole_ec, auto&& whole, auto&& ec, auto&& value) {
+         expect(!whole_ec);
+         std::string expected{}, actual{};
+         expect(!glz::write_json(whole, expected));
+         expect(!glz::write_json(value, actual));
+         different += bool(ec) || expected != actual;
+      };
+      // Indentation before the first element that later elements do not repeat: the readers skip
+      // whitespace that matches the first element's, and must not match it against moved bytes.
+      for (const char* lead : {"", " ", "\n    ", "\n           "}) {
+         for (const char* separator : {",", ", ", ",\n    "}) {
+            for (size_t n = 1; n < 400; n += 3) {
+               const std::string first{lead};
+               stream_both_ways(R"({"v":[)" + first + repeat(n, "5", separator) + R"(],"b":3})", moved_window_t{},
+                                must_match);
+               std::string map = "{" + first;
+               for (size_t i = 0; i < n; ++i) {
+                  map += (i ? separator : "") + ("\"k" + std::to_string(i)) + "\":1";
+               }
+               stream_both_ways(map + "}", std::map<std::string, int>{}, must_match);
+            }
+         }
+      }
+      expect(different == 0u) << different << " documents read differently through a window";
+   };
+
+   "a value that ends at the window's edge is not the end of the input"_test = [=] {
+      for (size_t n = 490; n < 520; ++n) {
+         stream_both_ways(R"({"x":")" + std::string(n, 'x') + R"(","y":1})", no_members_t{},
+                          [&](auto&&, auto&&, auto&& ec, auto&&) { expect(!ec) << n; });
+      }
+   };
+
+   "an unknown_read method is handed the key it was called for"_test = [=] {
+      for (size_t n = 1; n < 700; n += 5) {
+         stream_both_ways(R"({"first_key":[)" + repeat(n, "7") + R"(],"other":[1],"a":2})", unknown_method_t{},
+                          [&](auto&&, auto&&, auto&& ec, auto&& value) {
+                             expect(!ec);
+                             expect(value.a == 2);
+                             expect(value.seen == std::map<std::string, size_t>{{"first_key", n}, {"other", 1}}) << n;
+                          });
+      }
+   };
+
+   "raw_json keeps all of a value that outruns the window"_test = [=] {
+      for (size_t n = 1; n < 700; n += 5) {
+         const std::string array = "[" + repeat(n, "123") + "]";
+         const std::string object = R"({"k":")" + repeat(n, R"(]}\"{)", " ") + R"("})";
+         for (const std::string& raw : {array, object}) {
+            stream_both_ways(R"({"a":1,"raw":)" + raw + R"(,"b":2})", holds_raw_json_t{},
+                             [&](auto&&, auto&&, auto&& ec, auto&& value) {
+                                expect(!ec) << raw.size();
+                                expect(value.raw.str == raw) << raw.size();
+                                expect(value.a == 1 && value.b == 2) << raw.size();
+                             });
+         }
+      }
+   };
+
+   "a variant tried by trial and error goes back to its start or says it cannot"_test = [=] {
+      using trial_t = std::variant<std::vector<int>, std::vector<double>>;
+      for (size_t n = 1; n < 700; n += 5) {
+         // Only the last element rules out the first alternative.
+         const std::string doc = "[" + repeat(n, "1") + ",2.5]";
+         stream_both_ways(doc, trial_t{}, [&](auto&& whole_ec, auto&& whole, auto&& ec, auto&& value) {
+            expect(!whole_ec);
+            if (doc.size() < 512) {
+               expect(!ec) << doc.size(); // the window holds the whole document
+            }
+            if (ec) {
+               expect(ec == glz::error_code::streaming_unsupported) << doc.size();
+            }
+            else {
+               expect(value == whole) << doc.size();
+            }
+         });
+      }
+   };
+
+   "a file include reads its own file, not the stream's window"_test = [=] {
+      const std::filesystem::path path{temp_file_path("moved_window_include.json")};
+      {
+         std::ofstream file{path};
+         file << R"({"i":4,"v":[1,2,3]})";
+      }
+      for (size_t n = 1; n < 700; n += 5) {
+         const std::string doc = R"({"v":[)" + repeat(n, "5") + R"(],"inc":")" + path.generic_string() + R"(","j":3})";
+         stream_both_ways(doc, includes_midway_t{}, [&](auto&&, auto&&, auto&& ec, auto&& value) {
+            expect(!ec) << n;
+            expect(value.i == 4 && value.j == 3) << n;
+            expect(value.v == std::vector{1, 2, 3}) << n;
+         });
+      }
+      std::filesystem::remove(path);
+   };
+
+   "a context keeps no hold on a stream once its read is over"_test = [=] {
+      glz::streaming_context ctx{};
+      {
+         std::istringstream in{"[" + repeat(400, "5") + "]"};
+         glz::istream_buffer<512> buffer{in};
+         std::vector<int> streamed{};
+         expect(!glz::read<glz::opts{}>(streamed, buffer, ctx));
+         expect(streamed.size() == 400u);
+      }
+      std::vector<int> buffered{};
+      const std::string doc = "[" + repeat(400, "6") + "]";
+      expect(!glz::read<glz::opts{}>(buffered, doc, ctx));
+      expect(buffered == std::vector<int>(400, 6));
+   };
+};
+
 int main() { return 0; }

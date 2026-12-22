@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <span>
 
 #include "glaze/api/std/span.hpp"
@@ -153,6 +154,10 @@ namespace glz
       static_assert(sizeof(decltype(*buffer.data())) == 1);
 
       call_scope scope{ctx};
+
+      // This buffer is not the window of any stream the context carries, whether a streaming read is
+      // under way around this one (a file include) or an earlier one has finished.
+      [[maybe_unused]] const detached_stream_scope<std::remove_reference_t<decltype(ctx)>> detached{ctx};
 
       // A TOML document with no keys is valid, so its reader decides by the type being read.
       if constexpr (Opts.format != NDJSON && Opts.format != TOML) {
@@ -316,7 +321,8 @@ namespace glz
       // Note: During streaming, the buffer may have been refilled multiple times,
       // so we use bytes_consumed() which tracks total consumption
       const char* const window = ctx.stream.data();
-      const size_t final_consumed = static_cast<size_t>(it - window);
+      // Clamped, because an error path can leave `it` past the window's edge.
+      const size_t final_consumed = (std::min)(static_cast<size_t>(it - window), ctx.stream.size());
       consume_buffer(buffer, final_consumed);
 
       // Settle end_reached the same way a buffered read does. StreamingOpts forces null_terminated
