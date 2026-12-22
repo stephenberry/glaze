@@ -899,14 +899,7 @@ namespace glz
                   result += calculate_size<BEVE, std::remove_cvref_t<decltype(key)>>::template no_header_cx<key.size(),
                                                                                                             Opts>();
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   result += calculate_size<BEVE, void>::template op<Opts>(get_member(value, member), offset + result);
                }
@@ -928,14 +921,7 @@ namespace glz
                   result += calculate_size<BEVE, std::remove_cvref_t<decltype(key)>>::template no_header_cx<key.size(),
                                                                                                             Opts>();
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   result += calculate_size<BEVE, void>::template op<Opts>(get_member(value, member), offset + result);
                }

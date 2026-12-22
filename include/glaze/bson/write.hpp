@@ -704,14 +704,7 @@ namespace glz
       {
          using val_t = field_t<T, I>;
 
-         decltype(auto) member = [&]() -> decltype(auto) {
-            if constexpr (reflectable<T>) {
-               return get<I>(t);
-            }
-            else {
-               return get<I>(reflect<T>::values);
-            }
-         }();
+         decltype(auto) member = reflected_element<T, I>(t);
 
          if constexpr (Opts.skip_null_members && null_t<val_t>) {
             if constexpr (always_null_t<val_t>) {
@@ -778,14 +771,7 @@ namespace glz
             else {
                if (bson_detail::should_skip_field_runtime<T, Opts, I>(value, t, ctx)) return;
 
-               decltype(auto) member = [&]() -> decltype(auto) {
-                  if constexpr (reflectable<T>) {
-                     return get<I>(t);
-                  }
-                  else {
-                     return get<I>(reflect<T>::values);
-                  }
-               }();
+               decltype(auto) member = reflected_element<T, I>(t);
 
                static constexpr sv key = reflect<T>::keys[I];
                bson_detail::write_member_element<Opts>(key, get_member(value, member), ctx, b, ix);
