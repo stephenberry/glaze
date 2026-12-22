@@ -415,7 +415,7 @@ A target that cannot hold a document, such as an `int`, a `std::string` or a `st
 
 ## Duplicate Keys
 
-As TOML v1.0.0 requires, a key may be defined only once. Reading a document that repeats one returns `glz::error_code::syntax_error`, and the first value is kept. This covers a repeated line, a repeated dotted key, the same key under a repeated `[table]` header, a repeated key inside an inline table, and any later line that extends a value already written whole, such as `[a]` after `a = { ... }` or `[[arr]]` after `arr = [ ... ]`:
+As TOML v1.0.0 requires, a key or table may be defined only once. Reading a document that repeats one returns `glz::error_code::syntax_error`, and the first value is kept. This covers a repeated line, a repeated dotted key, a repeated `[table]` header, redefining a table created by a dotted key, extending a `[table]` header with dotted keys, a repeated key inside an inline table, and any later line that extends a value already written whole, such as `[a]` after `a = { ... }` or `[[arr]]` after `arr = [ ... ]`:
 
 ```toml
 role = "user"

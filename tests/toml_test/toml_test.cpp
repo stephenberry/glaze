@@ -7706,4 +7706,252 @@ s.k = "new"
    };
 };
 
+namespace toml_3169
+{
+   struct sub_t
+   {
+      int x = 1;
+   };
+
+   struct item_t
+   {
+      int y = 2;
+   };
+
+   struct doc_with_empty_aot
+   {
+      sub_t sub{};
+      std::vector<item_t> filled{{10}};
+      std::vector<item_t> empty_items{};
+   };
+
+   struct nested_empty_aot_outer
+   {
+      doc_with_empty_aot child{};
+   };
+
+   struct quoted_leaf
+   {
+      int val = 3;
+   };
+
+   struct quoted_nested
+   {
+      quoted_leaf inner{};
+   };
+
+   struct quoted_meta_doc
+   {
+      int dotted = 7;
+      quoted_nested spaced{};
+      std::vector<item_t> spaced_arr{{42}};
+      std::vector<item_t> empty_spaced_arr{};
+      std::map<std::string, int> spaced_map{{"k", 1}};
+      int quoted_name = 9;
+   };
+
+   struct dt_holder
+   {
+      std::chrono::system_clock::time_point t{};
+   };
+
+   struct date_holder
+   {
+      std::chrono::year_month_day d{};
+   };
+
+   struct time_holder
+   {
+      std::chrono::hh_mm_ss<std::chrono::milliseconds> t{std::chrono::milliseconds{0}};
+   };
+}
+
+template <>
+struct glz::meta<toml_3169::quoted_leaf>
+{
+   using T = toml_3169::quoted_leaf;
+   static constexpr auto value = object("leaf.val", &T::val);
+};
+
+template <>
+struct glz::meta<toml_3169::quoted_nested>
+{
+   using T = toml_3169::quoted_nested;
+   static constexpr auto value = object("inner.sub", &T::inner);
+};
+
+template <>
+struct glz::meta<toml_3169::quoted_meta_doc>
+{
+   using T = toml_3169::quoted_meta_doc;
+   static constexpr auto value =
+      object("a.b", &T::dotted, "outer key", &T::spaced, "my items", &T::spaced_arr, "empty items",
+             &T::empty_spaced_arr, "map key", &T::spaced_map, "q\"k", &T::quoted_name);
+};
+
+suite toml_3169_tests = [] {
+   "empty array of tables is written before table headers"_test = [] {
+      toml_3169::doc_with_empty_aot doc{};
+      std::string out{};
+      expect(not glz::write_toml(doc, out));
+      const auto pos_empty = out.find("empty_items = []");
+      const auto pos_sub = out.find("[sub]");
+      const auto pos_filled = out.find("[[filled]]");
+      expect(pos_empty != std::string::npos);
+      expect(pos_sub != std::string::npos);
+      expect(pos_filled != std::string::npos);
+      expect(pos_empty < pos_sub);
+      expect(pos_empty < pos_filled);
+
+      toml_3169::doc_with_empty_aot rt{};
+      rt.sub.x = 0;
+      rt.filled.clear();
+      constexpr glz::opts strict_opts{.format = glz::TOML, .error_on_missing_keys = true};
+      const auto ec = glz::read<strict_opts>(rt, out);
+      expect(not ec) << glz::format_error(ec, out);
+      expect(rt.sub.x == 1);
+      expect(rt.filled.size() == 1 && rt.filled[0].y == 10);
+      expect(rt.empty_items.empty());
+
+      // Nested table holding an empty array of tables stays inside its table
+      toml_3169::nested_empty_aot_outer nested{};
+      std::string nested_out{};
+      expect(not glz::write_toml(nested, nested_out));
+      toml_3169::nested_empty_aot_outer nested_rt{};
+      nested_rt.child.sub.x = 0;
+      nested_rt.child.filled.clear();
+      const auto nested_ec = glz::read<strict_opts>(nested_rt, nested_out);
+      expect(not nested_ec) << glz::format_error(nested_ec, nested_out);
+      expect(nested_rt.child.empty_items.empty());
+      expect(nested_rt.child.sub.x == 1);
+      expect(nested_rt.child.filled.size() == 1 && nested_rt.child.filled[0].y == 10);
+   };
+
+   "non-bare glz::meta struct keys are quoted in all TOML positions"_test = [] {
+      toml_3169::quoted_meta_doc doc{};
+      std::string out{};
+      expect(not glz::write_toml(doc, out));
+      expect(out.find("\"a.b\" = 7") != std::string::npos) << out;
+      expect(out.find("\"q\\\"k\" = 9") != std::string::npos) << out;
+      expect(out.find("\"empty items\" = []") != std::string::npos) << out;
+      expect(out.find("\"map key\" = {k = 1}") != std::string::npos) << out;
+      expect(out.find("[\"outer key\"]\n") != std::string::npos) << out;
+      expect(out.find("[\"outer key\".\"inner.sub\"]\n") != std::string::npos) << out;
+      expect(out.find("\"leaf.val\" = 3") != std::string::npos) << out;
+      expect(out.find("[[\"my items\"]]\n") != std::string::npos) << out;
+
+      toml_3169::quoted_meta_doc rt{};
+      rt.dotted = 0;
+      rt.quoted_name = 0;
+      rt.spaced.inner.val = 0;
+      rt.spaced_arr.clear();
+      rt.spaced_map.clear();
+      const auto ec = glz::read_toml(rt, out);
+      expect(not ec) << glz::format_error(ec, out);
+      expect(rt.dotted == 7);
+      expect(rt.quoted_name == 9);
+      expect(rt.spaced.inner.val == 3);
+      expect(rt.spaced_arr.size() == 1 && rt.spaced_arr[0].y == 42);
+      expect(rt.empty_spaced_arr.empty());
+      expect(rt.spaced_map.size() == 1 && rt.spaced_map.at("k") == 1);
+
+      // Inline table serialization also quotes non-bare meta keys
+      std::map<std::string, toml_3169::quoted_leaf> inlined{{"entry", toml_3169::quoted_leaf{11}}};
+      std::string inline_out{};
+      expect(not glz::write_toml(inlined, inline_out));
+      expect(inline_out == R"(entry = {"leaf.val" = 11})") << inline_out;
+      std::map<std::string, toml_3169::quoted_leaf> inline_rt{};
+      expect(not glz::read_toml(inline_rt, inline_out));
+      expect(inline_rt.at("entry").val == 11);
+   };
+
+   "year_month_day writer rejects years outside 0000..9999"_test = [] {
+      using namespace std::chrono;
+      for (const int yr : {-1, -100, 10000, 12345}) {
+         const year_month_day bad{year{yr}, month{1}, day{15}};
+         std::string out{};
+         expect(glz::write_toml(bad, out).ec == glz::error_code::constraint_violated) << yr;
+      }
+
+      for (const auto& [ymd, expected] : {
+              std::pair{year_month_day{year{0}, month{1}, day{1}}, std::string{"0000-01-01"}},
+              std::pair{year_month_day{year{9999}, month{12}, day{31}}, std::string{"9999-12-31"}},
+           }) {
+         std::string out{};
+         expect(not glz::write_toml(ymd, out));
+         expect(out == expected) << out;
+      }
+   };
+
+   "struct table redefinitions are rejected"_test = [] {
+      for (const std::string input : {
+              "[a]\nz = 1\n[a]\n",
+              "[a]\nz = 1\n[a]\nb.x = 2\n",
+              "[a]\nz = 1\n[a.b]\nx = 1\n[a]\n",
+              "a.z = 1\n[a]\nb.x = 2\n",
+              "[a]\nb.x = 1\n[a.b]\ny = 2\n",
+              "[a.b]\nx = 1\n[a]\nb.y = 2\n",
+              "[opt]\nx = 1\n[opt]\ny = 2\n",
+              "[[arr]]\nx = 1\n[arr]\n",
+              "[a]\n[[a]]\n",
+           }) {
+         duplicate_key_doc doc{};
+         expect(glz::read_toml(doc, input).ec == glz::error_code::syntax_error) << input;
+      }
+
+      {
+         duplicate_key_wide_holder holder{};
+         const std::string input = "[w]\nm69 = 1\n[w]\nm68 = 2\n";
+         expect(glz::read_toml(holder, input).ec == glz::error_code::syntax_error);
+      }
+   };
+
+   "malformed TOML datetime, date, and time values are rejected"_test = [] {
+      for (const std::string input : {
+              "t = 2024-01-01T00:00:00.Z\n",
+              "t = 2024-01-01T00:00:00.\n",
+              "t = 2024-01-01T00:00.5Z\n",
+              "t = 2024-01-01T00:00:00+07\n",
+              "t = 2024-01-01T00:00:00+0700\n",
+              "t = 2024-01-01T00:00:00-05\n",
+              "t = 2024-01-01T00:00:00-0500\n",
+              "t = 2024-01-01T00:00:00+07:99\n",
+              "t = 2024-01-01T00:00:00Z1\n",
+              "t = 2024-01-01T00:00:00+07:00:00\n",
+              "t = 2024-01-01T00:00:00+07:0\n",
+           }) {
+         toml_3169::dt_holder doc{};
+         expect(glz::read_toml(doc, input).ec == glz::error_code::parse_error) << input;
+      }
+
+      for (const std::string input : {
+              "t = 2024-01-01T00:00:00Z # trailing comment\n",
+              "t = 2024-01-01 00:00:00+05:30   # trailing comment\n",
+              "t = 2024-01-01T00:00Z\n",
+           }) {
+         toml_3169::dt_holder doc{};
+         const auto ec = glz::read_toml(doc, input);
+         expect(not ec) << input << glz::format_error(ec, input);
+      }
+
+      for (const std::string input : {
+              "d = 2024-01-01-99\n",
+              "d = 2024-01-0199\n",
+           }) {
+         toml_3169::date_holder doc{};
+         expect(glz::read_toml(doc, input).ec == glz::error_code::parse_error) << input;
+      }
+
+      for (const std::string input : {
+              "t = 12:34:56.\n",
+              "t = 12:34.5\n",
+              "t = 12:34:56.1.2\n",
+              "t = 12:34:56:78\n",
+           }) {
+         toml_3169::time_holder doc{};
+         expect(glz::read_toml(doc, input).ec == glz::error_code::parse_error) << input;
+      }
+   };
+};
+
 int main() { return 0; }
