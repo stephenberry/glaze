@@ -290,6 +290,15 @@ namespace glz
 
       void bloom_clear() const noexcept { std::memset(index_->bloom, 0, bloom_bytes); }
 
+      // Record a key appended outside the indexed insert paths. try_bloom_insert reads a key the
+      // filter does not hold as certainly new, so for as long as index_ is allocated the filter
+      // has to hold every key in data_. Erasing down into the linear range leaves the filter in
+      // place, and the inserts taken from there never reach bloom_set on their own.
+      void bloom_record(std::string_view key) const noexcept
+      {
+         if (index_) bloom_set(hash_key(key));
+      }
+
       // --- Index memory management ---
 
       hash_index_entry* index_entries() const noexcept
@@ -493,6 +502,7 @@ namespace glz
             auto it = linear_find(key);
             if (it != end()) return it->second;
             append_fn();
+            bloom_record(data_[size_ - 1].first);
             return data_[size_ - 1].second;
          }
 
@@ -706,6 +716,7 @@ namespace glz
             auto it = linear_find(value.first);
             if (it != end()) return {it, false};
             push_back_impl(value);
+            bloom_record(data_[size_ - 1].first);
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(value.first);
@@ -721,6 +732,7 @@ namespace glz
             auto it = linear_find(value.first);
             if (it != end()) return {it, false};
             push_back_impl(std::move(value));
+            bloom_record(data_[size_ - 1].first);
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(value.first);
@@ -754,6 +766,7 @@ namespace glz
             auto it = linear_find(key);
             if (it != end()) return {it, false};
             emplace_back_kv(std::forward<K>(key), std::forward<Args>(args)...);
+            bloom_record(data_[size_ - 1].first);
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(key);
@@ -788,6 +801,7 @@ namespace glz
                return {it, false};
             }
             emplace_back_kv(key, std::forward<M>(obj));
+            bloom_record(data_[size_ - 1].first);
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(key);
@@ -825,6 +839,7 @@ namespace glz
                return {it, false};
             }
             emplace_back_kv(std::move(key), std::forward<M>(obj));
+            bloom_record(data_[size_ - 1].first);
             return {data_ + size_ - 1, true};
          }
          const uint32_t h = hash_key(key);
