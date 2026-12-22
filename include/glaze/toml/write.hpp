@@ -97,6 +97,30 @@ namespace glz
       ++ix;
    }
 
+   template <bool IsBare, class B>
+   GLZ_ALWAYS_INLINE void write_toml_struct_key(const sv key, is_context auto&& ctx, B&& b, auto& ix) noexcept
+   {
+      if constexpr (IsBare) {
+         std::memcpy(&b[ix], key.data(), key.size());
+         ix += key.size();
+      }
+      else {
+         write_toml_key(key, ctx, b, ix);
+      }
+   }
+
+   // Append a TOML key to a dotted table path.
+   inline void append_toml_key(std::string& out, const sv key, is_context auto&& ctx)
+   {
+      if (toml_key_is_bare(key)) {
+         out.append(key);
+         return;
+      }
+      size_t ix = out.size();
+      write_toml_key(key, ctx, out, ix);
+      out.resize(ix);
+   }
+
    template <>
    struct serialize<TOML>
    {
@@ -299,32 +323,11 @@ namespace glz
       template <auto Opts, class B>
       static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix) noexcept
       {
-         using namespace std::chrono;
-
-         const int yr = static_cast<int>(value.year());
-         const unsigned mo = static_cast<unsigned>(value.month());
-         const unsigned dy = static_cast<unsigned>(value.day());
-
-         // YYYY-MM-DD = 10 chars
-         constexpr size_t max_size = 10;
-         if (!ensure_space(ctx, b, ix + max_size + write_padding_bytes)) [[unlikely]] {
+         if (!ensure_space(ctx, b, ix + chrono_detail::iso_date_max_size + write_padding_bytes)) [[unlikely]] {
             return;
          }
-
-         // Helper to write N-digit zero-padded number
-         auto write_digits = [&]<size_t N>(uint64_t val) {
-            for (size_t i = N; i > 0; --i) {
-               b[ix + i - 1] = static_cast<char>('0' + val % 10);
-               val /= 10;
-            }
-            ix += N;
-         };
-
-         write_digits.template operator()<4>(static_cast<uint64_t>(yr));
-         b[ix++] = '-';
-         write_digits.template operator()<2>(mo);
-         b[ix++] = '-';
-         write_digits.template operator()<2>(dy);
+         chrono_detail::write_iso_date<false>(static_cast<int>(value.year()), static_cast<unsigned>(value.month()),
+                                              static_cast<unsigned>(value.day()), ctx, b, ix);
       }
    };
 
@@ -885,6 +888,7 @@ namespace glz
             }
 
             static constexpr auto key = glz::get<I>(reflect<Type>::keys);
+            static constexpr bool is_bare = toml_key_is_bare(key);
             static constexpr auto padding = key.size() + 16;
             if (!ensure_space(ctx, b, ix + padding)) [[unlikely]] {
                return;
@@ -897,8 +901,12 @@ namespace glz
                first = false;
             }
 
-            std::memcpy(&b[ix], key.data(), key.size());
-            ix += key.size();
+            write_toml_struct_key<is_bare>(key, ctx, b, ix);
+            if constexpr (!is_bare) {
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
+            }
             dump(" = ", b, ix);
 
             // Write the value through the inline dispatcher so nested structs, maps,
@@ -1141,8 +1149,13 @@ namespace glz
             first = false;
          }
          static constexpr auto key = glz::get<I>(reflect<T>::keys);
-         std::memcpy(&b[ix], key.data(), key.size());
-         ix += key.size();
+         static constexpr bool is_bare = toml_key_is_bare(key);
+         write_toml_struct_key<is_bare>(key, ctx, b, ix);
+         if constexpr (!is_bare) {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+         }
 
          std::memcpy(&b[ix], " = ", 3);
          ix += 3;
@@ -1153,6 +1166,32 @@ namespace glz
          else {
             write_inline_value<Options>(get_member(value, get<I>(reflect<T>::values)), ctx, b, ix);
          }
+      };
+
+      // Helper lambda to write an empty array of tables in Pass 1 so it stays inside the
+      // current table instead of landing inside a preceding [table] or [[array]] section.
+      auto write_empty_array_field = [&]<size_t I>() {
+         if (!ensure_space(ctx, b, ix + padding + 5)) [[unlikely]] {
+            return;
+         }
+
+         if (!first) {
+            std::memcpy(&b[ix], "\n", 1);
+            ++ix;
+         }
+         else {
+            first = false;
+         }
+         static constexpr auto key = glz::get<I>(reflect<T>::keys);
+         static constexpr bool is_bare = toml_key_is_bare(key);
+         write_toml_struct_key<is_bare>(key, ctx, b, ix);
+         if constexpr (!is_bare) {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+         }
+         std::memcpy(&b[ix], " = []", 5);
+         ix += 5;
       };
 
       // Helper lambda to write a map field as an inline table: key = {subkey = value, ...}
@@ -1171,8 +1210,13 @@ namespace glz
             first = false;
          }
          static constexpr auto key = glz::get<I>(reflect<T>::keys);
-         std::memcpy(&b[ix], key.data(), key.size());
-         ix += key.size();
+         static constexpr bool is_bare = toml_key_is_bare(key);
+         write_toml_struct_key<is_bare>(key, ctx, b, ix);
+         if constexpr (!is_bare) {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+         }
          std::memcpy(&b[ix], " = ", 3);
          ix += 3;
 
@@ -1186,7 +1230,21 @@ namespace glz
 
       // Helper lambda to write a nested table [table] - not used when inside array-of-tables context
       auto write_table_field = [&]<size_t I>() {
-         if (!ensure_space(ctx, b, ix + padding)) [[unlikely]] {
+         static constexpr auto key = glz::get<I>(reflect<T>::keys);
+
+         // Build new path prefix for header and nested content, quoting non-bare keys
+         std::string new_prefix;
+         if (path_prefix.empty()) {
+            new_prefix.reserve(key.size());
+         }
+         else {
+            new_prefix.reserve(path_prefix.size() + 1 + key.size());
+            new_prefix.append(path_prefix.data(), path_prefix.size());
+            new_prefix += '.';
+         }
+         append_toml_key(new_prefix, key, ctx);
+
+         if (!ensure_space(ctx, b, ix + new_prefix.size() + 4 + write_padding_bytes)) [[unlikely]] {
             return;
          }
 
@@ -1197,36 +1255,14 @@ namespace glz
          else {
             first = false;
          }
-         static constexpr auto key = glz::get<I>(reflect<T>::keys);
 
-         // Write [path_prefix.key] or [key] if no prefix
+         // Write [new_prefix]\n
          std::memcpy(&b[ix], "[", 1);
          ++ix;
-         if (!path_prefix.empty()) {
-            if (!ensure_space(ctx, b, ix + path_prefix.size() + 1)) [[unlikely]] {
-               return;
-            }
-            std::memcpy(&b[ix], path_prefix.data(), path_prefix.size());
-            ix += path_prefix.size();
-            std::memcpy(&b[ix], ".", 1);
-            ++ix;
-         }
-         std::memcpy(&b[ix], key.data(), key.size());
-         ix += key.size();
+         std::memcpy(&b[ix], new_prefix.data(), new_prefix.size());
+         ix += new_prefix.size();
          std::memcpy(&b[ix], "]\n", 2);
          ix += 2;
-
-         // Build new path prefix for nested content
-         std::string new_prefix;
-         if (path_prefix.empty()) {
-            new_prefix = std::string(key);
-         }
-         else {
-            new_prefix.reserve(path_prefix.size() + 1 + key.size());
-            new_prefix = path_prefix;
-            new_prefix += '.';
-            new_prefix += key;
-         }
 
          // Serialize the nested object with the new path, looking through any transparent write
          // wrapper (mimic glaze_value_t / glz::custom getter) so the unwrapped object is what
@@ -1267,45 +1303,31 @@ namespace glz
             }
          }();
 
-         static constexpr auto key = glz::get<I>(reflect<T>::keys);
-
          if (empty_range(arr)) {
-            // Empty array - write as inline empty array
-            if (!ensure_space(ctx, b, ix + padding + 5)) [[unlikely]] {
-               return;
-            }
-            if (!first) {
-               std::memcpy(&b[ix], "\n", 1);
-               ++ix;
-            }
-            else {
-               first = false;
-            }
-            std::memcpy(&b[ix], key.data(), key.size());
-            ix += key.size();
-            std::memcpy(&b[ix], " = []", 5);
-            ix += 5;
+            // Already written as `key = []` in Pass 1.
             return;
          }
 
-         // Build the full path for array-of-tables header
+         static constexpr auto key = glz::get<I>(reflect<T>::keys);
+
+         // Build the full path for array-of-tables header, quoting non-bare keys
          std::string full_path;
          if (path_prefix.empty()) {
-            full_path = std::string(key);
+            full_path.reserve(key.size());
          }
          else {
             full_path.reserve(path_prefix.size() + 1 + key.size());
-            full_path = path_prefix;
+            full_path.append(path_prefix.data(), path_prefix.size());
             full_path += '.';
-            full_path += key;
          }
+         append_toml_key(full_path, key, ctx);
 
          for (auto&& element : arr) {
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
 
-            if (!ensure_space(ctx, b, ix + padding + full_path.size() + 6)) [[unlikely]] {
+            if (!ensure_space(ctx, b, ix + full_path.size() + 6 + write_padding_bytes)) [[unlikely]] {
                return;
             }
 
@@ -1344,7 +1366,9 @@ namespace glz
       constexpr bool inline_mode = use_inline_arrays<Options>();
 
       // PASS 1: Write all scalar fields first (TOML spec conformance)
-      // In inline_mode, arrays of objects are treated as scalars (written inline)
+      // In inline_mode, arrays of objects are treated as scalars (written inline).
+      // Empty arrays of objects are also written here as `key = []` so they stay in
+      // the current table rather than falling under a preceding [table] header.
       for_each<N>([&]<size_t I>() {
          if (bool(ctx.error)) [[unlikely]] {
             return;
@@ -1371,12 +1395,26 @@ namespace glz
             constexpr bool is_object =
                glaze_object_t<resolve_write_type_t<val_t>> || reflectable<resolve_write_type_t<val_t>>;
             constexpr bool is_map = writable_map_t<val_t>;
-            constexpr bool is_scalar = !is_object && !is_map && (!is_array_of_objects_v<val_t> || inline_mode);
+            constexpr bool is_aot = !is_object && !is_map && is_array_of_objects_v<val_t> && !inline_mode;
+            constexpr bool is_scalar = !is_object && !is_map && !is_aot;
             if constexpr (is_map) {
                write_inline_map_field.template operator()<I>();
             }
             else if constexpr (is_scalar) {
                write_scalar_field.template operator()<I>();
+            }
+            else if constexpr (is_aot) {
+               decltype(auto) arr = [&]() -> decltype(auto) {
+                  if constexpr (reflectable<T>) {
+                     return get_member(value, get<I>(t));
+                  }
+                  else {
+                     return get_member(value, get<I>(reflect<T>::values));
+                  }
+               }();
+               if (empty_range(arr)) {
+                  write_empty_array_field.template operator()<I>();
+               }
             }
          }
       });

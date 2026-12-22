@@ -1189,11 +1189,11 @@ namespace glz
             return val;
          };
 
-         // Consume datetime characters (digits, -, :, T, space, ., Z, +)
+         // Consume datetime characters (digits, -, :, T, ., Z, +, and space only at time-delim)
          while (it != end) {
             const char c = *it;
-            if ((c >= '0' && c <= '9') || c == '-' || c == ':' || c == 'T' || c == 't' || c == ' ' || c == '.' ||
-                c == 'Z' || c == 'z' || c == '+') {
+            if ((c >= '0' && c <= '9') || c == '-' || c == ':' || c == 'T' || c == 't' || c == '.' || c == 'Z' ||
+                c == 'z' || c == '+' || (c == ' ' && static_cast<size_t>(it - start) == 10)) {
                ++it;
             }
             else {
@@ -1233,6 +1233,7 @@ namespace glz
 
          // Parse optional seconds
          size_t pos = 16;
+         bool has_seconds = false;
          int sc = 0;
          if (pos < n && s[pos] == ':') {
             ++pos;
@@ -1246,11 +1247,12 @@ namespace glz
                return;
             }
             pos += 2;
+            has_seconds = true;
          }
 
-         // Parse optional fractional seconds
+         // Parse optional fractional seconds (only after seconds, requires at least one digit)
          int64_t subsec_nanos = 0;
-         if (pos < n && s[pos] == '.') {
+         if (has_seconds && pos < n && s[pos] == '.') {
             ++pos;
             int64_t frac = 0;
             int digits = 0;
@@ -1261,43 +1263,44 @@ namespace glz
                }
                ++pos;
             }
+            if (digits == 0) [[unlikely]] {
+               ctx.error = error_code::parse_error;
+               return;
+            }
             // Scale to nanoseconds
             static constexpr int64_t scale[] = {1000000000, 100000000, 10000000, 1000000, 100000,
                                                 10000,      1000,      100,      10,      1};
-            if (digits > 0 && digits <= 9) {
-               subsec_nanos = frac * scale[digits];
-            }
+            subsec_nanos = frac * scale[digits];
          }
 
          // Parse timezone: Z or +HH:MM or -HH:MM (defaults to UTC if missing - local datetime)
          int tz_offset_seconds = 0;
          if (pos < n) {
             if (s[pos] == 'Z' || s[pos] == 'z') {
-               // UTC - no adjustment needed
+               ++pos;
             }
             else if (s[pos] == '+' || s[pos] == '-') {
                const int utc_adjustment = (s[pos] == '+') ? -1 : 1;
                ++pos;
-               if (pos + 2 > n) [[unlikely]] {
+               // TOML / RFC 3339 time-numoffset requires exact +-HH:MM
+               if (pos + 5 > n || s[pos + 2] != ':') [[unlikely]] {
                   ctx.error = error_code::parse_error;
                   return;
                }
                const int tz_hour = parse_digits(s + pos, 2);
-               if (tz_hour < 0 || tz_hour > 23) [[unlikely]] {
+               const int tz_min = parse_digits(s + pos + 3, 2);
+               if (tz_hour < 0 || tz_hour > 23 || tz_min < 0 || tz_min > 59) [[unlikely]] {
                   ctx.error = error_code::parse_error;
                   return;
                }
-               pos += 2;
-               int tz_min = 0;
-               if (pos < n && s[pos] == ':') ++pos;
-               if (pos + 2 <= n) {
-                  const int m = parse_digits(s + pos, 2);
-                  if (m >= 0 && m <= 59) {
-                     tz_min = m;
-                  }
-               }
+               pos += 5;
                tz_offset_seconds = utc_adjustment * (tz_hour * 3600 + tz_min * 60);
             }
+         }
+
+         if (pos != n) [[unlikely]] {
+            ctx.error = error_code::parse_error;
+            return;
          }
 
          // Construct time_point using std::chrono calendar types
@@ -1332,17 +1335,6 @@ namespace glz
             return;
          }
 
-         // Helper to parse N digits
-         auto parse_digits = [](const auto* s, size_t count) -> int {
-            int val = 0;
-            for (size_t i = 0; i < count; ++i) {
-               const char c = s[i];
-               if (c < '0' || c > '9') return -1;
-               val = val * 10 + (c - '0');
-            }
-            return val;
-         };
-
          const auto start = it;
 
          // Consume date characters (digits and -)
@@ -1357,36 +1349,7 @@ namespace glz
          }
 
          const auto n = static_cast<size_t>(it - start);
-
-         // Minimum: YYYY-MM-DD = 10 chars
-         if (n < 10) [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
-
-         const char* s = &(*start);
-
-         const int yr = parse_digits(s, 4);
-         const int mo = parse_digits(s + 5, 2);
-         const int dy = parse_digits(s + 8, 2);
-
-         if (yr < 0 || mo < 0 || dy < 0 || s[4] != '-' || s[7] != '-') [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
-
-         if (mo < 1 || mo > 12 || dy < 1 || dy > 31) [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
-
-         using namespace std::chrono;
-         value = year_month_day{year{yr}, month{static_cast<unsigned>(mo)}, day{static_cast<unsigned>(dy)}};
-
-         if (!value.ok()) [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
+         chrono_detail::parse_ymd(sv{&(*start), n}, value, ctx.error);
       }
    };
 
@@ -1457,6 +1420,7 @@ namespace glz
 
          // Parse optional seconds
          size_t pos = 5;
+         bool has_seconds = false;
          int sc = 0;
          if (pos < n && s[pos] == ':') {
             ++pos;
@@ -1470,11 +1434,12 @@ namespace glz
                return;
             }
             pos += 2;
+            has_seconds = true;
          }
 
-         // Parse optional fractional seconds
+         // Parse optional fractional seconds (only after seconds, requires at least one digit)
          int64_t subsec_nanos = 0;
-         if (pos < n && s[pos] == '.') {
+         if (has_seconds && pos < n && s[pos] == '.') {
             ++pos;
             int64_t frac = 0;
             int digits = 0;
@@ -1485,11 +1450,18 @@ namespace glz
                }
                ++pos;
             }
+            if (digits == 0) [[unlikely]] {
+               ctx.error = error_code::parse_error;
+               return;
+            }
             static constexpr int64_t scale[] = {1000000000, 100000000, 10000000, 1000000, 100000,
                                                 10000,      1000,      100,      10,      1};
-            if (digits > 0 && digits <= 9) {
-               subsec_nanos = frac * scale[digits];
-            }
+            subsec_nanos = frac * scale[digits];
+         }
+
+         if (pos != n) [[unlikely]] {
+            ctx.error = error_code::parse_error;
+            return;
          }
 
          using namespace std::chrono;
@@ -1682,41 +1654,11 @@ namespace glz
       // the array holding one per element. error_on_missing_keys is then resolved by walking the
       // tree once the document has been parsed.
       //
-      // The same spread is why a key defined twice (TOML v1.0.0, "Keys") cannot be caught within one
-      // table body: "[a]" may name a key a second time sections after the first, or a dotted key may
-      // reach into a table already written whole with "=". The record is therefore kept for every
-      // read, whether or not error_on_missing_keys is set, and value_assigned marks the members a
-      // "key = value" line wrote outright.
-
-      // One flag per reflected member, held inline for the first 64 so that a record for a typical
-      // struct makes no allocation of its own.
-      struct member_flags
-      {
-         uint64_t low{};
-         std::vector<bool> high{};
-
-         explicit member_flags(const size_t member_count)
-         {
-            if (member_count > 64) {
-               high.resize(member_count - 64);
-            }
-         }
-
-         bool operator[](const size_t index) const
-         {
-            return index < 64 ? ((low >> index) & 1) != 0 : bool(high[index - 64]);
-         }
-
-         void set(const size_t index)
-         {
-            if (index < 64) {
-               low |= uint64_t{1} << index;
-            }
-            else {
-               high[index - 64] = true;
-            }
-         }
-      };
+      // The same spread is why a key or table defined twice (TOML v1.0.0, "Keys" and "Table")
+      // cannot be caught within one table body: "[a]" may repeat or name a key a second time
+      // sections after the first, or a dotted key may reach into a table already written whole
+      // or defined by a "[table]" header. The record is therefore kept for every read, whether
+      // or not error_on_missing_keys is set, and tracks how each member was defined.
 
       struct key_assignment_record;
 
@@ -1830,9 +1772,19 @@ namespace glz
 
       struct key_assignment_record
       {
+         enum class defined_by : uint8_t {
+            none,
+            value, // "key = value", closed to everything further
+            implicit_table, // intermediate segment of a deeper [header] or [[array]]; may still get [header]
+            header_table, // defined by [table]; closed to another [table] and to dotted-key extension
+            dotted_table, // defined via dotted key; closed to [table], open to more dotted keys and deeper headers
+            table_array // defined by [[array]]; open to further [[array]] and deeper headers
+         };
+
+         static constexpr size_t inline_capacity = 64;
          size_t member_count{}; // reflected members of the struct this node mirrors
-         member_flags assigned; // members the document named
-         member_flags value_assigned; // members written as a whole by "key = value"
+         std::array<defined_by, inline_capacity> inline_states{};
+         std::vector<defined_by> overflow_states{};
          // Keyed by member index, or by element index on the node standing in for an array of
          // tables. A vector rather than a map: a document names a handful of keys per struct.
          std::vector<std::pair<size_t, std::unique_ptr<key_assignment_record>>> children{};
@@ -1850,26 +1802,78 @@ namespace glz
             return *map_key_record;
          }
 
-         explicit key_assignment_record(const size_t member_count)
-            : member_count(member_count), assigned(member_count), value_assigned(member_count)
-         {}
+         explicit key_assignment_record(const size_t member_count) : member_count(member_count)
+         {
+            if (member_count > inline_capacity) {
+               overflow_states.resize(member_count - inline_capacity, defined_by::none);
+            }
+         }
 
-         // Records that a document line reaches member `index`, and whether that line is a
-         // "key = value" naming it. Returns false when TOML forbids the line: a value for a key the
-         // document already defined, or any line reaching into a member already written whole.
-         bool define(const size_t index, const bool by_value)
+         defined_by state_at(const size_t index) const
+         {
+            return index < inline_capacity ? inline_states[index] : overflow_states[index - inline_capacity];
+         }
+
+         void set_state(const size_t index, const defined_by s)
+         {
+            if (index < inline_capacity) {
+               inline_states[index] = s;
+            }
+            else {
+               overflow_states[index - inline_capacity] = s;
+            }
+         }
+
+         bool is_assigned(const size_t index) const
+         {
+            return index < member_count && state_at(index) != defined_by::none;
+         }
+
+         // Records how a document line or header defines or traverses member `index`, enforcing the
+         // same TOML key and table redefinition rules as toml_map_keys.
+         bool define(const size_t index, const defined_by how)
          {
             if (index >= member_count) {
                return true;
             }
-            if (value_assigned[index] || (by_value && assigned[index])) {
-               return false;
+            const auto cur = state_at(index);
+            switch (how) {
+            case defined_by::value:
+               if (cur != defined_by::none) {
+                  return false;
+               }
+               set_state(index, defined_by::value);
+               return true;
+            case defined_by::header_table:
+               if (cur != defined_by::none && cur != defined_by::implicit_table) {
+                  return false;
+               }
+               set_state(index, defined_by::header_table);
+               return true;
+            case defined_by::implicit_table:
+               if (cur == defined_by::value) {
+                  return false;
+               }
+               if (cur == defined_by::none) {
+                  set_state(index, defined_by::implicit_table);
+               }
+               return true;
+            case defined_by::dotted_table:
+               if (cur != defined_by::none && cur != defined_by::implicit_table && cur != defined_by::dotted_table) {
+                  return false;
+               }
+               set_state(index, defined_by::dotted_table);
+               return true;
+            case defined_by::table_array:
+               if (cur != defined_by::none && cur != defined_by::table_array) {
+                  return false;
+               }
+               set_state(index, defined_by::table_array);
+               return true;
+            case defined_by::none:
+               return true;
             }
-            assigned.set(index);
-            if (by_value) {
-               value_assigned.set(index);
-            }
-            return true;
+            return false;
          }
 
          key_assignment_record* child(const size_t key, const size_t member_count)
@@ -2368,9 +2372,18 @@ namespace glz
          if (key_matches) [[likely]] {
             // Naming a key assigns it, whether the document stops here or reaches through it
             // into a deeper table.
-            if (node && not node->define(index, by_value && path.size() == 1)) [[unlikely]] {
-               ctx.error = error_code::syntax_error; // TOML: a key may be defined only once
-               return false;
+            if (node) {
+               using defined_by = detail::key_assignment_record::defined_by;
+               const auto how = [&]() {
+                  if (path.size() == 1) {
+                     return by_value ? defined_by::value : defined_by::header_table;
+                  }
+                  return by_value ? defined_by::dotted_table : defined_by::implicit_table;
+               }();
+               if (not node->define(index, how)) [[unlikely]] {
+                  ctx.error = error_code::syntax_error; // TOML: a key or table may be defined only once
+                  return false;
+               }
             }
             visit<N>(
                [&]<size_t I>() {
@@ -2492,9 +2505,13 @@ namespace glz
 
          if (key_matches) [[likely]] {
             // A header cannot reach into a member written whole, such as a static array "a = [...]"
-            if (node && not node->define(index, false)) [[unlikely]] {
-               ctx.error = error_code::syntax_error;
-               return false;
+            if (node) {
+               using defined_by = detail::key_assignment_record::defined_by;
+               const auto how = (path.size() == 1) ? defined_by::table_array : defined_by::implicit_table;
+               if (not node->define(index, how)) [[unlikely]] {
+                  ctx.error = error_code::syntax_error;
+                  return false;
+               }
             }
             bool success = false;
             visit<N>(
@@ -3186,7 +3203,7 @@ namespace glz
 
          static constexpr auto required = required_fields<U, Opts>();
          for (size_t i = 0; i < N; ++i) {
-            if (required[i] && not(i < node.member_count && node.assigned[i])) {
+            if (required[i] && not node.is_assigned(i)) {
                ctx.custom_error_message = reflect<U>::keys[i];
                ctx.error = error_code::missing_key;
                return;
