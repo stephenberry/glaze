@@ -815,7 +815,17 @@ namespace glz
       const auto n = size_t(end - it);
       if (n > 0) [[likely]] {
          const auto truncated = n > buffer_length;
-         std::memcpy(data.data(), it, truncated ? buffer_length : n);
+         if (n >= buffer_length) [[likely]] {
+            // Copied in 8-byte pieces to stay inline: Clang merges two whole memcpy calls into one of
+            // variable size, which is a library call for every integer.
+            static_assert(buffer_length % 8 == 0);
+            for (size_t i = 0; i < buffer_length; i += 8) {
+               std::memcpy(data.data() + i, it + i, 8);
+            }
+         }
+         else {
+            std::memcpy(data.data(), it, n);
+         }
 
          const auto start = data.data();
          const auto* c = start;
