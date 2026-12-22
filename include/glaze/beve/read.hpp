@@ -1751,7 +1751,8 @@ namespace glz
    // Zero-copy specialization for std::span<const T> with numeric typed arrays.
    // Instead of copying data, the span is set to point directly into the BEVE buffer.
    // The buffer must outlive the span.
-   // For multi-byte types: requires an aligned typed array and little-endian host.
+   // For multi-byte types: requires an aligned typed array, a buffer whose start is aligned for T, and a
+   // little-endian host.
    // For single-byte types: accepts standard typed arrays on any endianness.
    template <class T, size_t Extent>
       requires(std::is_const_v<T> && beve_num_array_t<std::remove_const_t<T>>)
@@ -1884,7 +1885,8 @@ namespace glz
 
    // Zero-copy specialization for std::span<const std::complex<X>>: the span points directly at the interleaved
    // components in the BEVE buffer, which must outlive it.
-   // For multi-byte components: requires an aligned complex array (sub-type 2) and a little-endian host.
+   // For multi-byte components: requires an aligned complex array (sub-type 2), a buffer whose start is aligned
+   // for X, and a little-endian host.
    // For single-byte components: no alignment is needed, so either complex array sub-type is accepted.
    template <class T, size_t Extent>
       requires(std::is_const_v<T> && complex_t<std::remove_const_t<T>>)

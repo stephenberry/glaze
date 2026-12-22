@@ -370,6 +370,12 @@ glz::read<glz::opts{.format = glz::BEVE}>(view, buffer);
 > [!IMPORTANT]
 > The buffer must outlive the span. The span points into the buffer's memory.
 
+> [!IMPORTANT]
+> The buffer must start at an address aligned for `T`, because the writer pads each array relative to the start of the message. If the data is not aligned, the read returns `error_code::constraint_violated`.
+>
+> - `std::vector<char>` storage is aligned for every numeric type. The contents of a short `std::string` may not be, since libc++ can store them at an odd address inside the string object.
+> - A message inside a larger buffer, such as a network frame, must sit at an aligned address or be copied out before it is read.
+
 ### Zero-Copy Struct Members
 
 Structs can contain `std::span<const T>` members alongside owning types. Write with owning containers, read back with spans:
