@@ -3566,60 +3566,64 @@ suite beve_3158_tests = [] {
       }
    };
 
-   "zero-copy span rejects unaligned buffer bases"_test = [] {
-      struct aligned_beve_opts : glz::opts
-      {
-         bool aligned_arrays = true;
+   // Zero-copy spans of multi-byte types require a little-endian host, because they alias the little-endian
+   // wire bytes directly.
+   if constexpr (std::endian::native == std::endian::little) {
+      "zero-copy span rejects unaligned buffer bases"_test = [] {
+         struct aligned_beve_opts : glz::opts
+         {
+            bool aligned_arrays = true;
+         };
+         constexpr aligned_beve_opts aligned_opts{{.format = glz::BEVE}};
+
+         {
+            std::vector<uint64_t> data{1, 2, 3, 4};
+            std::string buf{};
+            expect(not glz::write<aligned_opts>(data, buf));
+
+            // Aligned buffer succeeds (dynamic and fixed extent)
+            std::vector<char> aligned_storage(buf.size());
+            std::memcpy(aligned_storage.data(), buf.data(), buf.size());
+            std::span<const uint64_t> ok_dyn{};
+            expect(not glz::read_beve(ok_dyn, aligned_storage));
+            expect(ok_dyn.size() == 4 && ok_dyn[3] == 4);
+
+            std::span<const uint64_t, 4> ok_fix{data.data(), 4};
+            expect(not glz::read_beve(ok_fix, aligned_storage));
+            expect(ok_fix[0] == 1 && ok_fix[3] == 4);
+
+            // Shifted by 1 byte breaks uint64_t alignment and must error instead of UB
+            std::vector<char> shifted(buf.size() + 1);
+            std::memcpy(shifted.data() + 1, buf.data(), buf.size());
+            std::string_view unaligned_view{shifted.data() + 1, buf.size()};
+            std::span<const uint64_t> bad_sp{};
+            expect(glz::read_beve(bad_sp, unaligned_view).ec == glz::error_code::constraint_violated);
+         }
+
+         {
+            std::vector<std::complex<double>> data{{1.0, 2.0}, {3.0, 4.0}};
+            std::string buf{};
+            expect(not glz::write<aligned_opts>(data, buf));
+
+            std::vector<char> shifted(buf.size() + 1);
+            std::memcpy(shifted.data() + 1, buf.data(), buf.size());
+            std::string_view unaligned_view{shifted.data() + 1, buf.size()};
+            std::span<const std::complex<double>> bad_sp{};
+            expect(glz::read_beve(bad_sp, unaligned_view).ec == glz::error_code::constraint_violated);
+         }
+
+         {
+            // Empty aligned array from an unaligned buffer returns an empty span cleanly
+            std::vector<uint64_t> empty_data{};
+            std::string buf{};
+            expect(not glz::write<aligned_opts>(empty_data, buf));
+            std::vector<char> shifted(buf.size() + 1);
+            std::memcpy(shifted.data() + 1, buf.data(), buf.size());
+            std::string_view unaligned_view{shifted.data() + 1, buf.size()};
+            std::span<const uint64_t> empty_sp{};
+            expect(not glz::read_beve(empty_sp, unaligned_view));
+            expect(empty_sp.empty());
+         }
       };
-      constexpr aligned_beve_opts aligned_opts{{.format = glz::BEVE}};
-
-      {
-         std::vector<uint64_t> data{1, 2, 3, 4};
-         std::string buf{};
-         expect(not glz::write<aligned_opts>(data, buf));
-
-         // Aligned buffer succeeds (dynamic and fixed extent)
-         std::vector<char> aligned_storage(buf.size());
-         std::memcpy(aligned_storage.data(), buf.data(), buf.size());
-         std::span<const uint64_t> ok_dyn{};
-         expect(not glz::read_beve(ok_dyn, aligned_storage));
-         expect(ok_dyn.size() == 4 && ok_dyn[3] == 4);
-
-         std::span<const uint64_t, 4> ok_fix{data.data(), 4};
-         expect(not glz::read_beve(ok_fix, aligned_storage));
-         expect(ok_fix[0] == 1 && ok_fix[3] == 4);
-
-         // Shifted by 1 byte breaks uint64_t alignment and must error instead of UB
-         std::vector<char> shifted(buf.size() + 1);
-         std::memcpy(shifted.data() + 1, buf.data(), buf.size());
-         std::string_view unaligned_view{shifted.data() + 1, buf.size()};
-         std::span<const uint64_t> bad_sp{};
-         expect(glz::read_beve(bad_sp, unaligned_view).ec == glz::error_code::constraint_violated);
-      }
-
-      {
-         std::vector<std::complex<double>> data{{1.0, 2.0}, {3.0, 4.0}};
-         std::string buf{};
-         expect(not glz::write<aligned_opts>(data, buf));
-
-         std::vector<char> shifted(buf.size() + 1);
-         std::memcpy(shifted.data() + 1, buf.data(), buf.size());
-         std::string_view unaligned_view{shifted.data() + 1, buf.size()};
-         std::span<const std::complex<double>> bad_sp{};
-         expect(glz::read_beve(bad_sp, unaligned_view).ec == glz::error_code::constraint_violated);
-      }
-
-      {
-         // Empty aligned array from an unaligned buffer returns an empty span cleanly
-         std::vector<uint64_t> empty_data{};
-         std::string buf{};
-         expect(not glz::write<aligned_opts>(empty_data, buf));
-         std::vector<char> shifted(buf.size() + 1);
-         std::memcpy(shifted.data() + 1, buf.data(), buf.size());
-         std::string_view unaligned_view{shifted.data() + 1, buf.size()};
-         std::span<const uint64_t> empty_sp{};
-         expect(not glz::read_beve(empty_sp, unaligned_view));
-         expect(empty_sp.empty());
-      }
-   };
+   } // if constexpr little-endian
 };
