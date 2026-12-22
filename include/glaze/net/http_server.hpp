@@ -3054,25 +3054,6 @@ namespace glz
          bool should_keep_alive = determine_keep_alive(headers, result.is_http_11, conn);
          conn->should_close = !should_keep_alive;
 
-         // RFC 6455 4.1 and 4.2.1: the opening handshake is a GET, and the server checks that
-         // before it answers 101. The handshake also carries no body, and here it must not,
-         // because this branch hands the socket to the WebSocket reader without consuming
-         // one: a body framed by Content-Length or Transfer-Encoding is left on the
-         // connection and read as the session's opening frames, while a proxy in front
-         // counts those same bytes as the request's body and the bytes after them as the
-         // next request. The two disagree about where the request ended, which is the
-         // upgrade form of the CL.TE desync the checks below this answer with 501 and 400 --
-         // reached through the upgrade, none of them run at all.
-         if (is_websocket_upgrade(headers)) {
-            if (conn->request_.method != http_method::GET || headers.contains("transfer-encoding") ||
-                !upgrade_frames_no_body(headers)) {
-               send_error_response_with_close(conn, 400, "Bad Request");
-               return;
-            }
-            handle_websocket_upgrade_with_conn(std::move(conn));
-            return;
-         }
-
          // Chunked request bodies are unsupported, so a request that carries
          // Transfer-Encoding cannot be framed by Content-Length. Treating it as a
          // zero-length body leaves the encoded payload in the buffer, where the
@@ -3092,6 +3073,17 @@ namespace glz
                send_error_response_with_close(conn, 400, "Bad Request");
                return;
             }
+         }
+
+         // The handshake is a GET (RFC 6455 4.1), and the socket goes to the WebSocket reader without a
+         // body being consumed, so any body here would be read as the session's opening frames.
+         if (is_websocket_upgrade(headers)) {
+            if (conn->request_.method != http_method::GET || content_length > 0) {
+               send_error_response_with_close(conn, 400, "Bad Request");
+               return;
+            }
+            handle_websocket_upgrade_with_conn(std::move(conn));
+            return;
          }
 
          // Reject oversized request bodies before allocating memory
@@ -3645,22 +3637,6 @@ namespace glz
       {
          conn->should_close = true; // Force close after error
          send_error_response_with_conn(conn, status_code, message);
-      }
-
-      // Whether an upgrade request's Content-Length, if it sent one, frames an empty body.
-      // A bodyless request that states "Content-Length: 0" is common enough that refusing
-      // every Content-Length would make a framing fix an interoperability break, so the
-      // length is parsed as strictly as the normal body path parses it and only zero passes.
-      static bool upgrade_frames_no_body(const glz::http_headers& headers)
-      {
-         auto it = headers.find("content-length");
-         if (it == headers.end()) {
-            return true;
-         }
-         const auto& cl = it->value;
-         std::size_t content_length = 0;
-         auto [ptr, ec] = std::from_chars(cl.data(), cl.data() + cl.size(), content_length);
-         return ec == std::errc{} && ptr == cl.data() + cl.size() && content_length == 0;
       }
 
       inline bool is_websocket_upgrade(const glz::http_headers& headers)

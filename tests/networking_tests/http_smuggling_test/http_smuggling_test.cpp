@@ -644,7 +644,8 @@ suite http_smuggling_suite = [] {
          "Connection: close\r\n"
          "\r\n";
 
-      std::future<std::string> f = std::async(std::launch::async, [&] { return send_raw(test_port, payload); });
+      std::future<std::string> f =
+         std::async(std::launch::async, [&] { return send_raw_first_chunk(test_port, payload); });
 
       auto future_timeout = std::chrono::system_clock::now() + std::chrono::seconds(5);
       std::string response;
@@ -660,8 +661,8 @@ suite http_smuggling_suite = [] {
       expect(smuggled_hits.load(std::memory_order_relaxed) == 0) << "Smuggled request reached a route handler";
    };
 
-   // The upgrade is dispatched before the Transfer-Encoding check that answers 501, so a
-   // chunked body on a handshake used to skip that check entirely.
+   // An upgrade is answered 501 for Transfer-Encoding as any other request is. It used to be
+   // dispatched before that check, so a chunked body on a handshake skipped it.
    "A WebSocket upgrade carrying Transfer-Encoding is refused"_test = [&] {
       const std::string payload =
          "GET /ws HTTP/1.1\r\n"
@@ -678,7 +679,8 @@ suite http_smuggling_suite = [] {
          "0\r\n"
          "\r\n";
 
-      std::future<std::string> f = std::async(std::launch::async, [&] { return send_raw(test_port, payload); });
+      std::future<std::string> f =
+         std::async(std::launch::async, [&] { return send_raw_first_chunk(test_port, payload); });
 
       auto future_timeout = std::chrono::system_clock::now() + std::chrono::seconds(5);
       std::string response;
@@ -686,8 +688,8 @@ suite http_smuggling_suite = [] {
          response = f.get();
       }
 
-      expect(response.find("HTTP/1.1 400") != std::string::npos)
-         << "Expected 400 for an upgrade carrying Transfer-Encoding, got: " << response;
+      expect(response.find("HTTP/1.1 501") != std::string::npos)
+         << "Expected 501 for an upgrade carrying Transfer-Encoding, got: " << response;
       expect(response.find("HTTP/1.1 101") == std::string::npos)
          << "The handshake must not be accepted, got: " << response;
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
