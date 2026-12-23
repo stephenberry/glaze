@@ -10,12 +10,12 @@
 // - https://github.com/nihilai-collective/Jsonifier/ (i_to_str.hpp)
 
 #include <array>
-#include <bit>
 #include <cstdint>
 #include <cstring>
 
 #include "glaze/util/inline.hpp"
 #include "glaze/util/itoa.hpp" // For shared char_table and digit_pairs
+#include "glaze/util/itoa_40kb_table.hpp" // Precomputed 4-digit ASCII table
 
 namespace glz
 {
@@ -25,24 +25,11 @@ namespace glz
       using itoa_impl::char_table;
       using itoa_impl::digit_pairs;
 
-      // 4-digit uint32_t table for direct 4-byte memcpy (10000 × 4 = 40KB)
-      // Generated at compile-time with correct byte order for target endianness
-      inline constexpr auto digit_quads = []() consteval {
-         std::array<uint32_t, 10000> table{};
-         for (uint32_t i = 0; i < 10000; ++i) {
-            const auto d0 = uint32_t('0' + i / 1000);
-            const auto d1 = uint32_t('0' + (i / 100) % 10);
-            const auto d2 = uint32_t('0' + (i / 10) % 10);
-            const auto d3 = uint32_t('0' + i % 10);
-            if constexpr (std::endian::native == std::endian::little) {
-               table[i] = d0 | (d1 << 8) | (d2 << 16) | (d3 << 24);
-            }
-            else {
-               table[i] = (d0 << 24) | (d1 << 16) | (d2 << 8) | d3;
-            }
-         }
-         return table;
-      }();
+      // Address of the 4-byte representation of index (0..9999) in digit_quads.
+      GLZ_ALWAYS_INLINE const char* digit_quad(const size_t index) noexcept
+      {
+         return digit_quads + index * 4;
+      }
 
       // 128-bit multiplication for efficient division by 100000000
 #if defined(__SIZEOF_INT128__)
@@ -80,7 +67,7 @@ namespace glz
          const uint32_t aa = static_cast<uint32_t>((static_cast<uint64_t>(val) * 429497ULL) >> 32);
          const uint64_t lz = val < 100000;
          std::memcpy(buf, char_table + ((aa * 2) | lz), 2);
-         std::memcpy(buf + 2 - lz, &digit_quads[val - aa * 10000], 4);
+         std::memcpy(buf + 2 - lz, digit_quad(val - aa * 10000), 4);
          return buf + 6 - lz;
       }
 
@@ -91,7 +78,7 @@ namespace glz
          const uint64_t lz = val < 10000000;
          std::memcpy(buf, char_table + ((aa * 2) | lz), 2);
          std::memcpy(buf + 2 - lz, &digit_pairs[aabb - aa * 100], 2);
-         std::memcpy(buf + 4 - lz, &digit_quads[val - aabb * 10000], 4);
+         std::memcpy(buf + 4 - lz, digit_quad(val - aabb * 10000), 4);
          return buf + 8 - lz;
       }
 
@@ -103,8 +90,8 @@ namespace glz
          std::memcpy(buf, char_table + ((high * 2) | lz), 2);
          const uint64_t aabb = (low * 109951163ULL) >> 40;
          const uint64_t ccdd = low - aabb * 10000;
-         std::memcpy(buf + 2 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 6 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 2 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 6 - lz, digit_quad(ccdd), 4);
          return buf + 10 - lz;
       }
 
@@ -131,7 +118,7 @@ namespace glz
          const uint64_t aa = (val * 429497ULL) >> 32;
          const uint64_t lz = val < 100000;
          std::memcpy(buf, char_table + ((aa * 2) | lz), 2);
-         std::memcpy(buf + 2 - lz, &digit_quads[val - aa * 10000], 4);
+         std::memcpy(buf + 2 - lz, digit_quad(val - aa * 10000), 4);
          return buf + 6 - lz;
       }
 
@@ -142,7 +129,7 @@ namespace glz
          const uint64_t lz = val < 10000000;
          std::memcpy(buf, char_table + ((aa * 2) | lz), 2);
          std::memcpy(buf + 2 - lz, &digit_pairs[aabb - aa * 100], 2);
-         std::memcpy(buf + 4 - lz, &digit_quads[val - aabb * 10000], 4);
+         std::memcpy(buf + 4 - lz, digit_quad(val - aabb * 10000), 4);
          return buf + 8 - lz;
       }
 
@@ -154,8 +141,8 @@ namespace glz
          std::memcpy(buf, char_table + ((high * 2) | lz), 2);
          const uint64_t aabb = (low * 109951163ULL) >> 40;
          const uint64_t ccdd = low - aabb * 10000;
-         std::memcpy(buf + 2 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 6 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 2 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 6 - lz, digit_quad(ccdd), 4);
          return buf + 10 - lz;
       }
 
@@ -169,8 +156,8 @@ namespace glz
          std::memcpy(buf + 2 - lz, &digit_pairs[high - aa * 100], 2);
          const uint64_t aabb = (low * 109951163ULL) >> 40;
          const uint64_t ccdd = low - aabb * 10000;
-         std::memcpy(buf + 4 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 8 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 4 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 8 - lz, digit_quad(ccdd), 4);
          return buf + 12 - lz;
       }
 
@@ -182,11 +169,11 @@ namespace glz
          const uint64_t lz = aa < 10;
          const uint64_t bbcc = high - aa * 10000;
          std::memcpy(buf, char_table + ((aa * 2) | lz), 2);
-         std::memcpy(buf + 2 - lz, &digit_quads[bbcc], 4);
+         std::memcpy(buf + 2 - lz, digit_quad(bbcc), 4);
          const uint64_t aabb = (low * 109951163ULL) >> 40;
          const uint64_t ccdd = low - aabb * 10000;
-         std::memcpy(buf + 6 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 10 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 6 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 10 - lz, digit_quad(ccdd), 4);
          return buf + 14 - lz;
       }
 
@@ -201,11 +188,11 @@ namespace glz
          const uint64_t bb = aabb - aa * 100;
          std::memcpy(buf, char_table + ((aa * 2) | lz), 2);
          std::memcpy(buf + 2 - lz, &digit_pairs[bb], 2);
-         std::memcpy(buf + 4 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 4 - lz, digit_quad(ccdd), 4);
          aabb = (low * 109951163ULL) >> 40;
          ccdd = low - aabb * 10000;
-         std::memcpy(buf + 8 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 12 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 8 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 12 - lz, digit_quad(ccdd), 4);
          return buf + 16 - lz;
       }
 
@@ -219,12 +206,12 @@ namespace glz
          std::memcpy(buf, char_table + ((high10 * 2) | lz), 2);
          uint64_t aabb = (low10 * 109951163ULL) >> 40;
          uint64_t ccdd = low10 - aabb * 10000;
-         std::memcpy(buf + 2 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 6 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 2 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 6 - lz, digit_quad(ccdd), 4);
          aabb = (low * 109951163ULL) >> 40;
          ccdd = low - aabb * 10000;
-         std::memcpy(buf + 10 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 14 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 10 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 14 - lz, digit_quad(ccdd), 4);
          return buf + 18 - lz;
       }
 
@@ -240,12 +227,12 @@ namespace glz
          std::memcpy(buf + 2 - lz, &digit_pairs[high12 - aa * 100], 2);
          uint64_t aabb = (low12 * 109951163ULL) >> 40;
          uint64_t ccdd = low12 - aabb * 10000;
-         std::memcpy(buf + 4 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 8 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 4 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 8 - lz, digit_quad(ccdd), 4);
          aabb = (low * 109951163ULL) >> 40;
          ccdd = low - aabb * 10000;
-         std::memcpy(buf + 12 - lz, &digit_quads[aabb], 4);
-         std::memcpy(buf + 16 - lz, &digit_quads[ccdd], 4);
+         std::memcpy(buf + 12 - lz, digit_quad(aabb), 4);
+         std::memcpy(buf + 16 - lz, digit_quad(ccdd), 4);
          return buf + 20 - lz;
       }
    } // namespace itoa_40kb_impl

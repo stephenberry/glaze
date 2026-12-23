@@ -66,9 +66,6 @@
 #else
 #define ZMIJ_USE_SSE 0
 #endif
-#if ZMIJ_USE_SSE
-#include <immintrin.h>
-#endif
 
 #ifdef ZMIJ_USE_SSE4_1
 static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE);
@@ -76,6 +73,20 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE);
 #define ZMIJ_USE_SSE4_1 ZMIJ_USE_SSE
 #else
 #define ZMIJ_USE_SSE4_1 0
+#endif
+
+#if ZMIJ_USE_SSE
+// Avoid the full <immintrin.h> (which drags in every AVX-512 intrinsic header):
+// this file only needs SSE2, plus SSSE3/SSE4.1 when enabled.
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif ZMIJ_USE_SSE4_1
+#include <smmintrin.h>
+#elif defined(__SSSE3__)
+#include <tmmintrin.h>
+#else
+#include <emmintrin.h>
+#endif
 #endif
 
 #ifdef __aarch64__

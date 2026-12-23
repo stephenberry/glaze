@@ -5,10 +5,22 @@
 
 #if !defined(GLZ_DISABLE_SIMD)
 #if defined(__x86_64__) || defined(_M_X64)
+// Clang's <immintrin.h> pulls in every x86 intrinsic header, including all of the
+// AVX-512 families, which costs roughly a second of parse time per TU even when the
+// translation unit only targets baseline x86-64 (SSE2). Use the narrow headers when
+// no wider feature is enabled. GCC forbids including the AVX headers directly, so
+// wider targets keep <immintrin.h>.
 #if defined(_MSC_VER)
 #include <intrin.h>
-#else
+#elif defined(__AVX2__) || defined(__AVX512BW__) || defined(__AVX__)
 #include <immintrin.h>
+#else
+#include <emmintrin.h>
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+#elif defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
 #endif
 #define GLZ_USE_SSE2
 // SSSE3 adds _mm_shuffle_epi8 and _mm_alignr_epi8, which byte-granular table lookups need.
