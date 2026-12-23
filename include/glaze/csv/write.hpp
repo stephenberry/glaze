@@ -26,6 +26,22 @@ namespace glz
       }
    };
 
+   namespace detail
+   {
+      // Whether a CSV object writer leaves field I of T out. Only a layout keyed by headers can drop a
+      // column; a positional one (use_headers = false) keeps every member, as structs_as_arrays does.
+      template <auto Opts, class T, size_t I>
+      inline constexpr bool csv_skipped_on_write = check_use_headers(Opts) && skipped_on_write<Opts, T, I>;
+
+      // The last field a CSV object writer emits, the one that takes no trailing delimiter.
+      template <auto Opts, class T>
+      inline constexpr size_t csv_last_written = []<size_t... I>(std::index_sequence<I...>) {
+         size_t last = 0;
+         ((last = csv_skipped_on_write<Opts, T, I> ? last : I), ...);
+         return last;
+      }(std::make_index_sequence<reflect<T>::size>{});
+   }
+
    template <glaze_value_t T>
    struct to<CSV, T>
    {
@@ -493,8 +509,19 @@ namespace glz
             }
          }();
 
-         if constexpr (check_layout(Opts) == rowwise) {
+         // A field meta<T>::skip excludes from serialization is never visited, so its writer is
+         // never instantiated (see skipped_by_meta).
+         const auto for_each_written = [](auto&& write_field) {
             for_each<N>([&]<auto I>() {
+               if constexpr (!detail::csv_skipped_on_write<Opts, T, I>) {
+                  write_field.template operator()<I>();
+               }
+            });
+         };
+         [[maybe_unused]] static constexpr size_t last = detail::csv_last_written<Opts, T>;
+
+         if constexpr (check_layout(Opts) == rowwise) {
+            for_each_written([&]<auto I>() {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
@@ -563,7 +590,7 @@ namespace glz
          else {
             // write titles
             if constexpr (check_use_headers(Opts)) {
-               for_each<N>([&]<auto I>() {
+               for_each_written([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
                   }
@@ -592,7 +619,7 @@ namespace glz
                      serialize<CSV>::op<Opts>(key, ctx, b, ix);
                   }
 
-                  if constexpr (I != N - 1) {
+                  if constexpr (I != last) {
                      if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                         return;
                      }
@@ -610,7 +637,7 @@ namespace glz
             bool end = false;
 
             while (true) {
-               for_each<N>([&]<auto I>() {
+               for_each_written([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
                   }
@@ -651,7 +678,7 @@ namespace glz
                         return;
                      }
 
-                     if constexpr (I != N - 1) {
+                     if constexpr (I != last) {
                         if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                            return;
                         }
@@ -687,16 +714,27 @@ namespace glz
       {
          static constexpr auto N = reflect<U>::size;
 
+         // A field meta<U>::skip excludes from serialization is never visited, so its writer is
+         // never instantiated (see skipped_by_meta).
+         const auto for_each_written = [](auto&& write_field) {
+            for_each<N>([&]<auto I>() {
+               if constexpr (!detail::csv_skipped_on_write<Opts, U, I>) {
+                  write_field.template operator()<I>();
+               }
+            });
+         };
+         static constexpr size_t last = detail::csv_last_written<Opts, U>;
+
          // Write headers (field names) if enabled
          if constexpr (check_use_headers(Opts)) {
-            for_each<N>([&]<auto I>() {
+            for_each_written([&]<auto I>() {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
                static constexpr sv key = reflect<U>::keys[I];
                serialize<CSV>::op<Opts>(key, ctx, b, ix);
 
-               if constexpr (I < N - 1) {
+               if constexpr (I != last) {
                   if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                      return;
                   }
@@ -718,7 +756,7 @@ namespace glz
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
-            for_each<N>([&]<auto I>() {
+            for_each_written([&]<auto I>() {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
@@ -733,7 +771,7 @@ namespace glz
 
                serialize<CSV>::op<Opts>(get_member(item, mem), ctx, b, ix);
 
-               if constexpr (I < N - 1) {
+               if constexpr (I != last) {
                   if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                      return;
                   }
