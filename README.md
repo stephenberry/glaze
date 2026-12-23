@@ -1323,6 +1323,8 @@ std::string s = glz::write_ndjson(x).value_or("error");
 auto ec = glz::read_ndjson(x, s);
 ```
 
+When reading, each record must be on its own line, ended by `\n` or `\r\n`. Blank lines, and spaces or tabs around a record, are ignored. To read JSON values that are not separated by line breaks, use a [`json_stream_reader`](https://stephenberry.github.io/glaze/streaming/).
+
 # More Features
 
 ### [Data Recorder](https://stephenberry.github.io/glaze/recorder/)

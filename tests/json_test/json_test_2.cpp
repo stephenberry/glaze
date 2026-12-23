@@ -1256,6 +1256,86 @@ suite ndjson_test = [] {
       expect(not glz::read_ndjson<>(v, json));
       expect(v.size() == 0);
    };
+
+   "empty json lines string_view input"_test = [] {
+      // A default constructed std::string_view has a null data(), so there is no '\0' to read
+      // at the end of the input. It must read as no records, like an empty std::string.
+      std::vector<int> v{1, 2, 3};
+      expect(not glz::read_ndjson(v, std::string_view{}));
+      expect(v.empty());
+
+      std::array<int, 2> a{7, 8};
+      expect(not glz::read_ndjson(a, std::string_view{}));
+      expect(a == std::array<int, 2>{7, 8});
+
+      std::tuple<int, std::string> t{5, "x"};
+      expect(not glz::read_ndjson(t, std::string_view{}));
+      expect(std::get<0>(t) == 5);
+      expect(std::get<1>(t) == "x");
+
+      const auto result = glz::read_ndjson<std::vector<int>>(std::string_view{});
+      expect(result.has_value());
+      expect(result.has_value() && result->empty());
+   };
+
+   "ndjson records are separated by a line break"_test = [] {
+      const auto read_ints = []<glz::opts Opts>(const std::string& input, const std::vector<int>& expected,
+                                                bool valid) {
+         std::vector<int> v{};
+         const auto ec = glz::read<Opts>(v, input);
+         expect(bool(ec) != valid) << input << glz::format_error(ec, input);
+         expect(ec == glz::error_code::none || ec == glz::error_code::syntax_error) << input;
+         expect(v == expected) << input;
+      };
+      const auto check = [&](const std::string& input, const std::vector<int>& expected, bool valid) {
+         read_ints.operator()<glz::opts{.format = glz::NDJSON}>(input, expected, valid);
+         read_ints.operator()<glz::opts{.format = glz::NDJSON, .null_terminated = false}>(input, expected, valid);
+      };
+
+      for (const auto valid : {"1\n2", "1\n2\n", "1\r\n2\r\n", "1\n\r\n2", "1 \n2", "1\t\r\n 2", "1\n \n2", " 1\n2"}) {
+         check(valid, {1, 2}, true);
+      }
+      // Whitespace at the end of the input is not a record
+      for (const auto trailing : {"1 ", "1\t", "1 \n", "1\n ", "1\n \t\n "}) {
+         check(trailing, {1}, true);
+      }
+      for (const auto empty : {"", " ", "\n", " \r\n "}) {
+         check(empty, {}, true);
+      }
+      for (const auto invalid : {"1 2", "1\t2", "1,2", "1 x", "1\r2", "1\r"}) {
+         check(invalid, {1}, false);
+      }
+      check(std::string("1\0", 2), {1}, false); // a null character does not end the document
+
+      std::vector<std::map<std::string, int>> objects{};
+      expect(glz::read_ndjson(objects, std::string{R"({"a":1}{"a":2})"}) == glz::error_code::syntax_error);
+      expect(objects.size() == 1);
+
+      std::tuple<int, std::string> tuple{};
+      expect(glz::read_ndjson(tuple, std::string{R"(1 "a")"}) == glz::error_code::syntax_error);
+      expect(!glz::read_ndjson(tuple, std::string{"1\n\"a\""}));
+      expect(tuple == std::tuple{1, std::string{"a"}});
+   };
+
+   "ndjson fills a fixed-size array"_test = [] {
+      std::array<int, 2> v{};
+      for (const auto fits : {"1\n2", "1\n2\n", "1\n2 \n "}) {
+         v = {};
+         expect(!glz::read_ndjson(v, std::string{fits})) << fits;
+         expect(v == std::array{1, 2}) << fits;
+      }
+      expect(glz::read_ndjson(v, std::string{"1\n2\n3"}) == glz::error_code::exceeded_static_array_size);
+      expect(glz::read_ndjson(v, std::string{"1\n2 3"}) == glz::error_code::syntax_error);
+   };
+
+   "ndjson with comments"_test = [] {
+      static constexpr glz::opts options{.format = glz::NDJSON, .comments = true};
+      std::vector<int> v{};
+      expect(!glz::read<options>(v, std::string{"// ints\n1 // one\n/* two */ 2 /* 2 */\n// end"}));
+      expect(v == std::vector{1, 2});
+      // A comment does not separate records
+      expect(glz::read<options>(v, std::string{"1 /* and\n */ 2"}) == glz::error_code::syntax_error);
+   };
 };
 
 suite std_function_handling = [] {

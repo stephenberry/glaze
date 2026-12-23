@@ -4608,6 +4608,36 @@ suite ndjson_streaming_tests = [] {
       expect(ec != glz::error_code::streaming_unsupported) << "the record is broken, not too wide";
    };
 
+   // The window edge can split the gap between two records at any byte, including inside a CRLF, and
+   // whether there has been a line break has to survive the refill.
+   "a gap split by the window edge still separates records"_test = [] {
+      for (size_t width = narrow_window - 20; width < narrow_window; ++width) {
+         const std::string first = "\"x\"" + std::string(width - 3, ' ');
+         for (const std::string line_break : {"\n", "\r\n"}) {
+            for (const size_t indent : {0, 1, 30, 600}) {
+               std::istringstream iss{first + line_break + std::string(indent, ' ') + "\"y\"\n"};
+               glz::basic_istream_buffer<std::istringstream, narrow_window> buffer(iss);
+
+               std::vector<std::string> v{};
+               const auto ec = glz::read_ndjson(v, buffer);
+               expect(!ec) << width << " " << indent << glz::format_error(ec);
+               expect(v == std::vector<std::string>{"x", "y"}) << width << " " << indent;
+            }
+         }
+      }
+   };
+
+   "records that share a line are an error, wherever the window ends"_test = [] {
+      for (size_t width = narrow_window - 20; width < narrow_window + 20; ++width) {
+         std::istringstream iss{"\"x\"" + std::string(width - 3, ' ') + "\"y\"\n"};
+         glz::basic_istream_buffer<std::istringstream, narrow_window> buffer(iss);
+
+         std::vector<std::string> v{};
+         expect(bool(glz::read_ndjson(v, buffer))) << width;
+         expect(v.size() < 2u) << width;
+      }
+   };
+
    "an empty stream is an empty document"_test = [] {
       std::istringstream iss{""};
       glz::basic_istream_buffer<std::istringstream, narrow_window> buffer(iss);
