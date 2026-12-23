@@ -14,6 +14,12 @@
 #include "glaze/json/schema.hpp"
 #include "glaze/net/http_router.hpp"
 
+// To deconflict Windows.h, which defines a DELETE macro that collides with http_method::DELETE. The undef in
+// http_router.hpp is include-guarded, so it does not re-run when asio pulls in Windows.h after that header.
+#ifdef DELETE
+#undef DELETE
+#endif
+
 namespace glz
 {
    struct openapi_info
