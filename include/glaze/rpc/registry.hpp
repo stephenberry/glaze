@@ -189,6 +189,13 @@ namespace glz
          using impl = registry_impl<read_opts, Proto>;
 
          for_each<N>([&]<auto I>() {
+            // A member meta<T>::skip keeps out of the object's output or input gets no endpoint of its
+            // own: its path would read or write it directly and bypass the skip. The object's endpoint
+            // still serves it under the skip rules.
+            if constexpr (skipped_by_meta<T, I, operation::serialize> || skipped_by_meta<T, I, operation::parse>) {
+               return;
+            }
+
             decltype(auto) func = [&]() -> decltype(auto) {
                if constexpr (reflectable<T>) {
                   return get_member(value, get<I>(t));
