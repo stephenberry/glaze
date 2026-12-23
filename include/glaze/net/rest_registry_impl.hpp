@@ -42,13 +42,19 @@ namespace glz
          return rest_path;
       }
 
+      // The registry's options, keeping each object and enum a definition that an OpenAPI document can name
+      struct schema_opts : std::decay_t<decltype(Opts)>
+      {
+         bool keep_named_type_definitions = true;
+      };
+
       // Helper to generate JSON schema for a type, using the registry's options (e.g. error_on_missing_keys marks
       // keys as required)
       template <class T>
       static std::string generate_schema_for_type()
       {
          std::string schema_str;
-         auto ec = write_json_schema<T, Opts>(schema_str);
+         auto ec = write_json_schema<T, schema_opts{{Opts}}>(schema_str);
          if (ec) {
             return "{}";
          }
@@ -89,12 +95,12 @@ namespace glz
 
          if constexpr (!std::same_as<RequestType, void>) {
             spec.request_body_schema = generate_schema_for_type<RequestType>();
-            spec.request_body_type_name = get_type_name<RequestType>();
+            spec.request_body_type_name = std::string(name_v<std::remove_cvref_t<RequestType>>);
          }
 
          if constexpr (!std::same_as<ResponseType, void>) {
             spec.response_schema = generate_schema_for_type<ResponseType>();
-            spec.response_type_name = get_type_name<ResponseType>();
+            spec.response_type_name = std::string(name_v<std::remove_cvref_t<ResponseType>>);
          }
 
          return spec;
