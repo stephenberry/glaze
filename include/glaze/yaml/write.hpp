@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <cstdint>
+#include <limits>
+
 #include "glaze/core/buffer_traits.hpp"
 #include "glaze/core/chrono.hpp"
 #include "glaze/core/custom_meta.hpp"
@@ -151,12 +154,62 @@ namespace glz
 
    namespace yaml
    {
+      // The width of `str` written double-quoted by write_double_quoted_string, quotes included.
+      // Counted in 64 bits, where up to four bytes per input byte cannot wrap.
+      inline constexpr uint64_t double_quoted_width(std::string_view str) noexcept
+      {
+         uint64_t width = 2;
+         for (const char c : str) {
+            switch (c) {
+            case '"':
+            case '\\':
+            case '\n':
+            case '\r':
+            case '\t':
+            case '\0':
+               width += 2;
+               break;
+            default:
+               width += is_yaml_control(c) ? 4 : 1;
+               break;
+            }
+         }
+         return width;
+      }
+
       // Write a YAML double-quoted string with proper escaping
       template <auto Opts, class B>
       inline void write_double_quoted_string(std::string_view str, is_context auto&& ctx, B&& b, auto& ix)
       {
-         // Estimate max size: original + quotes + escapes
-         if (!ensure_space(ctx, b, ix + str.size() * 2 + 3 + write_padding_bytes)) [[unlikely]] {
+         // A control byte becomes the four byte escape \xXX, so four bytes per input byte plus the
+         // quotes bound the output.
+         const size_t n = str.size();
+         constexpr size_t size_limit = (std::numeric_limits<size_t>::max)();
+         size_t required{};
+         if (n <= (size_limit - ix - 2 - write_padding_bytes) / 4) [[likely]] {
+            required = ix + 2 + 4 * n + write_padding_bytes;
+            if constexpr (has_bounded_capacity<std::remove_cvref_t<B>>) {
+               // The ceiling is reached only by a string of nothing but control bytes. A resizable
+               // buffer merely over-allocates against it, but a fixed one would reject output that
+               // fits, so measure exactly when the ceiling does not fit and the floor of one byte
+               // per input byte still might.
+               const size_t capacity = buffer_traits<std::remove_cvref_t<B>>::capacity(b);
+               if (required > capacity && ix + 2 + n + write_padding_bytes <= capacity) {
+                  required = ix + size_t(double_quoted_width(str)) + write_padding_bytes;
+               }
+            }
+         }
+         else {
+            // Reachable only where size_t is 32 bits, for a string of a gigabyte or more: the
+            // ceiling would wrap, so measure the escaped width in 64 bits instead.
+            const uint64_t width = double_quoted_width(str);
+            if (width > size_limit - ix - write_padding_bytes) {
+               ctx.error = error_code::buffer_overflow;
+               return;
+            }
+            required = ix + size_t(width) + write_padding_bytes;
+         }
+         if (!ensure_space(ctx, b, required)) [[unlikely]] {
             return;
          }
 
@@ -493,9 +546,47 @@ namespace glz
 
    namespace yaml
    {
+      // A fixed-size heterogeneous sequence: std::tuple, glz::tuple, or a glz::meta array.
+      // is_std_tuple is tested first so that tuple_t, which probes glz::get<0>, never sees an empty
+      // std::tuple, where that probe is a hard error rather than an unsatisfied constraint.
+      template <class T>
+      concept sequence_tuple_t = is_std_tuple<std::remove_cvref_t<T>> || glaze_array_t<std::remove_cvref_t<T>> ||
+                                 tuple_t<std::remove_cvref_t<T>>;
+
+      // The number of elements of a sequence_tuple_t, and its element I.
+      template <class T>
+      consteval size_t sequence_tuple_size()
+      {
+         using V = std::remove_cvref_t<T>;
+         if constexpr (glaze_array_t<V>) {
+            return glz::tuple_size_v<meta_t<V>>;
+         }
+         else {
+            return glz::tuple_size_v<V>;
+         }
+      }
+
+      template <size_t I, class T>
+      decltype(auto) sequence_tuple_get(T&& value)
+      {
+         using V = std::remove_cvref_t<T>;
+         if constexpr (glaze_array_t<V>) {
+            return get_member(value, glz::get<I>(meta_v<V>));
+         }
+         else if constexpr (is_std_tuple<V>) {
+            return std::get<I>(value);
+         }
+         else {
+            return glz::get<I>(value);
+         }
+      }
+
       // Forward declarations for helpers used in block sequences
       template <auto Opts, class T, class B>
       inline void write_block_mapping_nested(T&& value, is_context auto&& ctx, B&& b, auto& ix, int32_t indent_level);
+
+      template <auto Opts, class T, class B>
+      inline void write_block_tuple(T&& value, is_context auto&& ctx, B&& b, auto& ix, int32_t indent_level);
 
       // `entry_already_written` marks that the mapping this call contributes to already has an
       // entry on the buffer (a tagged variant's discriminator), so an empty member set must not
@@ -620,6 +711,9 @@ namespace glz
          }
          else if constexpr (writable_map_t<V> && has_empty<V>) {
             return value.empty() ? block_emptiness::mapping : block_emptiness::non_empty;
+         }
+         else if constexpr (sequence_tuple_t<V>) {
+            return sequence_tuple_size<V>() == 0 ? block_emptiness::sequence : block_emptiness::non_empty;
          }
          else if constexpr (writable_array_t<V>) {
             // Mirrors how write_block_sequence itself decides a sequence is empty, so a range that
@@ -848,15 +942,16 @@ namespace glz
             dump_dash_padding(b, ix, indent_width);
             write_block_pair<Opts>(element, ctx, b, ix, indent_level + 1, true);
          }
-         else if constexpr (writable_map_t<element_t> || writable_array_t<element_t> || glaze_value_t<element_t>) {
-            // Containers and glaze_value_t (which may wrap containers) - write on next line
+         else if constexpr (writable_map_t<element_t> || writable_array_t<element_t> || sequence_tuple_t<element_t> ||
+                            glaze_value_t<element_t>) {
+            // Containers, tuples and glaze_value_t (which may wrap containers) - write on next line
             // with increased indent, unless empty, which has no block form
             if (!write_empty_block_inline(element, b, ix, indent_width - 1)) {
                write_nested_block<Opts>(element, ctx, b, ix, indent_level + 1);
             }
          }
          else {
-            // Other types (tuples, custom scalars, etc.) - write inline after dash
+            // Other types (custom scalars, etc.) - write inline after dash
             dump_dash_padding(b, ix, indent_width);
             serialize<YAML>::op<Opts>(element, ctx, b, ix);
             dump('\n', b, ix);
@@ -903,6 +998,35 @@ namespace glz
             dump('-', b, ix);
 
             write_block_sequence_element<Opts>(element, ctx, b, ix, indent_level);
+         }
+      }
+
+      // Write a tuple as a block sequence, each element laid out exactly as a sequence element is.
+      template <auto Opts, class T, class B>
+      inline void write_block_tuple(T&& value, is_context auto&& ctx, B&& b, auto& ix, int32_t indent_level)
+      {
+         constexpr uint8_t indent_width = check_indent_width<Opts>();
+         constexpr auto N = sequence_tuple_size<T>();
+
+         if constexpr (N == 0) {
+            write_empty_block_line<Opts>("[]", ctx, b, ix, indent_level);
+         }
+         else {
+            for_each<N>([&]<size_t I>() {
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+
+               const int32_t spaces = indent_level * indent_width;
+               if (!ensure_space(ctx, b, ix + spaces + indent_width + 8)) [[unlikely]] {
+                  return;
+               }
+               for (int32_t i = 0; i < spaces; ++i) {
+                  b[ix++] = ' ';
+               }
+               dump('-', b, ix);
+
+               write_block_sequence_element<Opts>(sequence_tuple_get<I>(value), ctx, b, ix, indent_level);
+            });
          }
       }
 
@@ -955,20 +1079,13 @@ namespace glz
 
    // Tuples (std::tuple, glaze_array_t, tuple_t)
    template <class T>
-      requires(glaze_array_t<T> || tuple_t<std::decay_t<T>> || is_std_tuple<T>)
+      requires(yaml::sequence_tuple_t<T>)
    struct to<YAML, T>
    {
       template <auto Opts, class B>
       static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
-         static constexpr auto N = []() constexpr {
-            if constexpr (glaze_array_t<std::decay_t<T>>) {
-               return glz::tuple_size_v<meta_t<std::decay_t<T>>>;
-            }
-            else {
-               return glz::tuple_size_v<std::decay_t<T>>;
-            }
-         }();
+         static constexpr auto N = yaml::sequence_tuple_size<T>();
 
          if constexpr (yaml::check_flow_style(Opts) || yaml::check_flow_context(Opts)) {
             // Flow style: [a, b, c]
@@ -977,7 +1094,6 @@ namespace glz
             }
             dump('[', b, ix);
 
-            using V = std::decay_t<T>;
             for_each<N>([&]<size_t I>() {
                if (bool(ctx.error)) [[unlikely]]
                   return;
@@ -986,79 +1102,17 @@ namespace glz
                   dump(", ", b, ix);
                }
 
-               if constexpr (glaze_array_t<V>) {
-                  serialize<YAML>::op<yaml::flow_context_on<Opts>()>(get_member(value, glz::get<I>(meta_v<T>)), ctx, b,
-                                                                     ix);
-               }
-               else if constexpr (is_std_tuple<T>) {
-                  using element_t = core_t<decltype(std::get<I>(value))>;
-                  to<YAML, element_t>::template op<yaml::flow_context_on<Opts>()>(std::get<I>(value), ctx, b, ix);
-               }
-               else {
-                  using element_t = core_t<decltype(glz::get<I>(value))>;
-                  to<YAML, element_t>::template op<yaml::flow_context_on<Opts>()>(glz::get<I>(value), ctx, b, ix);
-               }
+               serialize<YAML>::op<yaml::flow_context_on<Opts>()>(yaml::sequence_tuple_get<I>(value), ctx, b, ix);
             });
 
             dump(']', b, ix);
          }
          else {
-            // Block style: - a\n- b\n- c
-            constexpr uint8_t indent_width = yaml::check_indent_width<Opts>();
             int32_t indent_level = 0;
             if constexpr (requires { ctx.indent_level; }) {
                indent_level = ctx.indent_level;
             }
-
-            using V = std::decay_t<T>;
-            for_each<N>([&]<size_t I>() {
-               if (bool(ctx.error)) [[unlikely]]
-                  return;
-
-               // Write indentation and dash
-               const int32_t spaces = indent_level * indent_width;
-               if (!ensure_space(ctx, b, ix + spaces + 8)) [[unlikely]] {
-                  return;
-               }
-               for (int32_t i = 0; i < spaces; ++i) {
-                  b[ix++] = ' ';
-               }
-               dump("- ", b, ix);
-
-               if constexpr (glaze_array_t<V>) {
-                  using element_t = std::decay_t<decltype(get_member(value, glz::get<I>(meta_v<T>)))>;
-                  if constexpr (yaml::is_simple_type<element_t>()) {
-                     serialize<YAML>::op<Opts>(get_member(value, glz::get<I>(meta_v<T>)), ctx, b, ix);
-                     dump('\n', b, ix);
-                  }
-                  else {
-                     dump('\n', b, ix);
-                     serialize<YAML>::op<Opts>(get_member(value, glz::get<I>(meta_v<T>)), ctx, b, ix);
-                  }
-               }
-               else if constexpr (is_std_tuple<T>) {
-                  using element_t = std::decay_t<std::tuple_element_t<I, std::remove_cvref_t<T>>>;
-                  if constexpr (yaml::is_simple_type<element_t>()) {
-                     to<YAML, element_t>::template op<Opts>(std::get<I>(value), ctx, b, ix);
-                     dump('\n', b, ix);
-                  }
-                  else {
-                     dump('\n', b, ix);
-                     to<YAML, element_t>::template op<Opts>(std::get<I>(value), ctx, b, ix);
-                  }
-               }
-               else {
-                  using element_t = std::decay_t<decltype(glz::get<I>(value))>;
-                  if constexpr (yaml::is_simple_type<element_t>()) {
-                     to<YAML, element_t>::template op<Opts>(glz::get<I>(value), ctx, b, ix);
-                     dump('\n', b, ix);
-                  }
-                  else {
-                     dump('\n', b, ix);
-                     to<YAML, element_t>::template op<Opts>(glz::get<I>(value), ctx, b, ix);
-                  }
-               }
-            });
+            yaml::write_block_tuple<Opts>(value, ctx, b, ix, indent_level);
          }
       }
    };
@@ -1170,8 +1224,8 @@ namespace glz
                yaml::write_nested_block<Opts>(member, ctx, b, ix, indent_level + 1);
             }
          }
-         else if constexpr (writable_map_t<val_t> || writable_array_t<val_t> || glaze_object_t<val_t> ||
-                            reflectable<val_t> || pair_t<val_t>) {
+         else if constexpr (writable_map_t<val_t> || writable_array_t<val_t> || sequence_tuple_t<val_t> ||
+                            glaze_object_t<val_t> || reflectable<val_t> || pair_t<val_t>) {
             // Complex types go on next line with increased indent. A pair is a single-entry
             // mapping, so it nests like a map rather than sharing the key's line (issue #2829).
             yaml::write_nested_block<Opts>(member, ctx, b, ix, indent_level + 1);
@@ -1362,6 +1416,9 @@ namespace glz
          }
          else if constexpr (writable_array_t<V>) {
             write_block_sequence<Opts>(value, ctx, b, ix, indent_level);
+         }
+         else if constexpr (sequence_tuple_t<V>) {
+            write_block_tuple<Opts>(value, ctx, b, ix, indent_level);
          }
          else if constexpr (pair_t<V>) {
             write_block_pair<Opts>(value, ctx, b, ix, indent_level);

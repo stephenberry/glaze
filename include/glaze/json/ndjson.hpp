@@ -33,7 +33,11 @@ namespace glz
       }
    };
 
-   // Consume the line breaks that separate two records.
+   // Consume the gap between two records: line breaks, and the spaces and tabs around them.
+   //
+   // Only a line break separates records, so `separated` tracks whether there has been one. It is
+   // passed in as true ahead of the first record, which needs none. A record byte reached without
+   // one is a syntax error: "1 2" and "{}{}" are malformed lines, not two records each.
    //
    // Both line endings are handled by one loop rather than one after the other, so that a CRLF
    // following a bare LF is still a separator. Scanning for all the CRs and then all the LFs stops
@@ -44,42 +48,37 @@ namespace glz
    // knows whether more input can still arrive. So this stops there without an error, and the
    // caller either refills and calls again or reports the syntax error itself.
    //
-   // A null-terminated buffer stops on the trailing '\0' sentinel. A non-null-terminated buffer has
-   // no sentinel, so bound the scan on it != end.
+   // With comments enabled this stops at the '/' of a comment, for the caller to skip.
    template <auto Opts>
-   GLZ_ALWAYS_INLINE void skip_record_separators(is_context auto& ctx, auto& it, auto& end) noexcept
+   GLZ_ALWAYS_INLINE void skip_record_separators(is_context auto& ctx, auto& it, auto& end, bool& separated) noexcept
    {
-      if constexpr (Opts.null_terminated) {
-         while (true) {
-            if (*it == '\n') {
-               ++it;
-               continue;
-            }
-            if (*it == '\r') {
-               if (*(it + 1) == '\n') {
-                  it += 2;
-                  continue;
-               }
-               ctx.error = error_code::syntax_error; // Expected '\n' after '\r'
-            }
-            return;
+      while (it != end) {
+         if (*it == '\n') {
+            ++it;
+            separated = true;
          }
-      }
-      else {
-         while (it != end) {
-            if (*it == '\n') {
-               ++it;
-               continue;
+         else if (*it == '\r') {
+            if ((it + 1) == end) {
+               return; // undecidable from this window; the caller refills or errors
             }
-            if (*it == '\r') {
-               if ((it + 1) == end) {
-                  return; // undecidable from this window; the caller refills or errors
-               }
-               if (*(it + 1) == '\n') {
-                  it += 2;
-                  continue;
-               }
+            if (*(it + 1) != '\n') {
                ctx.error = error_code::syntax_error; // Expected '\n' after '\r'
+               return;
+            }
+            it += 2;
+            separated = true;
+         }
+         else if (*it == ' ' || *it == '\t') {
+            ++it;
+         }
+         else {
+            if constexpr (Opts.comments) {
+               if (*it == '/') {
+                  return;
+               }
+            }
+            if (!separated) {
+               ctx.error = error_code::syntax_error; // Expected a line break between two records
             }
             return;
          }
@@ -148,18 +147,46 @@ namespace glz
    // larger than the window be read at all; without it the read stops at the first window's edge,
    // carrying only the records that happened to fit and calling that a complete document.
    //
+   // `after_record` says that a record has been read already, so a line break has to come before the
+   // next one. Whitespace that runs to the end of the input trails the last record and is ignored.
+   //
    // Returns false when the input is exhausted, when the separators were malformed, and when a
    // record is wider than the window; the caller tells them apart from ctx.error, which is what
    // distinguishes a document that ended from one that could not be read.
    template <auto Opts, class Ctx>
-   bool ndjson_has_next_record(Ctx& ctx, auto& it, auto& end) noexcept
+   bool ndjson_has_next_record(Ctx& ctx, auto& it, auto& end, const bool after_record) noexcept
    {
+      const auto fill_window = [&] {
+         if (!fill_window_to_record_end(ctx, it, end)) {
+            ctx.error = error_code::streaming_unsupported;
+            ctx.custom_error_message =
+               "this NDJSON record is wider than the buffer window; a record must fit in the window "
+               "because nothing refills inside one";
+            return false;
+         }
+         return true;
+      };
+
+      bool separated = !after_record;
+
       // A run of separators can be wider than the window, so this loops: each pass either reaches a
       // record byte or releases the separators it walked and pulls more input in behind them.
       while (true) {
-         skip_record_separators<Opts>(ctx, it, end);
+         skip_record_separators<Opts>(ctx, it, end, separated);
          if (bool(ctx.error)) [[unlikely]] {
             return false;
+         }
+         if constexpr (Opts.comments) {
+            if (it < end && *it == '/') {
+               if (!fill_window()) {
+                  return false;
+               }
+               skip_comment(ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]] {
+                  return false;
+               }
+               continue;
+            }
          }
          if (it < end && *it != '\r') {
             break; // a record byte
@@ -184,14 +211,7 @@ namespace glz
          }
       }
 
-      if (!fill_window_to_record_end(ctx, it, end)) {
-         ctx.error = error_code::streaming_unsupported;
-         ctx.custom_error_message =
-            "this NDJSON record is wider than the buffer window; a record must fit in the window "
-            "because nothing refills inside one";
-         return false;
-      }
-      return true;
+      return fill_window();
    }
 
    // Read one record into `record`. Returns false on error.
@@ -283,7 +303,7 @@ namespace glz
          };
 
          for (size_t i = 0; i < n; ++i) {
-            if (!ndjson_has_next_record<Opts>(ctx, it, end)) {
+            if (!ndjson_has_next_record<Opts>(ctx, it, end, i > 0)) {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
@@ -298,7 +318,7 @@ namespace glz
 
          // growing
          if constexpr (emplace_backable<T>) {
-            while (ndjson_has_next_record<Opts>(ctx, it, end)) {
+            while (ndjson_has_next_record<Opts>(ctx, it, end, value.size() > 0)) {
                if (!read_ndjson_record<Opts>(value.emplace_back(), ctx, it, end)) [[unlikely]] {
                   return;
                }
@@ -311,7 +331,7 @@ namespace glz
                value.shrink_to_fit();
             }
          }
-         else {
+         else if (ndjson_has_next_record<Opts>(ctx, it, end, n > 0)) {
             ctx.error = error_code::exceeded_static_array_size;
          }
       }
@@ -338,7 +358,7 @@ namespace glz
          }();
 
          for_each<N>([&]<auto I>() {
-            if (bool(ctx.error) || !ndjson_has_next_record<Opts>(ctx, it, end)) {
+            if (bool(ctx.error) || !ndjson_has_next_record<Opts>(ctx, it, end, I > 0)) {
                return; // for_each has no early exit; the guard above stands in for one
             }
             if constexpr (is_std_tuple<T>) {

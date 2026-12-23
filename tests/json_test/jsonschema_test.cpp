@@ -1059,6 +1059,67 @@ suite nested_optional_inline_test = [] {
    };
 };
 
+// A value has to match exactly one branch of a `oneOf`, so a nullable enum or variant needs one for null.
+struct nullable_oneof_array
+{
+   std::optional<color> c{};
+   std::shared_ptr<std::variant<int, std::string>> v{};
+};
+
+template <>
+struct glz::meta<nullable_oneof_array>
+{
+   using T = nullable_oneof_array;
+   static constexpr auto value = array(&T::c, &T::v);
+};
+
+suite nullable_oneof_test = [] {
+   const auto null_branches = [](const glz::schema& s) {
+      return s.oneOf ? std::ranges::count_if(*s.oneOf, glz::detail::lists_null_type) : 0;
+   };
+
+   "nullable enum and variant accept null"_test = [=] {
+      const auto check = [&]<class T>(T value) {
+         const auto text = glz::write_json_schema<T>().value();
+         const auto schema = glz::read_json<glz::schema>(text);
+         expect(schema.has_value()) << text;
+         if (schema) {
+            expect(glz::detail::lists_null_type(*schema)) << text;
+            expect(null_branches(*schema) == 1) << text;
+         }
+         expect(!glz::read_json(value, "null"));
+         expect(glz::write_json(value) == "null");
+      };
+      check(std::optional{color::green});
+      check(std::make_unique<color>(color::green));
+      check(std::optional<std::variant<int, std::string>>{1});
+      check(std::make_shared<std::variant<int, std::string>>("a"));
+      // std::monostate has the branch already
+      check(std::optional<std::variant<std::monostate, int, std::string>>{1});
+   };
+
+   "nullable enum and variant accept null in a tuple"_test = [=] {
+      const auto check = [&]<class T>(T value) {
+         const auto text = glz::write_json_schema<T>().value();
+         const auto schema = glz::read_json<glz::schema>(text);
+         expect(schema && schema->prefixItems && schema->prefixItems->size() == 2) << text;
+         if (schema && schema->prefixItems) {
+            for (const auto& item : *schema->prefixItems) {
+               expect(null_branches(item) == 1) << text;
+            }
+         }
+         expect(!glz::read_json(value, "[null,null]"));
+         expect(glz::write_json(value) == "[null,null]");
+      };
+      check(std::tuple<std::optional<color>, std::optional<std::variant<int, std::string>>>{color::green, 1});
+      check(nullable_oneof_array{color::green, std::make_shared<std::variant<int, std::string>>(1)});
+   };
+
+   "enum and variant do not accept null"_test = [=] {
+      expect(null_branches(glz::read_json<glz::schema>(glz::write_json_schema<color>().value()).value()) == 0);
+   };
+};
+
 // Issue #2498: std::optional<T> should never be referenced in $defs.
 // Instead, T goes into $defs and the use-site references T via anyOf + null.
 namespace issue_2498

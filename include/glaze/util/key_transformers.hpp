@@ -31,6 +31,12 @@ namespace glz
 
    inline constexpr bool is_alnum(char c) noexcept { return is_alpha(c) || is_digit(c); }
 
+   // A byte of a UTF-8 sequence (or any non-ASCII byte) is treated as a word character that is
+   // not upper case, so a word boundary before a following capital is still recognized.
+   inline constexpr bool is_non_ascii(char c) noexcept { return static_cast<unsigned char>(c) >= 0x80; }
+
+   inline constexpr bool is_word_lower(char c) noexcept { return is_lower(c) || is_non_ascii(c); }
+
    // Convert snake_case to camelCase
    inline constexpr std::string to_camel_case(std::string_view sv)
    {
@@ -41,9 +47,7 @@ namespace glz
          char c = sv[i];
          if (c == '_') {
             // Skip underscore and set flag to uppercase next letter
-            if (i + 1 < sv.size() && sv[i + 1] != '_') {
-               upper_next = true;
-            }
+            upper_next = true;
          }
          else {
             if (upper_next) {
@@ -54,6 +58,11 @@ namespace glz
                out.push_back(c);
             }
          }
+      }
+      // A name made only of separators must not collapse to the empty name, which would collide
+      // with a genuinely empty key.
+      if (out.empty() && !sv.empty()) {
+         return std::string(sv);
       }
       return out;
    }
@@ -66,7 +75,7 @@ namespace glz
       bool upper_next = true; // Start with uppercase
       for (size_t i = 0; i < sv.size(); ++i) {
          char c = sv[i];
-         if (c == '_' && i + 1 < sv.size()) {
+         if (c == '_') {
             upper_next = true;
          }
          else {
@@ -78,6 +87,9 @@ namespace glz
                out.push_back(c);
             }
          }
+      }
+      if (out.empty() && !sv.empty()) {
+         return std::string(sv);
       }
       return out;
    }
@@ -95,8 +107,8 @@ namespace glz
             // Don't add underscore at the beginning
             if (i > 0) {
                // Check if we should add underscore
-               bool prev_is_lower_or_digit = is_lower(sv[i - 1]) || is_digit(sv[i - 1]);
-               bool next_is_lower = i + 1 < sv.size() && is_lower(sv[i + 1]);
+               bool prev_is_lower_or_digit = is_word_lower(sv[i - 1]) || is_digit(sv[i - 1]);
+               bool next_is_lower = i + 1 < sv.size() && is_word_lower(sv[i + 1]);
                bool prev_is_upper = i > 0 && is_upper(sv[i - 1]);
 
                // Add underscore if:
@@ -132,8 +144,8 @@ namespace glz
             // Don't add underscore at the beginning
             if (i > 0 && sv[i - 1] != '_') {
                // Check if we should add underscore
-               bool prev_is_lower_or_digit = is_lower(sv[i - 1]) || is_digit(sv[i - 1]);
-               bool next_is_lower = i + 1 < sv.size() && is_lower(sv[i + 1]);
+               bool prev_is_lower_or_digit = is_word_lower(sv[i - 1]) || is_digit(sv[i - 1]);
+               bool next_is_lower = i + 1 < sv.size() && is_word_lower(sv[i + 1]);
                bool prev_is_upper = i > 0 && is_upper(sv[i - 1]);
 
                // Add underscore if:
@@ -169,11 +181,11 @@ namespace glz
          }
          else if (is_upper(c)) {
             // Add dash before uppercase if previous was lowercase/digit
-            if (i > 0 && prev != '_' && prev != '-' && (is_lower(prev) || is_digit(prev))) {
+            if (i > 0 && prev != '_' && prev != '-' && (is_word_lower(prev) || is_digit(prev))) {
                out.push_back('-');
             }
             // Also add dash if this starts a new word in acronym
-            else if (i > 0 && i + 1 < sv.size() && is_upper(prev) && is_lower(sv[i + 1])) {
+            else if (i > 0 && i + 1 < sv.size() && is_upper(prev) && is_word_lower(sv[i + 1])) {
                out.push_back('-');
             }
             out.push_back(ascii_tolower(c));
@@ -203,8 +215,8 @@ namespace glz
             // Don't add dash at the beginning
             if (i > 0 && sv[i - 1] != '_') {
                // Check if we should add dash
-               bool prev_is_lower_or_digit = is_lower(sv[i - 1]) || is_digit(sv[i - 1]);
-               bool next_is_lower = i + 1 < sv.size() && is_lower(sv[i + 1]);
+               bool prev_is_lower_or_digit = is_word_lower(sv[i - 1]) || is_digit(sv[i - 1]);
+               bool next_is_lower = i + 1 < sv.size() && is_word_lower(sv[i + 1]);
                bool prev_is_upper = i > 0 && is_upper(sv[i - 1]);
 
                // Add dash if:

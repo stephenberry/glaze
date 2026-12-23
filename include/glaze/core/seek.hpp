@@ -58,6 +58,30 @@ namespace glz
          return json_ptr.substr(i);
       }
 
+      // RFC 6901: a pointer is either empty or a sequence of '/' prefixed tokens, and '~' may
+      // only introduce the escapes ~0 and ~1.
+      [[nodiscard]] constexpr bool valid_json_pointer(const sv pointer) noexcept
+      {
+         if (pointer.empty()) {
+            return true;
+         }
+         if (pointer.front() != '/') {
+            return false;
+         }
+         for (size_t i = 0; i < pointer.size(); ++i) {
+            if (pointer[i] == '~') {
+               if (i + 1 >= pointer.size()) {
+                  return false;
+               }
+               if (pointer[i + 1] != '0' && pointer[i + 1] != '1') {
+                  return false;
+               }
+               ++i;
+            }
+         }
+         return true;
+      }
+
       // RFC 6901 section 4: array-index = %x30 / ( %x31-39 *(%x30-39) ), that is "0" or a non-zero
       // digit followed by digits. Leading zeros are rejected, as is "-" (the "end of array" token,
       // which never names an existing element) and anything that overflows size_t. This is the
@@ -86,6 +110,18 @@ namespace glz
       }
    } // namespace detail
 
+   namespace detail
+   {
+      // std::find rather than sv::find: pointers given as template arguments are split at compile time, and
+      // libstdc++'s sv::find (__builtin_memchr) is not a constant expression over a template parameter object once
+      // -fsanitize=undefined instruments it.
+      constexpr size_t find_slash(const sv s, size_t pos = 0) noexcept
+      {
+         const auto it = std::find(s.begin() + (std::min)(pos, s.size()), s.end(), '/');
+         return it == s.end() ? sv::npos : size_t(it - s.begin());
+      }
+   }
+
    // Splits "/token/rest" into {"token", "/rest"}; the trailing token yields {"token", ""}
    // and an empty pointer yields {"", ""}.
    // TODO: handle ~ and / characters for full JSON pointer support
@@ -95,7 +131,7 @@ namespace glz
          return {"", ""};
       }
       s.remove_prefix(1);
-      const auto i = s.find('/');
+      const auto i = detail::find_slash(s);
       if (i == sv::npos) {
          return {s, ""};
       }
@@ -233,14 +269,15 @@ namespace glz
             json_ptr = remaining;
          }
          else if constexpr (std::floating_point<Key>) {
-            auto [ptr, ec] = glz::from_chars<false>(json_ptr.data(), json_ptr.data() + json_ptr.size(), key);
+            // Start after the leading '/', as the integer branch below does.
+            auto [ptr, ec] = glz::from_chars<false>(json_ptr.data() + 1, json_ptr.data() + json_ptr.size(), key);
             if (ec != std::errc()) [[unlikely]] {
                return false;
             }
             json_ptr = json_ptr.substr(size_t(ptr - json_ptr.data()));
          }
          else {
-            auto [p, ec] = std::from_chars(&json_ptr[1], json_ptr.data() + json_ptr.size(), key);
+            auto [p, ec] = std::from_chars(json_ptr.data() + 1, json_ptr.data() + json_ptr.size(), key);
             if (ec != std::errc{}) return false;
             json_ptr = json_ptr.substr(p - json_ptr.data());
          }
@@ -304,6 +341,9 @@ namespace glz
    template <class V, class T>
    expected<get_reference_type<V, T>, error_ctx> get(T&& root_value, sv json_ptr)
    {
+      if (!detail::valid_json_pointer(json_ptr)) [[unlikely]] {
+         return unexpected(error_ctx{0, error_code::invalid_json_pointer});
+      }
       get_pointer_type<V, T> result{};
       error_code ec{};
       seek(
@@ -319,11 +359,11 @@ namespace glz
             }
          },
          std::forward<T>(root_value), json_ptr);
-      if (!result) {
-         return unexpected(error_ctx{0, error_code::nonexistent_json_ptr});
-      }
-      else if (bool(ec)) {
+      if (bool(ec)) {
          return unexpected(error_ctx{0, ec});
+      }
+      else if (!result) {
+         return unexpected(error_ctx{0, error_code::nonexistent_json_ptr});
       }
       return std::ref(*result);
    }
@@ -349,6 +389,9 @@ namespace glz
    template <class V, class T>
    expected<V, error_code> get_value(T&& root_value, sv json_ptr) noexcept
    {
+      if (!detail::valid_json_pointer(json_ptr)) [[unlikely]] {
+         return unexpected(error_code::invalid_json_pointer);
+      }
       V result{};
       bool found{};
       error_code ec{};
@@ -364,11 +407,11 @@ namespace glz
             }
          },
          std::forward<T>(root_value), json_ptr);
-      if (!found) {
-         return unexpected(error_code::nonexistent_json_ptr);
-      }
-      else if (bool(ec)) {
+      if (bool(ec)) {
          return unexpected(ec);
+      }
+      else if (!found) {
+         return unexpected(error_code::nonexistent_json_ptr);
       }
 
       return result;
@@ -463,14 +506,7 @@ namespace glz
 
 namespace glz
 {
-   constexpr size_t json_ptr_depth(const auto s)
-   {
-      size_t count = 0;
-      for (size_t i = 0; (i = s.find('/', i)) != std::string::npos; ++i) {
-         ++count;
-      }
-      return count;
-   }
+   constexpr size_t json_ptr_depth(const auto s) { return size_t(std::ranges::count(sv{s}, '/')); }
 
    inline constexpr auto first_key(sv s) { return tokenize_json_ptr(s).first; }
 

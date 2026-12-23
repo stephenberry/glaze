@@ -109,6 +109,12 @@ int main() {
 }
 ```
 
+## Responses
+
+- A notification is a request whose `id` is absent or null. It is never answered, even if its method is unknown or fails. If nothing in the request needs an answer, as in a batch of notifications, `server.call` returns an empty string, and there is nothing to send.
+- A request that is not valid, such as one without a `method`, is answered with `-32600 Invalid request`. If its `id` cannot be read, the response has a null `id`.
+- Parameters that cannot be read as the method's type are answered with `-32602 Invalid params`.
+
 > Thanks to **[jbbjarnason](https://github.com/jbbjarnason)**
 
 ## See Also

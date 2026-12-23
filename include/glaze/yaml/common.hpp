@@ -18,20 +18,24 @@
 
 namespace glz::yaml
 {
-   // How many times over the input an alias may replay before the read gives up. Deliberately
-   // looser than the speculative-parse factor: re-parsing the same bytes to resolve a variant is
-   // waste to be capped, while replaying an anchor is the feature working as intended, and a
-   // generated config that references a large anchor from thousands of entries is ordinary. What
-   // this stops is growth that does not track the input at all, and that case is caught by the
-   // floor below rather than by this factor.
-   inline constexpr size_t max_alias_expansion_factor = 64;
+   // Resolving an alias re-parses its anchor's text, so a read charges every replay against a
+   // budget of replayed source bytes: the larger of default_max_alias_expansion_factor (in
+   // yaml/opts.hpp; a read can change it with the max_alias_expansion_factor option) times the
+   // input, and this floor. What the budget buys is measured, not assumed: a replayed byte
+   // materializes up to about 17 bytes of nodes (a run of one-digit numbers in glz::generic) and
+   // costs up to about 75 ns at -O2.
+   //
+   // The floor is what small inputs read against, and small inputs are where the exponential shape
+   // lives: 323 bytes of nine anchors, each referencing the previous one nine times, expand to
+   // hundreds of millions of nodes. At 2 MiB the floor caps any such input at about 35 MB and a
+   // quarter of a second, while staying far above what a hand-written document replays.
+   inline constexpr size_t min_alias_expansion_bytes = 2 << 20;
 
-   // ...plus a floor, since the factor alone is meaningless for the small inputs where the
-   // exponential shape lives: a 306 byte document expands 60000x, so any multiple of its own
-   // size stops it. The floor is what every ordinary document actually reads against, and it is
-   // set where the exponential case costs a bounded ~40 MB and a tenth of a second instead of
-   // gigabytes and minutes -- while staying far above what a hand-written document replays.
-   inline constexpr size_t min_alias_expansion_bytes = 8 << 20;
+   // The charge for each replay on top of its bytes. Every replay materializes at least one node
+   // and pays the reader's dispatch however short the anchor's text is, so a chain of aliases to a
+   // one-byte scalar costs far more per byte than its text suggests: charged by bytes alone, that
+   // shape reached 116 MB and 0.7 s inside the budget; with this charge it stops at 7 MB.
+   inline constexpr size_t alias_replay_overhead = 16;
 
    // How many times over the input a read may materialize complex-key text, and the floor it
    // reads against. A mapping key that is not a scalar is stored by its JSON form, and JSON
@@ -41,10 +45,10 @@ namespace glz::yaml
    // memory than a machine has, and nothing about the shape looks unusual on the way down --
    // nesting is linear in the input, so the recursion guard is no help: by its 84-level limit the
    // key would be 2^84 bytes.
-   // Bounding materialized bytes is what the memory and the time both track. The constants match
-   // the alias budget for the same reason it chose them: a complex key's JSON form is comparable
-   // to the YAML that produced it, so any multiple of the document stops growth that does not
-   // track the document at all, and the floor is what ordinary documents actually read against.
+   // Bounding materialized bytes is what the memory and the time both track. A complex key's JSON
+   // form is comparable to the YAML that produced it, so any multiple of the document stops growth
+   // that does not track the document at all, and the floor is what ordinary documents actually
+   // read against.
    inline constexpr size_t max_key_expansion_factor = 64;
    inline constexpr size_t min_key_expansion_bytes = 8 << 20;
 
@@ -174,11 +178,12 @@ namespace glz::yaml
       // Charge `bytes` of alias replay. Returns false once the budget is spent, at which point
       // the caller must stop expanding. A spent budget latches at 1 rather than reaching 0,
       // which would read as "unbudgeted" and hand the document a fresh allowance.
-      [[nodiscard]] bool charge_alias_expansion(const size_t bytes) noexcept
+      [[nodiscard]] bool charge_alias_expansion(size_t bytes) noexcept
       {
          if (alias_expansion_budget == 0) {
             return true; // unbudgeted
          }
+         bytes += alias_replay_overhead;
          if (bytes >= alias_expansion_budget) {
             alias_expansion_budget = 1; // latch: spent, and still not "unbudgeted"
             return false;

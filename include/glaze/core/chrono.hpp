@@ -458,6 +458,35 @@ namespace glz
       }
 #endif
 
+      using day_count = std::chrono::duration<int64_t, std::chrono::days::period>;
+
+      // Whether a day falls in the years [0000, 9999] that RFC 3339 can write. Asked of the day count,
+      // because std::chrono::year is 16 bits wide and a year far outside the range wraps back into it.
+      constexpr bool has_iso_year(day_count day) noexcept
+      {
+         using namespace std::chrono;
+         return day >= sys_days{year{0} / January / 1}.time_since_epoch() &&
+                day <= sys_days{year{9999} / December / 31}.time_since_epoch();
+      }
+
+      // Split a time point into its day and the time since that day's midnight. Month and year ticks
+      // are not whole days, so the time of day keeps the duration the two have in common. Truncating
+      // toward zero before stepping back a day keeps every intermediate in range at both ends of the
+      // period, where measuring from the floored day overflows for nanoseconds::min().
+      template <class Duration>
+      constexpr auto split_day(const std::chrono::sys_time<Duration>& time) noexcept
+      {
+         using Rep = std::common_type_t<typename Duration::rep, int64_t>;
+         const std::chrono::duration<Rep, typename Duration::period> since_epoch = time.time_since_epoch();
+         auto day = std::chrono::duration_cast<day_count>(since_epoch);
+         auto time_of_day = since_epoch - day;
+         if (time_of_day < time_of_day.zero()) {
+            day -= day_count{1};
+            time_of_day += day_count{1};
+         }
+         return std::pair{day, time_of_day};
+      }
+
       // Write a UTC wall-clock reading as a full ISO 8601 timestamp, "YYYY-MM-DDTHH:MM:SS[.f]Z",
       // with fractional digits implied by the period.
       template <bool Quote, class Duration, class B>
@@ -467,15 +496,13 @@ namespace glz
          using namespace std::chrono;
          using Period = typename Duration::period;
 
-         const auto dp = floor<days>(wall.time);
-         const year_month_day ymd{dp};
-         const int yr = static_cast<int>(ymd.year());
-         if (yr < 0 || yr > 9999) [[unlikely]] {
+         const auto [day, time_of_day] = split_day(wall.time);
+         if (!has_iso_year(day)) [[unlikely]] {
             ctx.error = error_code::constraint_violated;
             return;
          }
-
-         const hh_mm_ss tod{floor<Duration>(wall.time - dp)};
+         const year_month_day ymd{sys_days{duration_cast<days>(day)}};
+         const hh_mm_ss tod{time_of_day};
          const auto hr = static_cast<unsigned>(tod.hours().count());
          const auto mi = static_cast<unsigned>(tod.minutes().count());
          const auto sc = static_cast<unsigned>(tod.seconds().count()) + (wall.leap_second ? 1u : 0u);
@@ -483,7 +510,7 @@ namespace glz
          if constexpr (Quote) {
             write_char(b, ix, '"');
          }
-         write_digits<4>(b, ix, static_cast<uint64_t>(yr));
+         write_digits<4>(b, ix, static_cast<uint64_t>(static_cast<int>(ymd.year())));
          write_char(b, ix, '-');
          write_digits<2>(b, ix, static_cast<unsigned>(ymd.month()));
          write_char(b, ix, '-');
@@ -541,7 +568,12 @@ namespace glz
 
          if constexpr (std::ratio_equal_v<typename Duration::period, std::ratio<86400>>) {
             // Only system_clock: is_utc_time_point excludes periods coarser than one second.
-            const year_month_day ymd{floor<days>(value)};
+            const day_count day = split_day(value).first;
+            if (!has_iso_year(day)) [[unlikely]] {
+               ctx.error = error_code::constraint_violated;
+               return;
+            }
+            const year_month_day ymd{sys_days{duration_cast<days>(day)}};
             write_iso_date<Quote>(static_cast<int>(ymd.year()), static_cast<unsigned>(ymd.month()),
                                   static_cast<unsigned>(ymd.day()), ctx, b, ix);
          }

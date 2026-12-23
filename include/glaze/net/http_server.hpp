@@ -2152,9 +2152,24 @@ namespace glz
       }
 
       /**
-       * @brief Enable API inspection by exposing an OpenAPI 3.0 specification.
+       * @brief Describe the routes registered so far as an OpenAPI 3.1 document.
+       *
+       * Use this instead of enable_openapi_spec to change the document before serving it, or to write it to a file.
+       *
+       * @param title The title of the API.
+       * @param version The version of the API.
+       * @return The document, which glz::write_json writes.
+       */
+      open_api make_openapi(std::string_view title = "API Specification", std::string_view version = "1.0.0") const
+      {
+         return detail::make_openapi(root_router.normal_routes.routes, title, version);
+      }
+
+      /**
+       * @brief Enable API inspection by exposing an OpenAPI 3.1 specification.
        *
        * This provides a standard, machine-readable way for clients to discover the API.
+       * To change the document before it is served, use make_openapi.
        *
        * @param path The path to expose the OpenAPI JSON specification on.
        * @param title The title of the API.
@@ -2165,109 +2180,7 @@ namespace glz
                                        std::string_view title = "API Specification", std::string_view version = "1.0.0")
       {
          get(path, [this, title = std::string(title), version = std::string(version)](const request&, response& res) {
-            open_api spec{};
-            spec.info.title = title;
-            spec.info.version = version;
-
-            for (const auto& [route_path, method_handlers] : root_router.normal_routes.routes) {
-               // Convert router path /:param to OpenAPI path /{param}
-               std::string openapi_path = route_path;
-               size_t pos = 0;
-               while ((pos = openapi_path.find(':', pos)) != std::string::npos) {
-                  openapi_path.replace(pos, 1, "{");
-                  size_t end_pos = openapi_path.find('/', pos);
-                  if (end_pos == std::string::npos) {
-                     openapi_path.push_back('}');
-                  }
-                  else {
-                     openapi_path.insert(end_pos, "}");
-                  }
-               }
-
-               auto& path_item = spec.paths[openapi_path];
-
-               for (const auto& [method, route_entry] : method_handlers) {
-                  openapi_operation op;
-                  op.summary = route_entry.spec.description;
-                  if (!route_entry.spec.tags.empty()) {
-                     op.tags = route_entry.spec.tags;
-                  }
-                  op.operationId = std::string(to_string(method)) + route_path;
-                  op.responses["200"].description = "OK";
-
-                  // Add request body schema
-                  if (route_entry.spec.request_body_schema) {
-                     openapi_request_body req_body;
-                     req_body.required = true;
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.request_body_schema)) {
-                        req_body.content["application/json"].schema = *schema_val;
-                     }
-                     op.requestBody = req_body;
-
-                     // Add schema to components
-                     if (!spec.components) spec.components.emplace();
-                     if (!spec.components->schemas) spec.components->schemas.emplace();
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.request_body_schema)) {
-                        spec.components->schemas->operator[](*route_entry.spec.request_body_type_name) = *schema_val;
-                     }
-                  }
-
-                  // Add response schema
-                  if (route_entry.spec.response_schema) {
-                     openapi_response res_obj;
-                     res_obj.description = "Successful response";
-                     res_obj.content.emplace(); // Emplace the unordered_map
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.response_schema)) {
-                        res_obj.content.value()["application/json"].schema = *schema_val;
-                     }
-                     op.responses["200"] = res_obj;
-
-                     // Add schema to components
-                     if (!spec.components) spec.components.emplace();
-                     if (!spec.components->schemas) spec.components->schemas.emplace();
-                     if (auto schema_val = glz::read_json<glz::schema>(*route_entry.spec.response_schema)) {
-                        spec.components->schemas->operator[](*route_entry.spec.response_type_name) = *schema_val;
-                     }
-                  }
-
-                  // Extract path parameters
-                  auto segments = http_router::split_path(route_path);
-                  for (const auto& segment : segments) {
-                     if (!segment.empty() && segment.front() == ':') {
-                        if (!op.parameters) op.parameters.emplace();
-                        auto& param = op.parameters->emplace_back();
-                        param.name = segment.substr(1);
-                        param.in = "path";
-                        param.required = true;
-                        if (auto it = route_entry.spec.constraints.find(param.name);
-                            it != route_entry.spec.constraints.end()) {
-                           param.description = it->second.description;
-                        }
-                     }
-                  }
-
-                  switch (method) {
-                  case http_method::GET:
-                     path_item.get = op;
-                     break;
-                  case http_method::POST:
-                     path_item.post = op;
-                     break;
-                  case http_method::PUT:
-                     path_item.put = op;
-                     break;
-                  case http_method::DELETE:
-                     path_item.del = op;
-                     break;
-                  case http_method::PATCH:
-                     path_item.patch = op;
-                     break;
-                  default:
-                     break;
-                  }
-               }
-            }
-            res.json(spec);
+            res.json(make_openapi(title, version));
          });
          return *this;
       }
@@ -3054,11 +2967,6 @@ namespace glz
          bool should_keep_alive = determine_keep_alive(headers, result.is_http_11, conn);
          conn->should_close = !should_keep_alive;
 
-         if (is_websocket_upgrade(headers)) {
-            handle_websocket_upgrade_with_conn(std::move(conn));
-            return;
-         }
-
          // Chunked request bodies are unsupported, so a request that carries
          // Transfer-Encoding cannot be framed by Content-Length. Treating it as a
          // zero-length body leaves the encoded payload in the buffer, where the
@@ -3078,6 +2986,17 @@ namespace glz
                send_error_response_with_close(conn, 400, "Bad Request");
                return;
             }
+         }
+
+         // The handshake is a GET (RFC 6455 4.1), and the socket goes to the WebSocket reader without a
+         // body being consumed, so any body here would be read as the session's opening frames.
+         if (is_websocket_upgrade(headers)) {
+            if (conn->request_.method != http_method::GET || content_length > 0) {
+               send_error_response_with_close(conn, 400, "Bad Request");
+               return;
+            }
+            handle_websocket_upgrade_with_conn(std::move(conn));
+            return;
          }
 
          // Reject oversized request bodies before allocating memory

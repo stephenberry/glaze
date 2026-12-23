@@ -1,7 +1,11 @@
+#include <bit>
 #include <charconv>
+#include <cstring>
 #include <deque>
 #include <iostream>
+#include <limits>
 #include <map>
+#include <memory>
 #include <random>
 #include <unordered_map>
 
@@ -867,6 +871,103 @@ suite overflow_rejection = [] {
       // has to be well formed: JSON forbids a leading zero in the integer part.
       expect(rejects<uint8_t>("1e19") && rejects<int64_t>("1e19") && rejects<uint64_t>("1e20"));
       expect(rejects<uint8_t>("00e19") && rejects<int32_t>("-00e19"));
+   };
+};
+
+// The bounded atoi copies its input before parsing it, and how it copies depends on how many bytes
+// are left. Checks one number at every distance from the end of the input that changes the copy,
+// against a reference that works on the decimal text. The input is allocated at its exact size, so
+// a sanitizer build catches a copy that reads past the end.
+template <class T>
+[[nodiscard]] bool bounded_matches_reference(const std::string& mantissa, size_t exponent, size_t padding)
+{
+   std::string number = mantissa;
+   std::string digits = mantissa;
+   if (exponent > 0) {
+      number += "e" + std::string(padding, '0') + std::to_string(exponent);
+      digits.append(exponent, '0');
+   }
+   T expected{};
+   const auto [last, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), expected);
+   const bool in_range = ec == std::errc{} && last == digits.data() + digits.size();
+
+   constexpr size_t copied = glz::int_buffer_lengths[std::bit_width(sizeof(T)) - 1];
+   for (const size_t size : {number.size(), number.size() + 1, copied - 1, copied, copied + 1, copied + 9}) {
+      if (size < number.size()) {
+         continue;
+      }
+      std::string text = number;
+      if (size > number.size()) {
+         text += ',';
+         text.resize(size, '7');
+      }
+      const std::unique_ptr<char[]> input{new char[size]};
+      std::memcpy(input.get(), text.data(), size);
+
+      T value{};
+      const char* it = input.get();
+      const bool valid = glz::atoi(value, it, input.get() + size);
+      if (valid != in_range || (valid && (value != expected || it != input.get() + number.size()))) {
+         return false;
+      }
+   }
+   return true;
+}
+
+template <class T>
+void check_bounded()
+{
+   size_t mismatches = 0;
+   const auto check = [&](const std::string& mantissa, size_t exponent = 0, size_t padding = 0) {
+      mismatches += not bounded_matches_reference<T>(mantissa, exponent, padding);
+   };
+
+   for (int i = std::is_signed_v<T> ? -1100 : 0; i <= 1100; ++i) {
+      check(std::to_string(i));
+   }
+
+   // Either side of the limits, stepping the last two digits of the text so nothing overflows here.
+   for (const T limit : {(std::numeric_limits<T>::min)(), (std::numeric_limits<T>::max)()}) {
+      std::string text = std::to_string(limit);
+      if (text.size() < 3) {
+         continue; // zero, which the loop above covers
+      }
+      for (int i = 0; i < 100; ++i) {
+         text[text.size() - 2] = char('0' + i / 10);
+         text[text.size() - 1] = char('0' + i % 10);
+         check(text);
+      }
+      check(text + "0");
+   }
+
+   for (const std::string mantissa : {"0", "1", "2", "9", "12", "99", "123"}) {
+      for (size_t exponent = 1; exponent <= 21; ++exponent) {
+         check(mantissa, exponent);
+         if constexpr (std::is_signed_v<T>) {
+            check("-" + mantissa, exponent);
+         }
+      }
+   }
+
+   // Only a zero-padded exponent is long enough to reach the last bytes that are copied.
+   constexpr size_t copied = glz::int_buffer_lengths[std::bit_width(sizeof(T)) - 1];
+   for (size_t padding = 0; padding + std::string_view{"1e1"}.size() < copied; ++padding) {
+      check("1", 1, padding);
+   }
+
+   expect(mismatches == 0) << mismatches << " numbers did not match the reference";
+}
+
+suite bounded_input = [] {
+   "bounded atoi at every distance from the end"_test = [] {
+      check_bounded<uint8_t>();
+      check_bounded<int8_t>();
+      check_bounded<uint16_t>();
+      check_bounded<int16_t>();
+      check_bounded<uint32_t>();
+      check_bounded<int32_t>();
+      check_bounded<uint64_t>();
+      check_bounded<int64_t>();
    };
 };
 

@@ -176,7 +176,12 @@ namespace glz
       // Configure SNI and hostname verification for client TLS connections.
       inline bool configure_ssl_client_hostname(ssl_socket& sock, const std::string& host)
       {
-         if (!SSL_set_tlsext_host_name(sock.native_handle(), host.c_str())) {
+         // RFC 6066 3: server_name carries a DNS name; an IPv4 or IPv6 literal is not permitted
+         // there. The certificate is still checked against the address below.
+         asio::error_code address_ec;
+         (void)asio::ip::make_address(host, address_ec);
+         const bool is_ip_literal = !address_ec;
+         if (!is_ip_literal && !SSL_set_tlsext_host_name(sock.native_handle(), host.c_str())) {
             return false;
          }
 

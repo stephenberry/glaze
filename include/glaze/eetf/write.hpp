@@ -284,14 +284,7 @@ namespace glz
             static constexpr sv key = reflect<T>::keys[I];
             serialize<EETF>::op<Opts>(key, ctx, b, ix);
 
-            decltype(auto) member = [&]() -> decltype(auto) {
-               if constexpr (reflectable<T>) {
-                  return get<I>(t);
-               }
-               else {
-                  return get<I>(reflect<T>::values);
-               }
-            }();
+            decltype(auto) member = reflected_element<T, I>(t);
 
             serialize<EETF>::op<Opts>(get_member(value, member), ctx, b, ix);
             if constexpr (is_output_streaming<B>) {
