@@ -25,6 +25,285 @@ namespace glz
       return false;
    }
 
+   // The ei API takes no buffer length. ei_get_type and every ei_decode_* read the bytes that
+   // follow the cursor with nothing to stop at, so a check_invalid_offset placed after such a
+   // call reports an over-read that has already happened. The two helpers below bound a term
+   // against `end` before it is handed to ei: header_extent for the fixed leading bytes a
+   // decoder reads to learn a term's length, term_extent for the whole term.
+   //
+   // A read that runs past `end` is unexpected_end and a tag ei does not know is syntax_error,
+   // which is what ei itself would have reported, only before it touched memory it does not own.
+
+   namespace detail
+   {
+      // Bytes after the tag that hold its fixed-width fields or its length field, or size_t(-1)
+      // for a tag ei does not define. Nil has none. The nested-atom types (pid, port, reference)
+      // and export only ever reach ei_get_type from here, which reads their tag alone; every
+      // other path through them goes via term_extent, which measures the nested terms itself.
+      constexpr size_t tag_field_bytes(uint8_t tag) noexcept
+      {
+         switch (tag) {
+         case ERL_SMALL_INTEGER_EXT:
+         case ERL_SMALL_ATOM_EXT:
+         case ERL_SMALL_ATOM_UTF8_EXT:
+         case ERL_SMALL_BIG_EXT:
+         case ERL_SMALL_TUPLE_EXT:
+            return 1;
+         case ERL_INTEGER_EXT:
+         case ERL_ATOM_EXT:
+         case ERL_ATOM_UTF8_EXT:
+         case ERL_STRING_EXT:
+         case ERL_LARGE_BIG_EXT:
+         case ERL_LIST_EXT:
+         case ERL_LARGE_TUPLE_EXT:
+         case ERL_MAP_EXT:
+         case ERL_BINARY_EXT:
+         case ERL_FUN_EXT:
+         case ERL_NEW_FUN_EXT:
+            return 4;
+         case ERL_BIT_BINARY_EXT:
+            return 5;
+         case ERL_NEW_REFERENCE_EXT:
+         case ERL_NEWER_REFERENCE_EXT:
+            return 2;
+         case ERL_FLOAT_EXT:
+            return 31;
+         case NEW_FLOAT_EXT:
+            return 8;
+         case ERL_NIL_EXT:
+         case ERL_PID_EXT:
+         case ERL_NEW_PID_EXT:
+         case ERL_PORT_EXT:
+         case ERL_NEW_PORT_EXT:
+         case ERL_V4_PORT_EXT:
+         case ERL_REFERENCE_EXT:
+         case ERL_EXPORT_EXT:
+            return 0;
+         default:
+            return size_t(-1);
+         }
+      }
+   }
+
+   // The bytes ei reads for the leading fields of the term at `it`: its tag plus the fixed
+   // width or length field that follows it. Enough for ei_get_type and the *_header decoders.
+   template <class It, class End>
+   [[nodiscard]] GLZ_ALWAYS_INLINE bool header_extent(is_context auto& ctx, const It& it, const End& end,
+                                                      size_t& extent) noexcept
+   {
+      if (it >= end) [[unlikely]] {
+         ctx.error = error_code::unexpected_end;
+         return false;
+      }
+      const size_t field = detail::tag_field_bytes(static_cast<uint8_t>(*it));
+      if (field == size_t(-1)) [[unlikely]] {
+         ctx.error = error_code::syntax_error;
+         return false;
+      }
+      if (static_cast<size_t>(end - it) < 1 + field) [[unlikely]] {
+         ctx.error = error_code::unexpected_end;
+         return false;
+      }
+      extent = 1 + field;
+      return true;
+   }
+
+   // The bytes the whole term at `it` occupies. Walks containers iteratively the way
+   // ei_skip_term does: `pending` counts the terms still to be consumed, the children of every
+   // container entered and the tail of every list, so nesting costs no stack. Every read is
+   // bounded by `end`, and since each pending term needs at least one byte a count larger than
+   // what is left is refused at once rather than looped over.
+   template <class It, class End>
+   [[nodiscard]] bool term_extent(is_context auto& ctx, const It& it, const End& end, size_t& extent) noexcept
+   {
+      const size_t size = static_cast<size_t>(end - it);
+      size_t pos{};
+      uint64_t pending{1};
+
+      // pos <= size always, so the subtraction in `fits` never wraps.
+      auto fits = [&](size_t n) noexcept -> bool {
+         if (size - pos < n) [[unlikely]] {
+            ctx.error = error_code::unexpected_end;
+            return false;
+         }
+         return true;
+      };
+      auto byte_at = [&](size_t p) noexcept { return static_cast<uint8_t>(it[p]); };
+      auto take8 = [&](uint64_t& v) noexcept -> bool {
+         if (!fits(1)) return false;
+         v = byte_at(pos);
+         ++pos;
+         return true;
+      };
+      auto take16 = [&](uint64_t& v) noexcept -> bool {
+         if (!fits(2)) return false;
+         v = (uint64_t(byte_at(pos)) << 8) | byte_at(pos + 1);
+         pos += 2;
+         return true;
+      };
+      auto take32 = [&](uint64_t& v) noexcept -> bool {
+         if (!fits(4)) return false;
+         v = (uint64_t(byte_at(pos)) << 24) | (uint64_t(byte_at(pos + 1)) << 16) | (uint64_t(byte_at(pos + 2)) << 8) |
+             byte_at(pos + 3);
+         pos += 4;
+         return true;
+      };
+      // A length-prefixed run of `width` length bytes followed by `n` payload bytes.
+      auto sized = [&](size_t width, uint64_t& n) noexcept -> bool {
+         if (!fits(width)) return false;
+         n = 0;
+         for (size_t i = 0; i < width; ++i) {
+            n = (n << 8) | byte_at(pos + i);
+         }
+         pos += width;
+         if (!fits(static_cast<size_t>(n))) return false;
+         pos += static_cast<size_t>(n);
+         return true;
+      };
+      // The atom that pid, port and reference terms carry after their tag, measured the way
+      // ei's get_atom reads it: its own tag, a one or two byte length, then the name.
+      auto atom = [&]() noexcept -> bool {
+         if (!fits(1)) return false;
+         const uint8_t tag = byte_at(pos);
+         ++pos;
+         uint64_t n{};
+         switch (tag) {
+         case ERL_SMALL_ATOM_EXT:
+         case ERL_SMALL_ATOM_UTF8_EXT:
+            return sized(1, n);
+         case ERL_ATOM_EXT:
+         case ERL_ATOM_UTF8_EXT:
+            return sized(2, n);
+         default:
+            ctx.error = error_code::syntax_error;
+            return false;
+         }
+      };
+      // A pid (atom, 4 + 4 + creation), port (atom, id + creation) or reference (atom, id +
+      // creation), the creation being one byte in the old forms and four in the new.
+      auto node_id = [&](size_t tail) noexcept -> bool { return atom() && fits(tail) && (pos += tail, true); };
+
+      while (pending > 0) {
+         --pending;
+         uint64_t n{};
+         if (!take8(n)) return false;
+         const char tag = static_cast<char>(n);
+         switch (tag) {
+         case ERL_NIL_EXT:
+            break;
+         case ERL_SMALL_INTEGER_EXT:
+            if (!fits(1)) return false;
+            ++pos;
+            break;
+         case ERL_INTEGER_EXT:
+            if (!fits(4)) return false;
+            pos += 4;
+            break;
+         case ERL_FLOAT_EXT: // a formatted float, 31 bytes of text
+            if (!fits(31)) return false;
+            pos += 31;
+            break;
+         case NEW_FLOAT_EXT:
+            if (!fits(8)) return false;
+            pos += 8;
+            break;
+         case ERL_ATOM_EXT:
+         case ERL_ATOM_UTF8_EXT:
+            if (!sized(2, n)) return false;
+            break;
+         case ERL_SMALL_ATOM_EXT:
+         case ERL_SMALL_ATOM_UTF8_EXT:
+            if (!sized(1, n)) return false;
+            break;
+         case ERL_STRING_EXT:
+         case ERL_BINARY_EXT:
+            if (!sized(tag == ERL_STRING_EXT ? 2 : 4, n)) return false;
+            break;
+         case ERL_BIT_BINARY_EXT: // byte count, then the 1..8 used bits of the last byte
+            if (!sized(4, n)) return false;
+            if (!fits(1)) return false;
+            ++pos;
+            break;
+         case ERL_SMALL_BIG_EXT: // digit bytes, then the sign
+         case ERL_LARGE_BIG_EXT:
+            if (!sized(tag == ERL_SMALL_BIG_EXT ? 1 : 4, n)) return false;
+            if (!fits(1)) return false;
+            ++pos;
+            break;
+         case ERL_PID_EXT:
+            if (!node_id(9)) return false;
+            break;
+         case ERL_NEW_PID_EXT:
+            if (!node_id(12)) return false;
+            break;
+         case ERL_PORT_EXT:
+         case ERL_REFERENCE_EXT:
+            if (!node_id(5)) return false;
+            break;
+         case ERL_NEW_PORT_EXT:
+            if (!node_id(8)) return false;
+            break;
+         case ERL_V4_PORT_EXT:
+            if (!node_id(12)) return false;
+            break;
+         case ERL_NEW_REFERENCE_EXT: // 2 byte count precedes the atom; one byte creation
+         case ERL_NEWER_REFERENCE_EXT: // 2 byte count precedes the atom; four byte creation
+            if (!take16(n)) return false;
+            if (!atom()) return false;
+            {
+               // n is the count here, so the form comes from the tag
+               const size_t body = (tag == ERL_NEW_REFERENCE_EXT ? 1 : 4) + 4 * static_cast<size_t>(n);
+               if (!fits(body)) return false;
+               pos += body;
+            }
+            break;
+         case ERL_SMALL_TUPLE_EXT:
+            if (!take8(n)) return false;
+            pending += n;
+            break;
+         case ERL_LARGE_TUPLE_EXT:
+            if (!take32(n)) return false;
+            pending += n;
+            break;
+         case ERL_MAP_EXT:
+            if (!take32(n)) return false;
+            pending += 2 * n;
+            break;
+         case ERL_LIST_EXT: // n elements, then the tail term
+            if (!take32(n)) return false;
+            pending += n + 1;
+            break;
+         case ERL_FUN_EXT: // free variable count, then pid, module, index, uniq and the variables
+            if (!take32(n)) return false;
+            pending += 4 + n;
+            break;
+         case ERL_EXPORT_EXT: // module atom, function atom, arity
+            pending += 3;
+            break;
+         case ERL_NEW_FUN_EXT: // a size covering everything after the tag, the size included
+            if (!take32(n)) return false;
+            if (n < 4) {
+               ctx.error = error_code::syntax_error;
+               return false;
+            }
+            if (!fits(static_cast<size_t>(n - 4))) return false;
+            pos += static_cast<size_t>(n - 4);
+            break;
+         default:
+            ctx.error = error_code::syntax_error;
+            return false;
+         }
+         // Every pending term needs at least one byte, so one more pending than bytes left is a
+         // truncated container. This also caps pending, keeping the additions above in range.
+         if (pending > size - pos) [[unlikely]] {
+            ctx.error = error_code::unexpected_end;
+            return false;
+         }
+      }
+      extent = pos;
+      return true;
+   }
+
    using header_pair = std::pair<std::size_t, std::size_t>;
 
    namespace detail
@@ -32,6 +311,11 @@ namespace glz
       template <class F, is_context Ctx, class It0, class It1>
       GLZ_ALWAYS_INLINE void decode_impl(F&& func, Ctx&& ctx, It0&& it, It1&& end) noexcept
       {
+         // The decoder reads the term's whole body from the buffer (a bignum's digits, an atom's
+         // name), so what it will touch has to be within `end` before it is called, not after.
+         size_t extent{};
+         if (!term_extent(ctx, it, end, extent)) return;
+
          int index{};
          if (func(reinterpret_cast<const char*>(it), &index) < 0) [[unlikely]] {
             ctx.error = error_code::parse_number_failure;
@@ -72,9 +356,14 @@ namespace glz
 
    } // namespace detail
 
-   template <class It>
-   [[nodiscard]] GLZ_ALWAYS_INLINE int decode_version(is_context auto&& ctx, It&& it) noexcept
+   template <class It, class End>
+   [[nodiscard]] GLZ_ALWAYS_INLINE int decode_version(is_context auto&& ctx, It&& it, End&& end) noexcept
    {
+      if (it >= end) [[unlikely]] {
+         ctx.error = error_code::unexpected_end;
+         return -1;
+      }
+
       int index{};
       int version{};
       if (ei_decode_version(reinterpret_cast<const char*>(it), &index, &version) < 0) [[unlikely]] {
@@ -86,9 +375,14 @@ namespace glz
       return version;
    }
 
-   template <class It>
-   GLZ_ALWAYS_INLINE int get_type(is_context auto&& ctx, It&& it) noexcept
+   template <class It, class End>
+   GLZ_ALWAYS_INLINE int get_type(is_context auto&& ctx, It&& it, End&& end) noexcept
    {
+      size_t extent{};
+      if (!header_extent(ctx, it, end, extent)) {
+         return -1;
+      }
+
       int type{};
       int size{};
       int index{};
@@ -103,14 +397,13 @@ namespace glz
    template <class It0, class It1>
    auto skip_term(is_context auto&& ctx, It0&& it, It1&& end) noexcept
    {
-      int index{};
-      if (ei_skip_term(reinterpret_cast<const char*>(it), &index) < 0) {
-         ctx.error = error_code::syntax_error;
-         index = 0;
+      // Not ei_skip_term: it walks the term with no end to stop at, so a truncated value would
+      // be read past the buffer before any check on its index could run. term_extent performs
+      // the same walk bounded by `end`, and the skip is then only the advance.
+      size_t extent{};
+      if (term_extent(ctx, it, end, extent)) {
+         std::advance(it, extent);
       }
-
-      if (check_invalid_offset(ctx, it, end, index)) return;
-      std::advance(it, index);
    }
 
    template <num_t T, class... Args>
@@ -162,6 +455,9 @@ namespace glz
    template <class It0, class It1>
    GLZ_ALWAYS_INLINE void decode_token(auto&& value, is_context auto&& ctx, It0&& it, It1&& end)
    {
+      size_t extent{};
+      if (!header_extent(ctx, it, end, extent)) return;
+
       int index{};
       int type{};
       int sz{};
@@ -248,9 +544,14 @@ namespace glz
       }
    }
 
-   template <is_context Ctx, class It>
-   GLZ_ALWAYS_INLINE auto decode_list_header(Ctx&& ctx, It&& it) noexcept
+   template <is_context Ctx, class It, class End>
+   GLZ_ALWAYS_INLINE auto decode_list_header(Ctx&& ctx, It&& it, End&& end) noexcept
    {
+      size_t extent{};
+      if (!header_extent(ctx, it, end, extent)) {
+         return header_pair(-1ull, -1ull);
+      }
+
       int arity{};
       int index{};
       if (ei_decode_list_header(reinterpret_cast<const char*>(it), &index, &arity) < 0) [[unlikely]] {
@@ -266,10 +567,15 @@ namespace glz
    {
       using V = range_value_t<std::decay_t<T>>;
 
-      auto [arity, index] = decode_list_header(ctx, it);
+      auto [arity, index] = decode_list_header(ctx, it, end);
       if (bool(ctx.error)) {
          return;
       }
+
+      // Every element is at least one byte on the wire, so an arity larger than what the buffer
+      // holds is a truncated list. Checked before the resize below, which would otherwise hand
+      // the wire's count to the allocator: a six byte list header claiming 2^31 elements.
+      if (check_invalid_offset(ctx, it, end, arity)) return;
 
       if constexpr (resizable<T>) {
          value.resize(arity);
@@ -303,6 +609,9 @@ namespace glz
    template <auto Opts, class T, is_context Ctx, class It0, class It1>
    GLZ_ALWAYS_INLINE void decode_sequence(T&& value, Ctx&& ctx, It0&& it, It1&& end)
    {
+      size_t extent{};
+      if (!header_extent(ctx, it, end, extent)) return;
+
       int index{};
       int type{};
       int sz{};
@@ -348,9 +657,14 @@ namespace glz
       }
    }
 
-   template <is_context Ctx, class It>
-   GLZ_ALWAYS_INLINE auto decode_map_header(Ctx&& ctx, It&& it) noexcept
+   template <is_context Ctx, class It, class End>
+   GLZ_ALWAYS_INLINE auto decode_map_header(Ctx&& ctx, It&& it, End&& end) noexcept
    {
+      size_t extent{};
+      if (!header_extent(ctx, it, end, extent)) {
+         return header_pair(-1ull, -1ull);
+      }
+
       int arity{};
       int index{};
       if (ei_decode_map_header(reinterpret_cast<const char*>(it), &index, &arity) < 0) [[unlikely]] {
@@ -361,9 +675,14 @@ namespace glz
       return header_pair(static_cast<std::size_t>(arity), static_cast<std::size_t>(index));
    }
 
-   template <is_context Ctx, class It>
-   GLZ_ALWAYS_INLINE auto decode_tuple_header(Ctx&& ctx, It&& it) noexcept
+   template <is_context Ctx, class It, class End>
+   GLZ_ALWAYS_INLINE auto decode_tuple_header(Ctx&& ctx, It&& it, End&& end) noexcept
    {
+      size_t extent{};
+      if (!header_extent(ctx, it, end, extent)) {
+         return header_pair(-1ull, -1ull);
+      }
+
       int arity{};
       int index{};
       if (ei_decode_tuple_header(reinterpret_cast<const char*>(it), &index, &arity) < 0) [[unlikely]] {

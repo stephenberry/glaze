@@ -8,7 +8,9 @@
 #include <format>
 #include <map>
 #include <string>
+#include <tuple>
 #include <variant>
+#include <vector>
 
 #include "glaze/eetf/eetf_to_json.hpp"
 #include "glaze/eetf/read.hpp"
@@ -844,6 +846,138 @@ suite eetf_to_json_tests = [] {
       std::string round_trip{};
       expect(!glz::read_json(round_trip, json)) << json;
       expect(round_trip == payload);
+   };
+};
+
+// Untrusted input through the reader. Each case here read past the end of its buffer or
+// trusted a wire count before the fix; under ASan the test binary is the oracle for the
+// over-reads, and the error code is the check that the count is now refused.
+suite etf_untrusted_input_tests = [] {
+   "truncated_list_header_is_unexpected_end"_test = [] {
+      // version | LIST_EXT, and nothing else: the 4 byte arity is not in the buffer
+      const std::array<uint8_t, 2> buffer{131, uint8_t(ERL_LIST_EXT)};
+      std::vector<int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
+   "list_arity_beyond_buffer_is_not_allocated"_test = [] {
+      // version | LIST_EXT | arity 0x7FFFFFFF, no elements. A six byte message must not reach
+      // the allocator with a count of two billion.
+      const std::array<uint8_t, 6> buffer{131, uint8_t(ERL_LIST_EXT), 0x7F, 0xFF, 0xFF, 0xFF};
+      std::vector<int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
+   "truncated_tuple_element_is_unexpected_end"_test = [] {
+      // version | SMALL_TUPLE_EXT arity 2, no elements. Used to leave both members at their
+      // defaults and report success.
+      const std::array<uint8_t, 3> buffer{131, uint8_t(ERL_SMALL_TUPLE_EXT), 2};
+      std::tuple<int32_t, int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+   };
+
+   "map_entry_count_beyond_buffer_is_unexpected_end"_test = [] {
+      // version | MAP_EXT | arity 0xFFFFFFFF, no entries
+      const std::array<uint8_t, 6> buffer{131, uint8_t(ERL_MAP_EXT), 0xFF, 0xFF, 0xFF, 0xFF};
+      std::map<std::string, std::string> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
+   "truncated_skipped_value_is_unexpected_end"_test = [] {
+      // version | MAP_EXT arity 1 | SMALL_ATOM_UTF8_EXT 'b' (a key the struct does not have) |
+      // LIST_EXT and nothing else: skipping the unknown value runs off the end of the buffer.
+      const std::array<uint8_t, 10> buffer{131, uint8_t(ERL_MAP_EXT), 0, 0, 0, 1, uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1,
+                                           'b', uint8_t(ERL_LIST_EXT)};
+      simple value{};
+      constexpr auto opts = glz::eetf::eetf_opts{.format = glz::EETF, .error_on_unknown_keys = false};
+      const auto ec = glz::read<opts>(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+   };
+
+   "skip_over_references_lands_on_next_entry"_test = [] {
+      // Two entries: an unknown key 'b' whose value is a reference term, then 'a' : 5. The skip
+      // must consume exactly the reference (2 byte count, atom, creation, 4 bytes per id), so the
+      // second key is read where it starts. Both reference forms, since their creation widths
+      // differ and the count must not be mistaken for the tag that selects the width.
+      constexpr auto opts = glz::eetf::eetf_opts{.format = glz::EETF, .error_on_unknown_keys = false};
+
+      std::vector<uint8_t> buffer{131, uint8_t(ERL_MAP_EXT), 0, 0, 0, 2}; // version, map arity 2
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'b'}); // key 'b'
+      buffer.insert(buffer.end(), {uint8_t(ERL_NEW_REFERENCE_EXT), 0, 1}); // count 1
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 4, 'n', 'o', 'd', 'e'}); // node "node"
+      buffer.insert(buffer.end(), {0}); // creation, one byte
+      buffer.insert(buffer.end(), {0, 0, 0, 7}); // id
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'a', uint8_t(ERL_SMALL_INTEGER_EXT), 5});
+      simple value{};
+      const auto ec = glz::read<opts>(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value.a == 5);
+
+      buffer.clear();
+      buffer.insert(buffer.end(), {131, uint8_t(ERL_MAP_EXT), 0, 0, 0, 2}); // version, map arity 2
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'b'}); // key 'b'
+      buffer.insert(buffer.end(), {uint8_t(ERL_NEWER_REFERENCE_EXT), 0, 2}); // count 2
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 4, 'n', 'o', 'd', 'e'}); // node "node"
+      buffer.insert(buffer.end(), {0, 0, 0, 0}); // creation, four bytes
+      buffer.insert(buffer.end(), {0, 0, 0, 1, 0, 0, 0, 2}); // two ids
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'a', uint8_t(ERL_SMALL_INTEGER_EXT), 5});
+      simple value2{};
+      const auto ec2 = glz::read<opts>(value2, buffer);
+      expect(not ec2) << glz::format_error(ec2, "");
+      expect(value2.a == 5);
+   };
+
+   "valid_list_still_reads"_test = [] {
+      const std::array<uint8_t, 11> buffer{
+         131, // version
+         uint8_t(ERL_LIST_EXT),
+         0,
+         0,
+         0,
+         2, // arity 2
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         7, //
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         9, //
+         uint8_t(ERL_NIL_EXT), // tail
+      };
+      std::vector<int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value == std::vector<int32_t>{7, 9});
+   };
+
+   "valid_skipped_value_still_skips"_test = [] {
+      const std::array<uint8_t, 16> buffer{
+         131, // version
+         uint8_t(ERL_MAP_EXT),
+         0,
+         0,
+         0,
+         2, // arity 2
+         uint8_t(ERL_SMALL_ATOM_UTF8_EXT),
+         1,
+         'b', // key 'b': not a member of `simple`
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         3, // ... skipped
+         uint8_t(ERL_SMALL_ATOM_UTF8_EXT),
+         1,
+         'a', // key 'a'
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         5, // value 5
+      };
+      simple value{};
+      constexpr auto opts = glz::eetf::eetf_opts{.format = glz::EETF, .error_on_unknown_keys = false};
+      const auto ec = glz::read<opts>(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value.a == 5);
    };
 };
 
