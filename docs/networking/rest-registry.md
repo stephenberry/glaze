@@ -308,6 +308,19 @@ server.post("/orders", create_order, {
 });
 ```
 
+To change the document before serving it, build it with `make_openapi` once the routes are registered, and serve it from a route of your own:
+
+```cpp
+auto spec = server.make_openapi("User API", "1.0.0");
+spec.info.description = "Manages users and their orders";
+
+server.get("/openapi.json", [text = glz::write_json(spec).value()](const glz::request&, glz::response& res) {
+    res.content_type("application/json").body(text);
+});
+```
+
+`glz::open_api` holds the parts of the document that Glaze writes. To add others, such as `servers` or `security`, read the written document into a `glz::generic_u64` and set them there.
+
 ### Endpoint Discovery
 
 ```cpp

@@ -5,6 +5,7 @@
 #include <map>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "glaze/glaze.hpp"
 #include "glaze/net/http_client.hpp"
@@ -306,6 +307,53 @@ suite openapi_document_tests = [] {
       expect(spec["components"]["schemas"].size() == 2);
       expect(spec["components"]["schemas"]["x_y"]["properties"].contains("a"));
       expect(spec["components"]["schemas"]["x_y_2"]["properties"].contains("b"));
+   };
+
+   "the keywords MSVC writes in type names are not part of component names"_test = [] {
+      using glz::detail::openapi_component_name;
+      expect(openapi_component_name("shop::page<shop::order>") == "shop.page_shop.order");
+      expect(openapi_component_name("shop::pair<shop::item, shop::page<shop::color> >") ==
+             "shop.pair_shop.item_shop.page_shop.color");
+      // As MSVC writes them
+      expect(openapi_component_name("shop::page<struct shop::order>") == "shop.page_shop.order");
+      expect(openapi_component_name("shop::pair<class shop::item,struct shop::page<enum shop::color> >") ==
+             "shop.pair_shop.item_shop.page_shop.color");
+      expect(openapi_component_name("shop::page<const union shop::value>") == "shop.page_const_shop.value");
+
+      // Only a whole keyword in a template's arguments is left out
+      expect(openapi_component_name("shop::page<my_struct >") == "shop.page_my_struct");
+      expect(openapi_component_name("shop::page<structure>") == "shop.page_structure");
+      expect(openapi_component_name("first class ticket") == "first_class_ticket");
+      expect(openapi_component_name("x<struct ") == "x");
+   };
+
+   "a server's document can be changed before it is served"_test = [] {
+      glz::http_server server{};
+      server.get("/thing/:id", no_op);
+
+      auto spec = std::as_const(server).make_openapi("Things", "2.0.0");
+      expect(spec.info.title == "Things");
+      expect(spec.info.version == "2.0.0");
+      spec.info.description = "Everything in stock";
+      auto& operation = spec.paths.at("/thing/{id}").get.value();
+      operation.summary = "Find a thing";
+      operation.parameters->at(0).schema->type = std::string_view{"integer"};
+
+      // What glz::open_api has no member for can be added to the JSON
+      auto json = glz::read_json<json_t>(glz::write_json(spec).value()).value();
+      json_t::array_t servers{};
+      servers.emplace_back()["url"] = "https://example.com";
+      json["servers"] = std::move(servers);
+      server.get("/openapi.json", [text = glz::write_json(json).value()](const glz::request&, glz::response& res) {
+         res.content_type("application/json").body(text);
+      });
+
+      expect_usable(json);
+      expect(json["info"]["description"].get_string() == "Everything in stock");
+      const auto& get = json["paths"]["/thing/{id}"]["get"];
+      expect(get["summary"].get_string() == "Find a thing");
+      expect(get["parameters"][0]["schema"]["type"].get_string() == "integer");
+      expect(json["servers"][0]["url"].get_string() == "https://example.com");
    };
 
    "path parameters and wildcards are described"_test = [] {

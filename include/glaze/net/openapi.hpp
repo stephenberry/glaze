@@ -106,11 +106,30 @@ struct glz::meta<glz::openapi_path_item>
 
 namespace glz::detail
 {
+   // The length of the keyword that MSVC writes before a class or enum in a template's arguments, as in
+   // "page<struct item>", or zero if there is none at pos
+   inline size_t type_keyword_size(const std::string_view type_name, const size_t pos)
+   {
+      if (pos > 0 && (type_name[pos - 1] == '<' || type_name[pos - 1] == ',' || type_name[pos - 1] == ' ') &&
+          type_name.find('<') < pos) {
+         for (const std::string_view keyword : {"struct ", "class ", "enum ", "union "}) {
+            if (type_name.substr(pos).starts_with(keyword)) {
+               return keyword.size();
+            }
+         }
+      }
+      return 0;
+   }
+
    // A component name may hold only letters, digits, '.', '-' and '_', so "ns::page<ns::item>" is "ns.page_ns.item"
    inline std::string openapi_component_name(const std::string_view type_name)
    {
       std::string name{};
       for (size_t i = 0; i < type_name.size(); ++i) {
+         i += type_keyword_size(type_name, i); // not part of the name on other compilers
+         if (i == type_name.size()) {
+            break;
+         }
          const char c = type_name[i];
          if (type_name.substr(i).starts_with("::")) {
             name += '.';
@@ -330,7 +349,7 @@ namespace glz::detail
 
    // Describes the routes of a route_table
    template <class Routes>
-   open_api make_openapi(const Routes& routes, const std::string& title, const std::string& version)
+   open_api make_openapi(const Routes& routes, const std::string_view title, const std::string_view version)
    {
       open_api spec{};
       spec.info.title = title;

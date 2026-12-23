@@ -2152,9 +2152,24 @@ namespace glz
       }
 
       /**
+       * @brief Describe the routes registered so far as an OpenAPI 3.1 document.
+       *
+       * Use this instead of enable_openapi_spec to change the document before serving it, or to write it to a file.
+       *
+       * @param title The title of the API.
+       * @param version The version of the API.
+       * @return The document, which glz::write_json writes.
+       */
+      open_api make_openapi(std::string_view title = "API Specification", std::string_view version = "1.0.0") const
+      {
+         return detail::make_openapi(root_router.normal_routes.routes, title, version);
+      }
+
+      /**
        * @brief Enable API inspection by exposing an OpenAPI 3.1 specification.
        *
        * This provides a standard, machine-readable way for clients to discover the API.
+       * To change the document before it is served, use make_openapi.
        *
        * @param path The path to expose the OpenAPI JSON specification on.
        * @param title The title of the API.
@@ -2165,7 +2180,7 @@ namespace glz
                                        std::string_view title = "API Specification", std::string_view version = "1.0.0")
       {
          get(path, [this, title = std::string(title), version = std::string(version)](const request&, response& res) {
-            res.json(detail::make_openapi(root_router.normal_routes.routes, title, version));
+            res.json(make_openapi(title, version));
          });
          return *this;
       }
