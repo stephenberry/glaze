@@ -1,7 +1,7 @@
 // Unit tests for std::u8string support (both as buffer and value types)
 #include <string>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

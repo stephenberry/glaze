@@ -58,7 +58,8 @@ jobs:
           -DCMAKE_CXX_STANDARD=${{matrix.std}} \
           -DCMAKE_C_COMPILER=${{env.CC}} \
           -DCMAKE_CXX_COMPILER=${{env.CXX}} \
-          -DBUILD_TESTING=Off
+          -DBUILD_TESTING=Off \
+          -Dglaze_ENABLE_FUZZING=ON
 
     - name: Build
       run: cmake --build build -j $(nproc)

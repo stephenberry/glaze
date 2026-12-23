@@ -7,7 +7,7 @@
 #include <variant>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "speculation_guard.hpp"
 #include "ut/ut.hpp"
 

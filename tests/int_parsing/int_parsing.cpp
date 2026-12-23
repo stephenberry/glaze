@@ -5,7 +5,7 @@
 #include <random>
 #include <unordered_map>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/util/itoa.hpp"
 #include "glaze/util/itoa_40kb.hpp"
 #include "ut/ut.hpp"

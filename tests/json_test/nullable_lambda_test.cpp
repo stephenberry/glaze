@@ -5,7 +5,7 @@
 #include "glaze/beve/write.hpp"
 #include "glaze/cbor/read.hpp"
 #include "glaze/cbor/write.hpp"
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;
