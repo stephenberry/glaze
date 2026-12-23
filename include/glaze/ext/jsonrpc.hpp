@@ -82,6 +82,12 @@ namespace glz::rpc
          return {error_e::invalid_request, format_err.empty() ? std::nullopt : std::optional{format_err},
                  std::string(code_as_sv(error_e::invalid_request))};
       }
+      static error invalid_params(const error_ctx& pe, auto& buffer)
+      {
+         std::string format_err{format_error(pe, buffer)};
+         return {error_e::invalid_params, format_err.empty() ? std::nullopt : std::optional{format_err},
+                 std::string(code_as_sv(error_e::invalid_params))};
+      }
       static error version(std::string_view presumed_version)
       {
          return {error_e::invalid_request,
@@ -333,7 +339,8 @@ namespace glz::rpc
 
       using raw_call_return_t = std::vector<raw_response_t>;
       // Return JSON stringified std::vector<response_t> meaning it can both be error and non-error and batch request
-      // response. If `id` is null in json_request a response will not be generated
+      // response. A notification, which is a valid request whose `id` is null or absent, is never answered, even if it
+      // fails. With nothing to answer, as for a batch of notifications, the returned string or vector is empty.
       // If you would like to handle errors for each request:
       // auto response_vector = server.call<decltype(server_instance)::raw_call_return_t>("...");
       // std::string response = glz::write_json(response_vector);
@@ -362,7 +369,11 @@ namespace glz::rpc
             return return_helper(raw_response_t{rpc::error{error_e::invalid_request}});
          }
          if (batch_requests.has_value()) {
-            return return_helper(batch_request(batch_requests.value()));
+            auto responses{batch_request(batch_requests.value())};
+            if (responses.empty()) {
+               return {}; // only notifications, which are not answered with an empty array either
+            }
+            return return_helper(std::move(responses));
          }
 
          // At this point we are with a single request
@@ -402,6 +413,10 @@ namespace glz::rpc
          }
          const std::string_view method_name{*req.method};
 
+         // Only now is the request known to be valid, and so to be a notification if it has no id. A malformed one is
+         // answered with a null id above.
+         const bool is_notification = std::holds_alternative<glz::generic::null_t>(req.id);
+
          std::optional<response_t<glz::raw_json>> return_v{};
          bool method_found = methods.any([&json_request, &req, method_name, &return_v](auto&& method) -> bool {
             using meth_t = std::remove_reference_t<decltype(method)>;
@@ -416,10 +431,6 @@ namespace glz::rpc
                   auto json_result = glz::write_json(result);
                   if (json_result) {
                      return_v = raw_response_t{std::move(req.id), std::move(json_result.value())};
-                     if (std::holds_alternative<glz::generic::null_t>(req.id)) {
-                        // rpc notification requires no response
-                        return_v = std::nullopt;
-                     }
                   }
                   else {
                      return_v = raw_response_t{std::move(req.id),
@@ -433,10 +444,14 @@ namespace glz::rpc
             else {
                // TODO: Finish thought, glaze does not error on missing field:
                // https://github.com/stephenberry/glaze/issues/207
-               return_v = raw_response_t{std::move(req.id), rpc::error::invalid(params_request.error(), json_request)};
+               return_v =
+                  raw_response_t{std::move(req.id), rpc::error::invalid_params(params_request.error(), json_request)};
             }
             return true;
          });
+         if (is_notification) {
+            return std::nullopt;
+         }
          if (!method_found) {
             return raw_response_t{std::move(req.id), rpc::error::method(method_name)};
          }

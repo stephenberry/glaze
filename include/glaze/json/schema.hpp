@@ -687,6 +687,18 @@ namespace glz
          return vec;
       }
 
+      inline bool lists_null_type(const schema& s)
+      {
+         if (!s.type) {
+            return false;
+         }
+         if (auto* type = std::get_if<sv>(&*s.type)) {
+            return *type == "null";
+         }
+         const auto& types = std::get<std::vector<sv>>(*s.type);
+         return std::find(types.begin(), types.end(), "null") != types.end();
+      }
+
       template <array_t T>
          requires(!filesystem_path<T>)
       struct to_json_schema<T>
@@ -821,6 +833,11 @@ namespace glz
                if (std::find(vec.begin(), vec.end(), "null") == vec.end()) {
                   vec.emplace_back("null");
                }
+            }
+            // An enum or variant also lists its alternatives in `oneOf`, which a value has to match exactly one of. So
+            // null needs a branch there too, unless an alternative such as std::monostate already has it.
+            if (s.oneOf && std::none_of(s.oneOf->begin(), s.oneOf->end(), lists_null_type)) {
+               s.oneOf->emplace_back().type = sv{"null"};
             }
          }
       };
