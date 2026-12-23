@@ -238,6 +238,58 @@ ut::suite struct_test_cases = [] {
       ut::expect(response_vec.at(0).error->code == rpc::error_e::method_not_found);
    };
 
+   ut::test("server invalid params") = [&server] {
+      server.on<"foo">([](const foo_params&) -> foo_result { return {}; });
+
+      for (const std::string params : {R"({"foo_a":"text"})", R"({"unknown":1})", "[1]"}) {
+         const std::string request = R"({"jsonrpc":"2.0","method":"foo","params":)" + params + R"(,"id":"uuid"})";
+         auto response_vec = server.call<std::vector<rpc::response_t<glz::raw_json>>>(request);
+         ut::expect(response_vec.size() == 1);
+         ut::expect(response_vec.at(0).error.has_value());
+         ut::expect(response_vec.at(0).error->code == rpc::error_e::invalid_params);
+         ut::expect(response_vec.at(0).error->message == "Invalid params");
+         ut::expect(std::get<std::string_view>(response_vec.at(0).id) == "uuid");
+      }
+   };
+
+   ut::test("server does not answer a notification that fails") = [&server] {
+      server.on<"foo">([](const foo_params&) -> foo_result { return {}; });
+      server.on<"bar">([](const bar_params&) { return rpc::error{rpc::error_e::internal, "failed"}; });
+
+      const std::string unknown_method = R"({"jsonrpc":"2.0","method":"invalid_method_name")";
+      const std::string invalid_params = R"({"jsonrpc":"2.0","method":"foo","params":{"foo_a":"text"})";
+      const std::string failing_method = R"({"jsonrpc":"2.0","method":"bar","params":{"bar_a":1,"bar_b":""})";
+
+      std::string batch = "[";
+      for (const auto& notification : {unknown_method, invalid_params, failing_method}) {
+         for (const std::string id : {"}", R"(,"id":null})"}) {
+            ut::expect(server.call(notification + id).empty()) << notification + id;
+            batch += notification + id + ",";
+         }
+         ut::expect(!server.call(notification + R"(,"id":1})").empty()) << notification;
+      }
+
+      // The rest of a batch is answered, and a batch of only notifications is not
+      ut::expect(server.call(batch + R"({"jsonrpc":"2.0","method":"foo","params":{},"id":7}])") ==
+                 R"([{"jsonrpc":"2.0","result":{"foo_c":false,"foo_d":""},"id":7}])");
+      batch.back() = ']';
+      ut::expect(server.call(batch).empty()) << server.call(batch);
+      ut::expect(server.call<std::vector<rpc::response_t<glz::raw_json>>>(batch).empty());
+   };
+
+   // Without a valid request there is no notification, so the spec answers these with a null id.
+   ut::test("server answers a malformed request that has no id") = [&server] {
+      for (const std::string request :
+           {R"({})", R"({"jsonrpc":"2.0"})", R"({"method":"foo"})", R"({"jsonrpc":"1.0","method":"foo"})",
+            R"({"jsonrpc":"2.0","method":1,"params":"bar"})"}) {
+         for (const auto& text : {request, "[" + request + "]"}) {
+            const auto response = server.call(text);
+            ut::expect(response.find(R"("code":-32600)") != std::string::npos) << text << response;
+            ut::expect(response.find(R"("id":null)") != std::string::npos) << text << response;
+         }
+      }
+   };
+
    ut::test("server invalid json") = [&server] {
       server.on<"foo">([](const foo_params&) -> foo_result { return {}; });
 

@@ -391,14 +391,7 @@ namespace glz
             else {
                using val_t = field_t<DT, I>;
 
-               decltype(auto) member = [&]() -> decltype(auto) {
-                  if constexpr (reflectable<DT>) {
-                     return get<I>(t);
-                  }
-                  else {
-                     return get<I>(reflect<DT>::values);
-                  }
-               }();
+               decltype(auto) member = reflected_element<DT, I>(t);
 
                if constexpr (Opts.skip_null_members && null_t<val_t>) {
                   if constexpr (always_null_t<val_t>) {

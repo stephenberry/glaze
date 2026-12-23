@@ -48,6 +48,24 @@ namespace
       return read_response(socket);
    }
 
+   // Reads one chunk instead of reading to EOF. An accepted upgrade answers 101 and then
+   // waits for frames without closing, so read_response would wait with it.
+   std::string send_raw_first_chunk(uint16_t port, const std::string& request)
+   {
+      asio::io_context io_ctx;
+      asio::ip::tcp::socket socket(io_ctx);
+      asio::ip::tcp::endpoint endpoint(asio::ip::make_address(test_host), port);
+      asio::error_code ec;
+      socket.connect(endpoint, ec);
+      if (ec) {
+         return "";
+      }
+      asio::write(socket, asio::buffer(request.data(), request.size()));
+      std::array<char, 4096> buf{};
+      const std::size_t n = socket.read_some(asio::buffer(buf), ec);
+      return std::string(buf.data(), n);
+   }
+
 } // namespace
 
 static void error_handler(std::error_code, std::source_location) {}
@@ -138,6 +156,10 @@ suite http_smuggling_suite = [] {
       res.as_event_stream();
       glz::streaming_utils::send_periodic_data<int>(res.stream, [] { return 1; }, std::chrono::milliseconds(20), 500);
    });
+   // A WebSocket route, so the upgrade cases below reach the handover rather than a 404.
+   // The session itself is never driven, so the server needs no callbacks on it.
+   auto ws_server = std::make_shared<glz::websocket_server>();
+   server.websocket("/ws", ws_server);
    server.enable_cors();
    server.bind(test_host, 0);
    const uint16_t test_port = server.port();
@@ -601,6 +623,103 @@ suite http_smuggling_suite = [] {
 
       expect(response.find("Connection: close\r\n") != std::string::npos) << "got: " << response;
       expect(response.find("keep-alive") == std::string::npos) << "got: " << response;
+   };
+
+   // An upgrade hands the socket to the WebSocket reader without consuming a request body,
+   // so a handshake that frames one desyncs the connection: the body is read as the
+   // session's opening frames while a proxy in front counts it as the request's body.
+   // RFC 6455 4.1 also fixes the handshake's method as GET.
+   "A WebSocket upgrade carrying a body is refused, not desynced"_test = [&] {
+      const std::string payload =
+         "POST /ws HTTP/1.1\r\n"
+         "Host: localhost\r\n"
+         "Upgrade: websocket\r\n"
+         "Connection: Upgrade\r\n"
+         "Sec-WebSocket-Version: 13\r\n"
+         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+         "Content-Length: 53\r\n"
+         "\r\n"
+         "GET /smuggled HTTP/1.1\r\n"
+         "Host: localhost\r\n"
+         "Connection: close\r\n"
+         "\r\n";
+
+      std::future<std::string> f =
+         std::async(std::launch::async, [&] { return send_raw_first_chunk(test_port, payload); });
+
+      auto future_timeout = std::chrono::system_clock::now() + std::chrono::seconds(5);
+      std::string response;
+      if (std::future_status::ready == f.wait_until(future_timeout)) {
+         response = f.get();
+      }
+
+      expect(response.find("HTTP/1.1 400") != std::string::npos)
+         << "Expected 400 for an upgrade that frames a body, got: " << response;
+      expect(response.find("HTTP/1.1 101") == std::string::npos)
+         << "The handshake must not be accepted, got: " << response;
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      expect(smuggled_hits.load(std::memory_order_relaxed) == 0) << "Smuggled request reached a route handler";
+   };
+
+   // An upgrade is answered 501 for Transfer-Encoding as any other request is. It used to be
+   // dispatched before that check, so a chunked body on a handshake skipped it.
+   "A WebSocket upgrade carrying Transfer-Encoding is refused"_test = [&] {
+      const std::string payload =
+         "GET /ws HTTP/1.1\r\n"
+         "Host: localhost\r\n"
+         "Upgrade: websocket\r\n"
+         "Connection: Upgrade\r\n"
+         "Sec-WebSocket-Version: 13\r\n"
+         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+         "Transfer-Encoding: chunked\r\n"
+         "\r\n"
+         "16\r\n"
+         "GET /smuggled HTTP/1.1\r\n"
+         "\r\n"
+         "0\r\n"
+         "\r\n";
+
+      std::future<std::string> f =
+         std::async(std::launch::async, [&] { return send_raw_first_chunk(test_port, payload); });
+
+      auto future_timeout = std::chrono::system_clock::now() + std::chrono::seconds(5);
+      std::string response;
+      if (std::future_status::ready == f.wait_until(future_timeout)) {
+         response = f.get();
+      }
+
+      expect(response.find("HTTP/1.1 501") != std::string::npos)
+         << "Expected 501 for an upgrade carrying Transfer-Encoding, got: " << response;
+      expect(response.find("HTTP/1.1 101") == std::string::npos)
+         << "The handshake must not be accepted, got: " << response;
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      expect(smuggled_hits.load(std::memory_order_relaxed) == 0) << "Smuggled request reached a route handler";
+   };
+
+   // The tolerated branch: "Content-Length: 0" frames no body, and clients that state it on
+   // a bodyless request are common, so refusing every Content-Length would break them.
+   "A WebSocket upgrade stating Content-Length: 0 is still accepted"_test = [&] {
+      const std::string payload =
+         "GET /ws HTTP/1.1\r\n"
+         "Host: localhost\r\n"
+         "Upgrade: websocket\r\n"
+         "Connection: Upgrade\r\n"
+         "Sec-WebSocket-Version: 13\r\n"
+         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+         "Content-Length: 0\r\n"
+         "\r\n";
+
+      std::future<std::string> f =
+         std::async(std::launch::async, [&] { return send_raw_first_chunk(test_port, payload); });
+
+      auto future_timeout = std::chrono::system_clock::now() + std::chrono::seconds(5);
+      std::string response;
+      if (std::future_status::ready == f.wait_until(future_timeout)) {
+         response = f.get();
+      }
+
+      expect(response.find("HTTP/1.1 101") != std::string::npos)
+         << "A bodyless upgrade should still complete the handshake, got: " << response;
    };
 
    server.stop();

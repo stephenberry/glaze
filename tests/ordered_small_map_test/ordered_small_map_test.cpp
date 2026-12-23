@@ -1229,4 +1229,55 @@ suite ordered_small_map_tests = [] {
 #endif
 };
 
+suite ordered_small_map_bloom_tests = [] {
+   "no duplicate key after erase invalidates the index"_test = [] {
+      glz::ordered_small_map<int> map;
+      for (int i = 0; i < 20; ++i) {
+         map[std::to_string(i)] = i;
+      }
+      for (int i = 0; i < 12; ++i) {
+         expect(map.erase(std::to_string(i)) == 1);
+      }
+      expect(map.size() == 8);
+
+      // Erasing invalidates the index but leaves the bloom filter in place. A key inserted at the linear-search
+      // size must still set its bit: once the map grows past that size, the filter decides whether a key is new.
+      map["fresh"] = 1;
+      for (int i = 100; i < 110; ++i) {
+         map[std::to_string(i)] = i;
+      }
+      map["fresh"] = 2;
+      expect(map.size() == 19);
+      expect(map.count("fresh") == 1);
+      expect(map["fresh"] == 2);
+
+      size_t entries = 0;
+      for (const auto& [key, value] : map) {
+         entries += key == "fresh";
+      }
+      expect(entries == 1);
+   };
+
+   "no duplicate key through try_emplace or insert_or_assign after erase"_test = [] {
+      glz::ordered_small_map<int> map;
+      for (int i = 0; i < 20; ++i) {
+         map[std::to_string(i)] = i;
+      }
+      for (int i = 0; i < 12; ++i) {
+         expect(map.erase(std::to_string(i)) == 1);
+      }
+
+      expect(map.try_emplace(std::string{"a"}, 1).second);
+      expect(map.insert_or_assign(std::string{"b"}, 2).second);
+      for (int i = 100; i < 110; ++i) {
+         map[std::to_string(i)] = i;
+      }
+      expect(not map.try_emplace(std::string{"a"}, 3).second);
+      expect(not map.insert_or_assign(std::string{"b"}, 4).second);
+      expect(map.size() == 20);
+      expect(map["a"] == 1);
+      expect(map["b"] == 4);
+   };
+};
+
 int main() { return 0; }

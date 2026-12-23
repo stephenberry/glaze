@@ -5,6 +5,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <type_traits>
 
 // Detection: is std::to_chars for floating-point available?
@@ -292,7 +293,8 @@ namespace glz
                constexpr auto max_precision = uint8_t(check_float_max_write_precision(Opts));
                constexpr bool narrows = max_precision > 0 && max_precision < sizeof(V);
 #if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
-               constexpr bool has_full_precision_writer = is_any_of<V, float, double> || is_float128<V>;
+               constexpr bool has_full_precision_writer =
+                  true; // float/double via glz::to_chars, the rest via std::to_chars
 #else
                constexpr bool has_full_precision_writer = is_any_of<V, float, double>;
 #endif
@@ -326,11 +328,14 @@ namespace glz
                   const auto end = glz::to_chars(start, value);
                   ix += size_t(end - start);
                }
-// float128_t requires std::to_chars for floating-point, unavailable on older Apple platforms (iOS < 16.3)
+// Every floating-point type that is not float or double is written with std::to_chars: 12-byte long double
+// on i386, 16-byte long double and float128 elsewhere, and the 8-byte long double of MSVC and ARM, which is a
+// distinct type even though it has double's precision. std::to_chars for floating point is unavailable on
+// older Apple platforms (iOS < 16.3).
 #if !defined(_LIBCPP_VERSION) || _LIBCPP_AVAILABILITY_HAS_TO_CHARS_FLOATING_POINT
-               else if constexpr (is_float128<V>) {
+               else if constexpr (std::floating_point<V> && not is_any_of<V, float, double>) {
                   const auto start = reinterpret_cast<char*>(&b[ix]);
-                  const auto [ptr, ec] = std::to_chars(start, &b[0] + b.size(), value, std::chars_format::general);
+                  const auto [ptr, ec] = std::to_chars(start, &b[0] + std::size(b), value, std::chars_format::general);
                   if (ec != std::errc()) {
                      ctx.error = error_code::unexpected_end;
                      return;

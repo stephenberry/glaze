@@ -137,7 +137,7 @@ BEVE size: 611 bytes
 
 > [!TIP]
 >
-> See the [example_json](https://github.com/stephenberry/glaze/blob/main/tests/example_json/example_json.cpp) unit test for basic examples of how to use Glaze. See [json_test](https://github.com/stephenberry/glaze/blob/main/tests/json_test/json_test.cpp) for an extensive test of features.
+> See the [example_json](https://github.com/stephenberry/glaze/blob/main/tests/example_json/example_json.cpp) unit test for basic examples of how to use Glaze. See [json_test](https://github.com/stephenberry/glaze/tree/main/tests/json_test) for an extensive test of features.
 
 Your struct will automatically get reflected! No metadata is required by the user.
 
@@ -1322,6 +1322,8 @@ std::vector<std::string> x = { "Hello", "World", "Ice", "Cream" };
 std::string s = glz::write_ndjson(x).value_or("error");
 auto ec = glz::read_ndjson(x, s);
 ```
+
+When reading, each record must be on its own line, ended by `\n` or `\r\n`. Blank lines, and spaces or tabs around a record, are ignored. To read JSON values that are not separated by line breaks, use a [`json_stream_reader`](https://stephenberry.github.io/glaze/streaming/).
 
 # More Features
 

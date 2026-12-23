@@ -1747,14 +1747,7 @@ namespace glz
                      return;
                   }
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   serialize<BEVE>::op<Opts>(get_member(value, member), ctx, b, ix);
                   if constexpr (is_output_streaming<std::remove_cvref_t<B>>) {
@@ -1795,14 +1788,7 @@ namespace glz
                      return;
                   }
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   serialize<BEVE>::op<Opts>(get_member(value, member), ctx, b, ix);
                   if constexpr (is_output_streaming<std::remove_cvref_t<B>>) {
