@@ -17,7 +17,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 
 namespace
 {

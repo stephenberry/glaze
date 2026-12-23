@@ -7,7 +7,7 @@
 #include <thread>
 #include <utility>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/net/http_client.hpp"
 #include "glaze/net/http_server.hpp"
 #include "glaze/rpc/registry.hpp"

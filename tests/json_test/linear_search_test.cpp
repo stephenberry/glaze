@@ -1,7 +1,7 @@
 // Tests for linear_search compile-time option
 // This option uses linear key search instead of hash tables for smaller binary size
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

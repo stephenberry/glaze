@@ -1837,8 +1837,6 @@ namespace glz
 
    constexpr std::optional<size_t> find_unique_index(const auto& strings)
    {
-      namespace ranges = std::ranges;
-
       const auto N = strings.size();
 
       if (N == 0) {
@@ -1857,41 +1855,31 @@ namespace glz
          return {};
       }
 
-      std::vector<std::vector<uint8_t>> cols(min_length);
-
-      for (const auto& s : strings) {
-         // for each character in the string
-         for (size_t c = 0; c < min_length; ++c) {
-            cols[c].emplace_back(s[c]);
+      // A column is unique when every key has a different byte there. A 256 entry
+      // seen-table checks that in O(N) per column, without the heap allocation and
+      // std::ranges::sort instantiation the previous vector-of-columns approach
+      // needed for each reflected key count N at compile time.
+      for (size_t c = 0; c < min_length; ++c) {
+         std::array<uint8_t, 256> seen{};
+         bool unique = true;
+         for (size_t i = 0; i < N; ++i) {
+            const auto ch = static_cast<uint8_t>(strings[i][c]);
+            if (seen[ch]) {
+               unique = false;
+               break;
+            }
+            seen[ch] = 1;
+         }
+         if (unique) {
+            return c;
          }
       }
 
-      // sort columns so that we can determine
-      // if the column is unique
-      size_t best_index{};
-      size_t best_count{};
-      for (size_t i = 0; i < min_length; ++i) {
-         auto& col = cols[i];
-         ranges::sort(col);
-         if (auto it = ranges::adjacent_find(col); it == col.end()) {
-            // no duplicates found
-            best_count = col.size();
-            best_index = i;
-            break;
-         }
-      }
-
-      if (best_count == 0) {
-         return {};
-      }
-
-      return best_index;
+      return {};
    }
 
    constexpr std::optional<size_t> find_unique_sized_index(const auto& strings)
    {
-      namespace ranges = std::ranges;
-
       const auto N = strings.size();
 
       if (N == 0) {
@@ -1914,37 +1902,29 @@ namespace glz
          return {};
       }
 
-      std::vector<std::vector<uint16_t>> cols(min_length);
-
-      for (size_t i = 0; i < N; ++i) {
-         const auto& s = strings[i];
-         // for each character in the string
-         for (size_t c = 0; c < min_length; ++c) {
-            const auto k = uint16_t(uint16_t(s[c]) | (uint16_t(s.size()) << 8));
-            cols[c].emplace_back(k);
+      // Same pairwise uniqueness check as find_unique_index, over the
+      // (character, length) pair used by the sized hash. Avoids the per-N
+      // std::vector and std::ranges::sort instantiations.
+      const auto key_at = [&](const size_t i, const size_t c) -> uint16_t {
+         return uint16_t(uint16_t(strings[i][c]) | (uint16_t(strings[i].size()) << 8));
+      };
+      for (size_t c = 0; c < min_length; ++c) {
+         bool unique = true;
+         for (size_t i = 0; i < N && unique; ++i) {
+            const auto ki = key_at(i, c);
+            for (size_t j = i + 1; j < N; ++j) {
+               if (ki == key_at(j, c)) {
+                  unique = false;
+                  break;
+               }
+            }
+         }
+         if (unique) {
+            return c;
          }
       }
 
-      // sort columns so that we can determine
-      // if the column is unique
-      size_t best_index{};
-      size_t best_count{};
-      for (size_t i = 0; i < min_length; ++i) {
-         auto& col = cols[i];
-         ranges::sort(col);
-         if (auto it = ranges::adjacent_find(col); it == col.end()) {
-            // no duplicates found
-            best_count = col.size();
-            best_index = i;
-            break;
-         }
-      }
-
-      if (best_count == 0) {
-         return {};
-      }
-
-      return best_index;
+      return {};
    }
 
    // For full hashing we perform a rich_bitmix on the tail end
@@ -2084,7 +2064,17 @@ namespace glz
          }
       }
 
-      std::ranges::sort(k);
+      // Hand-rolled insertion sort: N is the struct key count (typically small), and
+      // this avoids instantiating std::ranges::sort per ChunkType and N at compile time.
+      for (size_t i = 1; i < N; ++i) {
+         const auto key = k[i];
+         size_t j = i;
+         while (j > 0 && k[j - 1] > key) {
+            k[j] = k[j - 1];
+            --j;
+         }
+         k[j] = key;
+      }
 
       for (size_t i = 0; i < N - 1; ++i) {
          const auto diff = k[i + 1] - k[i];
@@ -2167,8 +2157,6 @@ namespace glz
    template <size_t N>
    constexpr auto make_keys_info(const std::array<sv, N>& keys)
    {
-      namespace ranges = std::ranges;
-
       keys_info_t info{N};
 
       if constexpr (N == 0) {

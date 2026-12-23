@@ -5,7 +5,7 @@
 #include <variant>
 
 #include "glaze/core/convert_struct.hpp"
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 
 using namespace ut;
 

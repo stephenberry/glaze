@@ -1,6 +1,6 @@
 #include <iostream>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 
 namespace mylib
 {
