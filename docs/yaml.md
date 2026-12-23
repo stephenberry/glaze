@@ -187,6 +187,8 @@ neg_infinity: -.inf
 not_a_number: .nan
 ```
 
+Hex, octal and binary integers may carry a sign (`-0x1A`) and group digits with `_` (`0xFF_FF`). Every character after the prefix must be a digit of that base or `_`, so `0x1G` is a `parse_number_failure`, not `1`.
+
 ### Booleans
 
 ```yaml
@@ -299,6 +301,7 @@ The `glz::yaml::yaml_opts` struct provides YAML-specific options:
 | `skip_null_members` | `true` | Skip null values when writing |
 | `indent_width` | `2` | Spaces per indent level when writing (minimum 2) |
 | `flow_style` | `false` | Use flow style (compact) output |
+| `max_alias_expansion_factor` | `16` | How many times over the input aliases may replay when reading; `0` = no limit. See [Alias expansion limit](#alias-expansion-limit) |
 
 A sequence dash takes the first column of its element's indent and is padded across the rest, so
 a mapping continued on following lines aligns with its first key:
@@ -532,6 +535,18 @@ glz::generic parsed{};
 auto ec = glz::read_yaml<glz::opts{.error_on_unknown_keys = false}>(parsed, yaml);
 // ec is truthy — undefined alias
 ```
+
+### Alias expansion limit
+
+Each alias re-reads its anchor, so a small document can expand into a huge one (the "billion laughs" pattern). A read fails with `error_code::exceeded_max_expansion` once its aliases have replayed more than `max_alias_expansion_factor` times the input size, or 2 MiB if that is larger. Each replay is charged its anchor's size plus a small fixed cost. This keeps a hostile document to tens of megabytes and a fraction of a second, while ordinary anchor reuse is far below the limit.
+
+A document that legitimately expands further, such as a generated config that pulls a large template into thousands of entries, can raise the factor, or set it to `0` for trusted input:
+
+```cpp
+auto ec = glz::read<glz::yaml::yaml_opts{.max_alias_expansion_factor = 128}>(value, yaml);
+```
+
+A custom options struct can declare `size_t max_alias_expansion_factor` instead.
 
 ### Current Anchor Limitations
 

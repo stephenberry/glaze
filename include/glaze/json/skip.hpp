@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <span>
+#include <string>
 #include <type_traits>
 
 #include "glaze/core/streaming_state.hpp"
@@ -12,16 +13,27 @@
 
 namespace glz
 {
+   // A value cannot start with a delimiter. The skippers below consume bare tokens up to the next delimiter, so
+   // without this check `{"a":1,"z":}` and `[,]` would skip an empty value and parse successfully.
+   GLZ_ALWAYS_INLINE bool skip_rejects_leading_delimiter(is_context auto& ctx, const char c) noexcept
+   {
+      if (c == ',' || c == '}' || c == ']') [[unlikely]] {
+         ctx.error = error_code::syntax_error;
+         return true;
+      }
+      return false;
+   }
+
    template <>
    struct skip_value<JSON>
    {
       template <auto Opts>
          requires(not Opts.comments)
-      GLZ_ALWAYS_INLINE static void op(is_context auto&& ctx, auto&& it, auto end) noexcept;
+      GLZ_ALWAYS_INLINE static void op(is_context auto&& ctx, auto&& it, auto&& end) noexcept;
 
       template <auto Opts>
          requires(bool(Opts.comments))
-      GLZ_ALWAYS_INLINE static void op(is_context auto&& ctx, auto&& it, auto end) noexcept;
+      GLZ_ALWAYS_INLINE static void op(is_context auto&& ctx, auto&& it, auto&& end) noexcept;
    };
 
    template <auto Opts>
@@ -188,19 +200,25 @@ namespace glz
    // nesting state is tracked across refills, so skipped values may be
    // arbitrarily larger than the buffer (e.g. unknown keys holding large arrays).
    // Skipped bytes are consumed and not validated, matching the non-validating
-   // skip path. After this returns, the caller's `end` may be stale; callers
-   // resynchronize iterators at their streaming refill checkpoints.
+   // skip path. After this returns, the caller's `end` may be stale; see
+   // resync_window_end.
+   //
+   // A reader that wants the bytes it skips passes `skipped`, which they are appended to as refills
+   // release them. It cannot take them from the window afterwards, since the window has moved on.
    template <auto Opts>
       requires(not Opts.comments)
-   void skip_value_streaming(is_context auto&& ctx, auto&& it, auto end) noexcept
+   void skip_value_streaming(is_context auto&& ctx, auto&& it, auto end, std::string* skipped = nullptr)
    {
+      const char* unsaved = it; // where the skipped bytes that are still only in the window begin
+      const auto save = [&] {
+         if (skipped) {
+            skipped->append(unsaved, size_t(it - unsaved));
+         }
+      };
       const auto refill = [&]() -> bool {
-         const size_t consumed = static_cast<size_t>(it - ctx.stream.data());
-         const char* new_it;
-         const char* new_end;
-         ctx.stream.consume_and_refill(consumed, new_it, new_end);
-         it = new_it;
-         end = new_end;
+         save();
+         refill_window(ctx, it, end);
+         unsaved = it;
          return it < end;
       };
 
@@ -217,6 +235,9 @@ namespace glz
       }
 
       const char open = *it;
+      if (skip_rejects_leading_delimiter(ctx, open)) {
+         return;
+      }
       if (open == '{' || open == '[') {
          ++it;
          size_t depth = 1;
@@ -301,6 +322,7 @@ namespace glz
             ++it;
          }
       }
+      save();
    }
 
    // parse_value is used for JSON pointer reading
@@ -321,7 +343,7 @@ namespace glz
 
    template <auto Opts>
       requires(not Opts.comments)
-   GLZ_ALWAYS_INLINE void skip_value<JSON>::op(is_context auto&& ctx, auto&& it, auto end) noexcept
+   GLZ_ALWAYS_INLINE void skip_value<JSON>::op(is_context auto&& ctx, auto&& it, auto&& end) noexcept
    {
       using namespace glz::detail;
 
@@ -330,6 +352,7 @@ namespace glz
       if constexpr (has_streaming_state<decltype(ctx)> && not check_validate_skipped(Opts)) {
          if (ctx.stream.enabled()) {
             skip_value_streaming<Opts>(ctx, it, end);
+            resync_window_end(ctx, end);
             return;
          }
       }
@@ -339,6 +362,9 @@ namespace glz
             if (skip_ws<Opts>(ctx, it, end)) {
                return;
             }
+         }
+         if (skip_rejects_leading_delimiter(ctx, *it)) {
+            return;
          }
          while (true) {
             switch (*it) {
@@ -440,7 +466,7 @@ namespace glz
 
    template <auto Opts>
       requires(bool(Opts.comments))
-   GLZ_ALWAYS_INLINE void skip_value<JSON>::op(is_context auto&& ctx, auto&& it, auto end) noexcept
+   GLZ_ALWAYS_INLINE void skip_value<JSON>::op(is_context auto&& ctx, auto&& it, auto&& end) noexcept
    {
       using namespace glz::detail;
 
@@ -448,6 +474,9 @@ namespace glz
          if (skip_ws<Opts>(ctx, it, end)) {
             return;
          }
+      }
+      if (skip_rejects_leading_delimiter(ctx, *it)) {
+         return;
       }
       switch (*it) {
       case '{': {
@@ -491,5 +520,28 @@ namespace glz
          skip_number<Opts>(ctx, it, end);
       }
       }
+   }
+
+   // Skip a value and copy its text, as it stands in the input, into `raw`. The value may outrun a
+   // streaming read's window, so there its bytes are collected as they go by.
+   template <auto Opts>
+   GLZ_ALWAYS_INLINE void skip_value_to(auto& raw, is_context auto&& ctx, auto&& it, auto&& end)
+   {
+      if constexpr (has_streaming_state<decltype(ctx)> && not Opts.comments && not check_validate_skipped(Opts)) {
+         if (ctx.stream.enabled()) {
+            std::string bytes{};
+            skip_value_streaming<Opts>(ctx, it, end, &bytes);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            resync_window_end(ctx, end);
+            raw = {bytes.data(), bytes.size()};
+            return;
+         }
+      }
+      const auto start = it;
+      skip_value<JSON>::op<Opts>(ctx, it, end);
+      if (bool(ctx.error)) [[unlikely]]
+         return;
+      raw = {start, static_cast<size_t>(it - start)};
    }
 }

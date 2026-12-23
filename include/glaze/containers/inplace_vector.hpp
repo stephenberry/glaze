@@ -91,6 +91,27 @@ namespace glz
             }
          }
 
+         // Replaces the contents with the n elements starting at first, for the assignment operators. Live elements are
+         // assigned over and the remainder is constructed or destroyed. Pass move iterators to move the source
+         // elements.
+         template <class InputIt>
+         constexpr void assign_n(InputIt first, size_type n)
+         {
+            const size_type old_size = storage_size();
+            const size_type common = (std::min)(n, old_size);
+            for (size_type i = 0; i < common; ++i, ++first) {
+               this->data_ptr()[i] = *first;
+            }
+            if (n > old_size) {
+               // uninitialized_copy_n destroys what it built if a constructor throws, leaving old_size intact
+               std::uninitialized_copy_n(first, n - old_size, this->data_ptr() + old_size);
+            }
+            else {
+               destroy_range(n, old_size);
+            }
+            set_storage_size(n);
+         }
+
         public:
          // Constructors
 
@@ -105,7 +126,9 @@ namespace glz
          constexpr inplace_vector_base(const inplace_vector_base& other)
             requires(!std::is_trivially_copyable_v<T>)
          {
-            assign(other.begin(), other.end());
+            // Construct directly: copy construction must not require T to be assignable
+            std::uninitialized_copy_n(other.begin(), other.storage_size(), this->data_ptr());
+            set_storage_size(other.storage_size());
          }
 
          // Trivially copyable move constructor
@@ -119,7 +142,9 @@ namespace glz
                                                                              std::is_nothrow_move_constructible_v<T>)
             requires(!std::is_trivially_copyable_v<T>)
          {
-            assign(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
+            // Construct directly: move construction must not require T to be assignable
+            std::uninitialized_copy_n(std::make_move_iterator(other.begin()), other.storage_size(), this->data_ptr());
+            set_storage_size(other.storage_size());
             other.clear();
          }
 
@@ -145,7 +170,7 @@ namespace glz
             requires(!std::is_trivially_copyable_v<T>)
          {
             if (this != &other) {
-               assign(other.begin(), other.end());
+               assign_n(other.begin(), other.storage_size());
             }
             return *this;
          }
@@ -162,8 +187,7 @@ namespace glz
             requires(!std::is_trivially_copyable_v<T>)
          {
             if (this != &other) {
-               clear();
-               assign(std::make_move_iterator(other.begin()), std::make_move_iterator(other.end()));
+               assign_n(std::make_move_iterator(other.begin()), other.storage_size());
                other.clear();
             }
             return *this;
@@ -334,62 +358,30 @@ namespace glz
          constexpr reference unchecked_push_back(T&& x) { return *try_push_back(std::move(x)); }
 
          // Erase operations
-         constexpr iterator erase(const_iterator position)
-         {
-            size_type pos_idx = position - cbegin();
-
-            // Destroy element at position
-            std::destroy_at(this->data_ptr() + pos_idx);
-
-            if constexpr (std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>) {
-               if (pos_idx < storage_size() - 1) {
-                  std::memmove(this->data_ptr() + pos_idx, this->data_ptr() + pos_idx + 1,
-                               (storage_size() - pos_idx - 1) * sizeof(T));
-               }
-            }
-            else {
-               // Move elements after position one position to the left
-               for (size_type i = pos_idx; i < storage_size() - 1; ++i)
-                  this->data_ptr()[i] = std::move(this->data_ptr()[i + 1]);
-
-               // Destroy the last element that was moved from
-               std::destroy_at(this->data_ptr() + storage_size() - 1);
-            }
-
-            set_storage_size(storage_size() - 1);
-
-            return begin() + pos_idx;
-         }
+         constexpr iterator erase(const_iterator position) { return erase(position, position + 1); }
 
          constexpr iterator erase(const_iterator first, const_iterator last)
          {
-            size_type first_idx = first - cbegin();
-            size_type last_idx = last - cbegin();
-            size_type count = last_idx - first_idx;
-
+            const auto first_idx = static_cast<size_type>(first - cbegin());
+            const auto last_idx = static_cast<size_type>(last - cbegin());
+            const size_type count = last_idx - first_idx;
             if (count == 0) return begin() + first_idx;
 
-            // Destroy elements in range [first, last)
-            for (size_type i = first_idx; i < last_idx; ++i) std::destroy_at(this->data_ptr() + i);
-
+            const size_type old_size = storage_size();
             if constexpr (std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>) {
-               if (last_idx < storage_size()) {
+               if (last_idx < old_size) {
                   std::memmove(this->data_ptr() + first_idx, this->data_ptr() + last_idx,
-                               (storage_size() - last_idx) * sizeof(T));
+                               (old_size - last_idx) * sizeof(T));
                }
             }
             else {
-               // Move elements after last count positions to the left
-               for (size_type i = first_idx; i < storage_size() - count; ++i)
-                  this->data_ptr()[i] = std::move(this->data_ptr()[i + count]);
-
-               // Destroy the last elements that were moved from
-               for (size_type i = storage_size() - count; i < storage_size(); ++i)
-                  std::destroy_at(this->data_ptr() + i);
+               // Shift the tail left over the erased elements, then destroy the moved-from leftovers at the end.
+               // Every element stays alive until it is destroyed exactly once.
+               std::move(begin() + last_idx, end(), begin() + first_idx);
+               destroy_range(old_size - count, old_size);
             }
 
-            set_storage_size(storage_size() - count);
-
+            set_storage_size(old_size - count);
             return begin() + first_idx;
          }
 
@@ -402,44 +394,43 @@ namespace glz
          constexpr void swap(inplace_vector_base& x) noexcept(N == 0 || (std::is_nothrow_swappable_v<T> &&
                                                                          std::is_nothrow_move_constructible_v<T>))
          {
-            if (this == &x) return;
-
-            if constexpr (std::is_trivially_copyable_v<T>) {
+            if constexpr (N == 0) {
+               // Both vectors are always empty and own no storage
+               (void)x;
+            }
+            else if constexpr (std::is_trivially_copyable_v<T>) {
+               if (this == &x) return;
                // For trivially copyable types, we can use a temporary buffer
                alignas(T) unsigned char temp[sizeof(T) * N];
-               std::memcpy(temp, data_ptr(), storage_size() * sizeof(T));
+               const size_type my_size = storage_size();
+               std::memcpy(temp, data_ptr(), my_size * sizeof(T));
                std::memcpy(data_ptr(), x.data_ptr(), x.storage_size() * sizeof(T));
-               std::memcpy(x.data_ptr(), temp, storage_size() * sizeof(T));
-               size_type temp_size = storage_size();
+               std::memcpy(x.data_ptr(), temp, my_size * sizeof(T));
                set_storage_size(x.storage_size());
-               x.set_storage_size(temp_size);
+               x.set_storage_size(my_size);
             }
             else {
-               const auto min_size = (std::min)(storage_size(), x.storage_size());
-
-               // Swap common elements
-               for (size_type i = 0; i < min_size; ++i) std::swap(this->data_ptr()[i], x.data_ptr()[i]);
-
-               // Handle the case where sizes are different
-               if (storage_size() > x.storage_size()) {
-                  // Move our excess elements to x
-                  for (size_type i = min_size; i < storage_size(); ++i)
-                     std::construct_at(x.data_ptr() + i, std::move(this->data_ptr()[i]));
-
-                  // Destroy our excess elements
-                  for (size_type i = min_size; i < storage_size(); ++i) std::destroy_at(this->data_ptr() + i);
+               if (this == &x) return;
+               inplace_vector_base* longer = this;
+               inplace_vector_base* shorter = &x;
+               if (shorter->storage_size() > longer->storage_size()) {
+                  std::swap(longer, shorter);
                }
-               else if (storage_size() < x.storage_size()) {
-                  // Move x's excess elements to us
-                  for (size_type i = min_size; i < x.storage_size(); ++i)
-                     std::construct_at(this->data_ptr() + i, std::move(x.data_ptr()[i]));
+               const size_type short_size = shorter->storage_size();
+               const size_type long_size = longer->storage_size();
 
-                  // Destroy x's excess elements
-                  for (size_type i = min_size; i < x.storage_size(); ++i) std::destroy_at(x.data_ptr() + i);
+               for (size_type i = 0; i < short_size; ++i) {
+                  std::ranges::swap(this->data_ptr()[i], x.data_ptr()[i]);
                }
 
-               // Swap sizes
-               std::swap(storage_size(), x.storage_size());
+               // Move the excess elements across one at a time, growing the shorter vector as each is built, so a
+               // throwing move constructor leaves both vectors valid
+               for (size_type i = short_size; i < long_size; ++i) {
+                  std::construct_at(shorter->data_ptr() + i, std::move(longer->data_ptr()[i]));
+                  shorter->set_storage_size(i + 1);
+               }
+               longer->destroy_range(short_size, long_size);
+               longer->set_storage_size(short_size);
             }
          }
 
@@ -515,6 +506,46 @@ namespace glz
       using reverse_iterator = std::reverse_iterator<iterator>;
       using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
+     private:
+      // While engaged, destroys the elements appended past old_size and restores the size, so an insert that fails
+      // part way through leaves the vector as it was
+      struct append_rollback
+      {
+         inplace_vector* self;
+         size_type old_size;
+
+         constexpr ~append_rollback()
+         {
+            if (self) {
+               self->destroy_range(old_size, self->storage_size());
+               self->set_storage_size(old_size);
+            }
+         }
+
+         constexpr void release() noexcept { self = nullptr; }
+      };
+
+      // Moves the elements appended at [old_size, size()) to pos_idx, shifting the previous tail to the right
+      constexpr iterator rotate_appended_into_place(size_type pos_idx, size_type old_size)
+      {
+         std::rotate(this->begin() + pos_idx, this->begin() + old_size, this->end());
+         return this->begin() + pos_idx;
+      }
+
+      // Opens a gap of count elements at pos_idx with memmove. Only for trivially copyable, trivially destructible T.
+      constexpr void open_trivial_gap(size_type pos_idx, size_type count) noexcept
+      {
+         if (pos_idx < this->storage_size()) {
+            std::memmove(this->data_ptr() + pos_idx + count, this->data_ptr() + pos_idx,
+                         (this->storage_size() - pos_idx) * sizeof(T));
+         }
+      }
+
+      template <class Iterator>
+      static constexpr bool memcpy_source =
+         std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T> && std::contiguous_iterator<Iterator> &&
+         std::same_as<std::remove_cvref_t<std::iter_reference_t<Iterator>>, T>;
+
      public:
       // Constructors
       constexpr inplace_vector() noexcept = default;
@@ -548,7 +579,7 @@ namespace glz
          this->set_storage_size(n);
       }
 
-      template <class InputIterator>
+      template <std::input_iterator InputIterator>
       constexpr inplace_vector(InputIterator first, InputIterator last) // freestanding-deleted
       {
          assign(first, last);
@@ -577,30 +608,27 @@ namespace glz
       template <std::input_iterator InputIterator>
       constexpr void assign(InputIterator first, InputIterator last) // freestanding-deleted
       {
+         // Multi-pass ranges are measured first so an oversized range throws before the contents change
+         if constexpr (std::forward_iterator<InputIterator>) {
+            const auto count = static_cast<size_type>(std::distance(first, last));
+            if (count > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
+
+            if constexpr (memcpy_source<InputIterator>) {
+               this->clear();
+               if (count > 0) {
+                  std::memcpy(this->data_ptr(), std::to_address(first), count * sizeof(T));
+               }
+               this->set_storage_size(count);
+               return;
+            }
+         }
+
          this->clear();
+         for (; first != last; ++first) {
+            if (this->storage_size() >= N) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-         // Calculate distance if possible (for random access iterators)
-         if constexpr (std::random_access_iterator<InputIterator>) {
-            if (std::distance(first, last) > static_cast<difference_type>(N)) GLZ_THROW_OR_ABORT(std::bad_alloc());
-         }
-
-         if constexpr (std::is_trivially_copyable_v<T> && std::contiguous_iterator<InputIterator>) {
-            // Fast path for contiguous trivially copyable types
-            auto count = std::distance(first, last);
-            if (count > 0) {
-               std::memcpy(this->storage, std::to_address(first), count * sizeof(T));
-               this->set_storage_size(static_cast<size_type>(count));
-            }
-         }
-         else {
-            // General path
-            while (first != last) {
-               if (this->storage_size() >= N) GLZ_THROW_OR_ABORT(std::bad_alloc());
-
-               std::construct_at(this->data_ptr() + this->storage_size(), *first);
-               this->set_storage_size(this->storage_size() + 1);
-               ++first;
-            }
+            std::construct_at(this->data_ptr() + this->storage_size(), *first);
+            this->set_storage_size(this->storage_size() + 1);
          }
       }
 
@@ -608,30 +636,27 @@ namespace glz
          requires std::convertible_to<std::ranges::range_reference_t<R>, T>
       constexpr void assign_range(R&& rg) // freestanding-deleted
       {
+         // Measurable ranges are checked first so an oversized range throws before the contents change
+         if constexpr (std::ranges::forward_range<R> || std::ranges::sized_range<R>) {
+            const auto count = static_cast<size_type>(std::ranges::distance(rg));
+            if (count > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
+
+            if constexpr (std::ranges::contiguous_range<R> && memcpy_source<std::ranges::iterator_t<R>>) {
+               this->clear();
+               if (count > 0) {
+                  std::memcpy(this->data_ptr(), std::ranges::data(rg), count * sizeof(T));
+               }
+               this->set_storage_size(count);
+               return;
+            }
+         }
+
          this->clear();
+         for (auto&& item : rg) {
+            if (this->storage_size() >= N) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-         // Check size if possible
-         if constexpr (std::ranges::sized_range<R>) {
-            if (std::ranges::size(rg) > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
-         }
-
-         // Fast path for contiguous ranges of trivially copyable types
-         if constexpr (std::is_trivially_copyable_v<T> && std::ranges::contiguous_range<R> &&
-                       std::same_as<std::remove_cvref_t<std::ranges::range_reference_t<R>>, T>) {
-            auto count = std::ranges::size(rg);
-            if (count > 0) {
-               std::memcpy(this->storage, std::ranges::data(rg), count * sizeof(T));
-               this->set_storage_size(static_cast<size_type>(count));
-            }
-         }
-         else {
-            // General path
-            for (auto&& item : rg) {
-               if (this->storage_size() >= N) GLZ_THROW_OR_ABORT(std::bad_alloc());
-
-               std::construct_at(this->data_ptr() + this->storage_size(), std::forward<decltype(item)>(item));
-               this->set_storage_size(this->storage_size() + 1);
-            }
+            std::construct_at(this->data_ptr() + this->storage_size(), std::forward<decltype(item)>(item));
+            this->set_storage_size(this->storage_size() + 1);
          }
       }
 
@@ -767,47 +792,31 @@ namespace glz
       }
 
       // Insert operations
+      //
+      // Non-trivial elements are appended at the end and rotated into place. Appending never touches the existing
+      // elements, so arguments that refer into the vector stay valid, and a constructor that throws is rolled back
+      // before anything has moved. Trivially copyable elements shift with memmove instead.
       template <class... Args>
       constexpr iterator emplace(const_iterator position, Args&&... args) // freestanding-deleted
       {
          if (this->storage_size() >= N) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-         // Calculate position index
-         size_type pos_idx = position - this->cbegin();
+         const size_type pos_idx = static_cast<size_type>(position - this->cbegin());
 
-         if (pos_idx == this->storage_size()) {
-            // Fast path: insert at end
-            std::construct_at(this->data_ptr() + this->storage_size(), std::forward<Args>(args)...);
+         if constexpr (std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>) {
+            // Build the value before shifting, since args may refer to an element that the shift moves
+            T value(std::forward<Args>(args)...);
+            open_trivial_gap(pos_idx, 1);
+            std::memcpy(static_cast<void*>(this->data_ptr() + pos_idx), &value, sizeof(T));
             this->set_storage_size(this->storage_size() + 1);
             return this->begin() + pos_idx;
          }
-
-         // Move elements after position one position to the right
-         if constexpr (std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>) {
-            if (this->storage_size() > pos_idx) {
-               std::memmove(this->data_ptr() + pos_idx + 1, this->data_ptr() + pos_idx,
-                            (this->storage_size() - pos_idx) * sizeof(T));
-            }
-         }
          else {
-            // Construct a new element at the end
-            std::construct_at(this->data_ptr() + this->storage_size(),
-                              std::move(this->data_ptr()[this->storage_size() - 1]));
-
-            // Move each element one position to the right, starting from the end
-            for (size_type i = this->storage_size() - 1; i > pos_idx; --i) {
-               this->data_ptr()[i] = std::move(this->data_ptr()[i - 1]);
-            }
-
-            // Destroy the element at position
-            std::destroy_at(this->data_ptr() + pos_idx);
+            const size_type old_size = this->storage_size();
+            std::construct_at(this->data_ptr() + old_size, std::forward<Args>(args)...);
+            this->set_storage_size(old_size + 1);
+            return rotate_appended_into_place(pos_idx, old_size);
          }
-
-         // Construct new element
-         std::construct_at(this->data_ptr() + pos_idx, std::forward<Args>(args)...);
-         this->set_storage_size(this->storage_size() + 1);
-
-         return this->begin() + pos_idx;
       }
 
       constexpr iterator insert(const_iterator position, const T& x) // freestanding-deleted
@@ -822,203 +831,100 @@ namespace glz
 
       constexpr iterator insert(const_iterator position, size_type n, const T& x) // freestanding-deleted
       {
-         if (this->storage_size() + n > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
+         if (n > N - this->storage_size()) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-         if (n == 0) return this->begin() + (position - this->cbegin());
-
-         // Calculate position index
-         size_type pos_idx = position - this->cbegin();
+         const size_type pos_idx = static_cast<size_type>(position - this->cbegin());
+         if (n == 0) return this->begin() + pos_idx;
 
          if constexpr (std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>) {
-            // Move existing elements to make space
-            if (pos_idx < this->storage_size()) {
-               std::memmove(this->data_ptr() + pos_idx + n, this->data_ptr() + pos_idx,
-                            (this->storage_size() - pos_idx) * sizeof(T));
-            }
-
-            // Copy the new elements
+            // Copy x out first, since it may refer to an element that the shift moves
+            alignas(T) unsigned char value[sizeof(T)];
+            std::memcpy(value, &x, sizeof(T));
+            open_trivial_gap(pos_idx, n);
             for (size_type i = 0; i < n; ++i) {
-               if constexpr (std::is_trivially_copyable_v<T>) {
-                  std::memcpy(this->data_ptr() + pos_idx + i, &x, sizeof(T));
-               }
-               else {
-                  std::construct_at(this->data_ptr() + pos_idx + i, x);
-               }
+               std::memcpy(static_cast<void*>(this->data_ptr() + pos_idx + i), value, sizeof(T));
             }
+            this->set_storage_size(this->storage_size() + n);
+            return this->begin() + pos_idx;
          }
          else {
-            // General case for non-trivial types
-            // First, move elements at the end to their new positions
-            for (size_type i = 0; i < (std::min)(n, this->storage_size() - pos_idx); ++i) {
-               std::construct_at(this->data_ptr() + this->storage_size() + n - 1 - i,
-                                 std::move(this->data_ptr()[this->storage_size() - 1 - i]));
-            }
-
-            // Move the remaining elements that need to be shifted but not constructed
-            for (size_type i = this->storage_size() - (std::min)(n, this->storage_size() - pos_idx) - 1;
-                 i >= pos_idx && i < this->storage_size(); --i) {
-               this->data_ptr()[i + n] = std::move(this->data_ptr()[i]);
-            }
-
-            // Destroy elements that will be overwritten
-            for (size_type i = pos_idx; i < (std::min)(pos_idx + n, this->storage_size()); ++i) {
-               std::destroy_at(this->data_ptr() + i);
-            }
-
-            // Construct new elements
+            const size_type old_size = this->storage_size();
+            append_rollback rollback{this, old_size};
             for (size_type i = 0; i < n; ++i) {
-               std::construct_at(this->data_ptr() + pos_idx + i, x);
+               std::construct_at(this->data_ptr() + this->storage_size(), x);
+               this->set_storage_size(this->storage_size() + 1);
             }
+            rollback.release();
+            return rotate_appended_into_place(pos_idx, old_size);
          }
-
-         this->set_storage_size(this->storage_size() + n);
-         return this->begin() + pos_idx;
       }
 
-      template <class InputIterator>
+      template <std::input_iterator InputIterator>
       constexpr iterator insert(const_iterator position, InputIterator first,
                                 InputIterator last) // freestanding-deleted
       {
-         // Calculate position index
-         size_type pos_idx = position - this->cbegin();
+         const size_type pos_idx = static_cast<size_type>(position - this->cbegin());
 
-         // For random access iterators, we can check size upfront
-         if constexpr (std::random_access_iterator<InputIterator>) {
-            auto count = std::distance(first, last);
-            if (this->storage_size() + count > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
+         // Multi-pass ranges are measured first so an oversized range throws before the contents change
+         if constexpr (std::forward_iterator<InputIterator>) {
+            const auto count = static_cast<size_type>(std::distance(first, last));
+            if (count > N - this->storage_size()) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-            if (count == 0) return this->begin() + pos_idx;
-
-            if constexpr (std::is_trivially_copyable_v<T> && std::contiguous_iterator<InputIterator> &&
-                          std::is_trivially_destructible_v<T> &&
-                          std::same_as<std::remove_cvref_t<std::iter_reference_t<InputIterator>>, T>) {
-               // Move existing elements to make space
-               if (pos_idx < this->storage_size()) {
-                  std::memmove(this->data_ptr() + pos_idx + count, this->data_ptr() + pos_idx,
-                               (this->storage_size() - pos_idx) * sizeof(T));
+            if constexpr (memcpy_source<InputIterator>) {
+               if (count > 0) {
+                  open_trivial_gap(pos_idx, count);
+                  std::memcpy(this->data_ptr() + pos_idx, std::to_address(first), count * sizeof(T));
+                  this->set_storage_size(this->storage_size() + count);
                }
-
-               // Copy the new elements directly
-               std::memcpy(this->data_ptr() + pos_idx, std::to_address(first), count * sizeof(T));
-               this->set_storage_size(this->storage_size() + count);
-            }
-            else {
-               // General implementation
-               // Make space first
-               if (pos_idx < this->storage_size()) {
-                  // Move elements after position count positions to the right
-                  for (size_type i = 0; i < (std::min)(count, this->storage_size() - pos_idx); ++i) {
-                     std::construct_at(this->data_ptr() + this->storage_size() + count - 1 - i,
-                                       std::move(this->data_ptr()[this->storage_size() - 1 - i]));
-                  }
-
-                  // Move the remaining elements
-                  for (size_type i = this->storage_size() - (std::min)(count, this->storage_size() - pos_idx) - 1;
-                       i >= pos_idx && i < this->storage_size(); --i) {
-                     this->data_ptr()[i + count] = std::move(this->data_ptr()[i]);
-                  }
-
-                  // Destroy elements that will be overwritten
-                  for (size_type i = pos_idx; i < (std::min)(pos_idx + count, this->storage_size()); ++i) {
-                     std::destroy_at(this->data_ptr() + i);
-                  }
-               }
-
-               // Insert new elements
-               for (size_type i = 0; i < count; ++i, ++first) {
-                  std::construct_at(this->data_ptr() + pos_idx + i, *first);
-               }
-
-               this->set_storage_size(this->storage_size() + count);
+               return this->begin() + pos_idx;
             }
          }
-         else {
-            // For non-random access iterators, copy to temporary buffer first
-            inplace_vector<T, N> temp(first, last);
 
-            if (this->storage_size() + temp.size() > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
+         // Single-pass ranges are checked element by element and rolled back if they overflow
+         const size_type old_size = this->storage_size();
+         append_rollback rollback{this, old_size};
+         for (; first != last; ++first) {
+            if (this->storage_size() >= N) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-            insert(position, temp.begin(), temp.end());
+            std::construct_at(this->data_ptr() + this->storage_size(), *first);
+            this->set_storage_size(this->storage_size() + 1);
          }
-
-         return this->begin() + pos_idx;
+         rollback.release();
+         return rotate_appended_into_place(pos_idx, old_size);
       }
 
       template <std::ranges::input_range R>
          requires std::convertible_to<std::ranges::range_reference_t<R>, T>
       constexpr iterator insert_range(const_iterator position, R&& rg) // freestanding-deleted
       {
-         // Calculate position index
-         size_type pos_idx = position - this->cbegin();
+         const size_type pos_idx = static_cast<size_type>(position - this->cbegin());
 
-         if constexpr (std::ranges::sized_range<R>) {
-            auto count = std::ranges::size(rg);
-            if (this->storage_size() + count > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
+         // Measurable ranges are checked first so an oversized range throws before the contents change
+         if constexpr (std::ranges::forward_range<R> || std::ranges::sized_range<R>) {
+            const auto count = static_cast<size_type>(std::ranges::distance(rg));
+            if (count > N - this->storage_size()) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-            if (count == 0) return this->begin() + pos_idx;
-
-            if constexpr (std::is_trivially_copyable_v<T> && std::ranges::contiguous_range<R> &&
-                          std::is_trivially_destructible_v<T> &&
-                          std::same_as<std::remove_cvref_t<std::ranges::range_reference_t<R>>, T>) {
-               // Move existing elements to make space
-               if (pos_idx < this->storage_size()) {
-                  std::memmove(this->data_ptr() + pos_idx + count, this->data_ptr() + pos_idx,
-                               (this->storage_size() - pos_idx) * sizeof(T));
+            if constexpr (std::ranges::contiguous_range<R> && memcpy_source<std::ranges::iterator_t<R>>) {
+               if (count > 0) {
+                  open_trivial_gap(pos_idx, count);
+                  std::memcpy(this->data_ptr() + pos_idx, std::ranges::data(rg), count * sizeof(T));
+                  this->set_storage_size(this->storage_size() + count);
                }
-
-               // Copy the new elements directly
-               std::memcpy(this->data_ptr() + pos_idx, std::ranges::data(rg), count * sizeof(T));
-               this->set_storage_size(this->storage_size() + count);
-            }
-            else {
-               // General implementation
-               // Make space first
-               if (pos_idx < this->storage_size()) {
-                  // Move elements after position count positions to the right
-                  for (size_type i = 0; i < (std::min)(count, this->storage_size() - pos_idx); ++i) {
-                     std::construct_at(this->data_ptr() + this->storage_size() + count - 1 - i,
-                                       std::move(this->data_ptr()[this->storage_size() - 1 - i]));
-                  }
-
-                  // Move the remaining elements
-                  for (size_type i = this->storage_size() - (std::min)(count, this->storage_size() - pos_idx) - 1;
-                       i >= pos_idx && i < this->storage_size(); --i) {
-                     this->data_ptr()[i + count] = std::move(this->data_ptr()[i]);
-                  }
-
-                  // Destroy elements that will be overwritten
-                  for (size_type i = pos_idx; i < (std::min)(pos_idx + count, this->storage_size()); ++i) {
-                     std::destroy_at(this->data_ptr() + i);
-                  }
-               }
-
-               // Insert new elements
-               size_type i = 0;
-               for (auto&& item : rg) {
-                  std::construct_at(this->data_ptr() + pos_idx + i, std::forward<decltype(item)>(item));
-                  ++i;
-               }
-
-               this->set_storage_size(this->storage_size() + count);
+               return this->begin() + pos_idx;
             }
          }
-         else {
-            // For non-sized ranges, convert to temporary buffer first
-#ifdef __cpp_lib_containers_ranges
-            inplace_vector<T, N> temp(std::from_range, std::forward<R>(rg));
-#else
-            inplace_vector<T, N> temp;
-            for (auto&& item : rg) {
-               temp.push_back(std::forward<decltype(item)>(item));
-            }
-#endif
 
-            if (this->storage_size() + temp.size() > N) GLZ_THROW_OR_ABORT(std::bad_alloc());
+         // Single-pass ranges are checked element by element and rolled back if they overflow
+         const size_type old_size = this->storage_size();
+         append_rollback rollback{this, old_size};
+         for (auto&& item : rg) {
+            if (this->storage_size() >= N) GLZ_THROW_OR_ABORT(std::bad_alloc());
 
-            insert(position, temp.begin(), temp.end());
+            std::construct_at(this->data_ptr() + this->storage_size(), std::forward<decltype(item)>(item));
+            this->set_storage_size(this->storage_size() + 1);
          }
-
-         return this->begin() + pos_idx;
+         rollback.release();
+         return rotate_appended_into_place(pos_idx, old_size);
       }
 
       constexpr iterator insert(const_iterator position, std::initializer_list<T> il) // freestanding-deleted
@@ -1059,7 +965,7 @@ namespace glz
          constexpr inplace_vector(size_type n, const T& value) // freestanding-deleted
             = delete;
 
-         template <class InputIterator>
+         template <std::input_iterator InputIterator>
          constexpr inplace_vector(InputIterator first, InputIterator last) // freestanding-deleted
             = delete;
 
@@ -1139,7 +1045,7 @@ namespace glz
          constexpr iterator insert(const_iterator position, size_type n, const T& x) // freestanding-deleted
             = delete;
 
-         template <class InputIterator>
+         template <std::input_iterator InputIterator>
          constexpr iterator insert(const_iterator position, InputIterator first,
                                    InputIterator last) // freestanding-deleted
             = delete;

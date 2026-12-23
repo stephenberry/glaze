@@ -1292,6 +1292,28 @@ namespace glz
       }
 
       /**
+       * @brief Every method that any route answers, on any path.
+       *
+       * Covers normal, streaming, and WebSocket routes (a WebSocket route counts as GET). This is
+       * the server-wide set an `OPTIONS *` request asks about (RFC 9110 9.3.7).
+       */
+      http_method_set registered_methods() const
+      {
+         http_method_set result{};
+         const auto collect = [&](const auto& routes) {
+            for (const auto& [path, by_method] : routes) {
+               for (const auto& [method, entry] : by_method) {
+                  result.insert(method);
+               }
+            }
+         };
+         collect(normal_routes.routes);
+         collect(streaming_routes.routes);
+         collect(websocket_routes.routes);
+         return result;
+      }
+
+      /**
        * @brief Print the router structure for debugging.
        */
       void print_tree() const

@@ -294,6 +294,10 @@ namespace glz
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
+         if (!top_up_window<2>(ctx, it, end)) [[unlikely]] {
+            ctx.error = error_code::unexpected_end;
+            return;
+         }
 
          if (skip_ws<Opts>(ctx, it, end)) {
             return;

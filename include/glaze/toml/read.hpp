@@ -1189,11 +1189,11 @@ namespace glz
             return val;
          };
 
-         // Consume datetime characters (digits, -, :, T, space, ., Z, +)
+         // Consume datetime characters (digits, -, :, T, ., Z, +, and space only at time-delim)
          while (it != end) {
             const char c = *it;
-            if ((c >= '0' && c <= '9') || c == '-' || c == ':' || c == 'T' || c == 't' || c == ' ' || c == '.' ||
-                c == 'Z' || c == 'z' || c == '+') {
+            if ((c >= '0' && c <= '9') || c == '-' || c == ':' || c == 'T' || c == 't' || c == '.' || c == 'Z' ||
+                c == 'z' || c == '+' || (c == ' ' && static_cast<size_t>(it - start) == 10)) {
                ++it;
             }
             else {
@@ -1233,6 +1233,7 @@ namespace glz
 
          // Parse optional seconds
          size_t pos = 16;
+         bool has_seconds = false;
          int sc = 0;
          if (pos < n && s[pos] == ':') {
             ++pos;
@@ -1246,11 +1247,12 @@ namespace glz
                return;
             }
             pos += 2;
+            has_seconds = true;
          }
 
-         // Parse optional fractional seconds
+         // Parse optional fractional seconds (only after seconds, requires at least one digit)
          int64_t subsec_nanos = 0;
-         if (pos < n && s[pos] == '.') {
+         if (has_seconds && pos < n && s[pos] == '.') {
             ++pos;
             int64_t frac = 0;
             int digits = 0;
@@ -1261,43 +1263,44 @@ namespace glz
                }
                ++pos;
             }
+            if (digits == 0) [[unlikely]] {
+               ctx.error = error_code::parse_error;
+               return;
+            }
             // Scale to nanoseconds
             static constexpr int64_t scale[] = {1000000000, 100000000, 10000000, 1000000, 100000,
                                                 10000,      1000,      100,      10,      1};
-            if (digits > 0 && digits <= 9) {
-               subsec_nanos = frac * scale[digits];
-            }
+            subsec_nanos = frac * scale[digits];
          }
 
          // Parse timezone: Z or +HH:MM or -HH:MM (defaults to UTC if missing - local datetime)
          int tz_offset_seconds = 0;
          if (pos < n) {
             if (s[pos] == 'Z' || s[pos] == 'z') {
-               // UTC - no adjustment needed
+               ++pos;
             }
             else if (s[pos] == '+' || s[pos] == '-') {
                const int utc_adjustment = (s[pos] == '+') ? -1 : 1;
                ++pos;
-               if (pos + 2 > n) [[unlikely]] {
+               // TOML / RFC 3339 time-numoffset requires exact +-HH:MM
+               if (pos + 5 > n || s[pos + 2] != ':') [[unlikely]] {
                   ctx.error = error_code::parse_error;
                   return;
                }
                const int tz_hour = parse_digits(s + pos, 2);
-               if (tz_hour < 0 || tz_hour > 23) [[unlikely]] {
+               const int tz_min = parse_digits(s + pos + 3, 2);
+               if (tz_hour < 0 || tz_hour > 23 || tz_min < 0 || tz_min > 59) [[unlikely]] {
                   ctx.error = error_code::parse_error;
                   return;
                }
-               pos += 2;
-               int tz_min = 0;
-               if (pos < n && s[pos] == ':') ++pos;
-               if (pos + 2 <= n) {
-                  const int m = parse_digits(s + pos, 2);
-                  if (m >= 0 && m <= 59) {
-                     tz_min = m;
-                  }
-               }
+               pos += 5;
                tz_offset_seconds = utc_adjustment * (tz_hour * 3600 + tz_min * 60);
             }
+         }
+
+         if (pos != n) [[unlikely]] {
+            ctx.error = error_code::parse_error;
+            return;
          }
 
          // Construct time_point using std::chrono calendar types
@@ -1332,17 +1335,6 @@ namespace glz
             return;
          }
 
-         // Helper to parse N digits
-         auto parse_digits = [](const auto* s, size_t count) -> int {
-            int val = 0;
-            for (size_t i = 0; i < count; ++i) {
-               const char c = s[i];
-               if (c < '0' || c > '9') return -1;
-               val = val * 10 + (c - '0');
-            }
-            return val;
-         };
-
          const auto start = it;
 
          // Consume date characters (digits and -)
@@ -1357,36 +1349,7 @@ namespace glz
          }
 
          const auto n = static_cast<size_t>(it - start);
-
-         // Minimum: YYYY-MM-DD = 10 chars
-         if (n < 10) [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
-
-         const char* s = &(*start);
-
-         const int yr = parse_digits(s, 4);
-         const int mo = parse_digits(s + 5, 2);
-         const int dy = parse_digits(s + 8, 2);
-
-         if (yr < 0 || mo < 0 || dy < 0 || s[4] != '-' || s[7] != '-') [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
-
-         if (mo < 1 || mo > 12 || dy < 1 || dy > 31) [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
-
-         using namespace std::chrono;
-         value = year_month_day{year{yr}, month{static_cast<unsigned>(mo)}, day{static_cast<unsigned>(dy)}};
-
-         if (!value.ok()) [[unlikely]] {
-            ctx.error = error_code::parse_error;
-            return;
-         }
+         chrono_detail::parse_ymd(sv{&(*start), n}, value, ctx.error);
       }
    };
 
@@ -1457,6 +1420,7 @@ namespace glz
 
          // Parse optional seconds
          size_t pos = 5;
+         bool has_seconds = false;
          int sc = 0;
          if (pos < n && s[pos] == ':') {
             ++pos;
@@ -1470,11 +1434,12 @@ namespace glz
                return;
             }
             pos += 2;
+            has_seconds = true;
          }
 
-         // Parse optional fractional seconds
+         // Parse optional fractional seconds (only after seconds, requires at least one digit)
          int64_t subsec_nanos = 0;
-         if (pos < n && s[pos] == '.') {
+         if (has_seconds && pos < n && s[pos] == '.') {
             ++pos;
             int64_t frac = 0;
             int digits = 0;
@@ -1485,11 +1450,18 @@ namespace glz
                }
                ++pos;
             }
+            if (digits == 0) [[unlikely]] {
+               ctx.error = error_code::parse_error;
+               return;
+            }
             static constexpr int64_t scale[] = {1000000000, 100000000, 10000000, 1000000, 100000,
                                                 10000,      1000,      100,      10,      1};
-            if (digits > 0 && digits <= 9) {
-               subsec_nanos = frac * scale[digits];
-            }
+            subsec_nanos = frac * scale[digits];
+         }
+
+         if (pos != n) [[unlikely]] {
+            ctx.error = error_code::parse_error;
+            return;
          }
 
          using namespace std::chrono;
@@ -1682,41 +1654,13 @@ namespace glz
       // the array holding one per element. error_on_missing_keys is then resolved by walking the
       // tree once the document has been parsed.
       //
-      // The same spread is why a key defined twice (TOML v1.0.0, "Keys") cannot be caught within one
-      // table body: "[a]" may name a key a second time sections after the first, or a dotted key may
-      // reach into a table already written whole with "=". The record is therefore kept for every
-      // read, whether or not error_on_missing_keys is set, and value_assigned marks the members a
-      // "key = value" line wrote outright.
+      // The same spread is why a key or table defined twice (TOML v1.0.0, "Keys" and "Table")
+      // cannot be caught within one table body: "[a]" may repeat or name a key a second time
+      // sections after the first, or a dotted key may reach into a table already written whole
+      // or defined by a "[table]" header. The record is therefore kept for every read, whether
+      // or not error_on_missing_keys is set, and tracks how each member was defined.
 
-      // One flag per reflected member, held inline for the first 64 so that a record for a typical
-      // struct makes no allocation of its own.
-      struct member_flags
-      {
-         uint64_t low{};
-         std::vector<bool> high{};
-
-         explicit member_flags(const size_t member_count)
-         {
-            if (member_count > 64) {
-               high.resize(member_count - 64);
-            }
-         }
-
-         bool operator[](const size_t index) const
-         {
-            return index < 64 ? ((low >> index) & 1) != 0 : bool(high[index - 64]);
-         }
-
-         void set(const size_t index)
-         {
-            if (index < 64) {
-               low |= uint64_t{1} << index;
-            }
-            else {
-               high[index - 64] = true;
-            }
-         }
-      };
+      struct key_assignment_record;
 
       // What this document has defined in a map. The map cannot answer that itself: it may hold entries
       // from before the read, which a document is free to overwrite, and a table written whole looks
@@ -1729,13 +1673,18 @@ namespace glz
             implicit_table, // on the way to a deeper [header], and may still get a header of its own
             header_table,
             dotted_table,
-            table_array // [[key]], whose record is that of the element the last [[key]] opened
+            table_array // [[key]], whose record holds one for each element
          };
 
          struct entry
          {
             defined_by how;
-            std::unique_ptr<toml_map_keys> table;
+            std::unique_ptr<key_assignment_record> table; // null for a value
+
+            // Defined once key_assignment_record is complete
+            explicit entry(defined_by how);
+            entry(defined_by how, size_t member_count);
+            ~entry();
          };
 
          bool visited = false;
@@ -1757,15 +1706,17 @@ namespace glz
             if (started_empty) {
                return !exists;
             }
-            return entries.try_emplace(key, entry{defined_by::value, nullptr}).second;
+            return entries.try_emplace(key, defined_by::value).second;
          }
 
+         // member_count: the reflected members of the struct the key holds, or zero for anything else.
+
          // A [header] naming the key as its last segment
-         toml_map_keys* define_header(const std::string& key, const bool exists)
+         key_assignment_record* define_header(const std::string& key, const bool exists, const size_t member_count)
          {
             const auto found = entries.find(key);
             if (found == entries.end()) {
-               return add_table(key, exists, defined_by::header_table);
+               return add_table(key, exists, defined_by::header_table, member_count);
             }
             if (found->second.how != defined_by::implicit_table) {
                return nullptr;
@@ -1775,22 +1726,22 @@ namespace glz
          }
 
          // A [header] passing through the key on its way deeper
-         toml_map_keys* through_header(const std::string& key, const bool exists)
+         key_assignment_record* through_header(const std::string& key, const bool exists, const size_t member_count)
          {
             const auto found = entries.find(key);
             if (found == entries.end()) {
-               return add_table(key, exists, defined_by::implicit_table);
+               return add_table(key, exists, defined_by::implicit_table, member_count);
             }
             return found->second.how == defined_by::value ? nullptr : found->second.table.get();
          }
 
          // A dotted key passing through the key on its way deeper, which it cannot do for a table
          // that has a [header] of its own
-         toml_map_keys* through_dotted(const std::string& key, const bool exists)
+         key_assignment_record* through_dotted(const std::string& key, const bool exists, const size_t member_count)
          {
             const auto found = entries.find(key);
             if (found == entries.end()) {
-               return add_table(key, exists, defined_by::dotted_table);
+               return add_table(key, exists, defined_by::dotted_table, member_count);
             }
             if (found->second.how != defined_by::implicit_table && found->second.how != defined_by::dotted_table) {
                return nullptr;
@@ -1799,44 +1750,41 @@ namespace glz
             return found->second.table.get();
          }
 
-         bool is_table_array(const std::string& key) const
-         {
-            const auto found = entries.find(key);
-            return found != entries.end() && found->second.how == defined_by::table_array;
-         }
-
-         // A [[header]] naming the key as its last segment, which opens a new element of the array.
-         // Returns the record of that element, which starts with nothing the previous element defined.
-         toml_map_keys* open_table_array_element(const std::string& key, const bool exists)
+         // A [[header]] naming the key as its last segment
+         key_assignment_record* define_table_array(const std::string& key, const bool exists)
          {
             const auto found = entries.find(key);
             if (found == entries.end()) {
-               return add_table(key, exists, defined_by::table_array);
+               return add_table(key, exists, defined_by::table_array, 0);
             }
-            if (found->second.how != defined_by::table_array) {
-               return nullptr;
-            }
-            found->second.table = std::make_unique<toml_map_keys>();
-            return found->second.table.get();
+            return found->second.how == defined_by::table_array ? found->second.table.get() : nullptr;
          }
 
-         toml_map_keys* add_table(const std::string& key, const bool exists, const defined_by how)
+         key_assignment_record* add_table(const std::string& key, const bool exists, const defined_by how,
+                                          const size_t member_count)
          {
             if (exists && started_empty) {
                return nullptr; // a value this document wrote
             }
-            auto table = std::make_unique<toml_map_keys>();
-            auto* added = table.get();
-            entries.try_emplace(key, entry{how, std::move(table)});
-            return added;
+            return entries.try_emplace(key, how, member_count).first->second.table.get();
          }
       };
 
       struct key_assignment_record
       {
+         enum class defined_by : uint8_t {
+            none,
+            value, // "key = value", closed to everything further
+            implicit_table, // intermediate segment of a deeper [header] or [[array]]; may still get [header]
+            header_table, // defined by [table]; closed to another [table] and to dotted-key extension
+            dotted_table, // defined via dotted key; closed to [table], open to more dotted keys and deeper headers
+            table_array // defined by [[array]]; open to further [[array]] and deeper headers
+         };
+
+         static constexpr size_t inline_capacity = 64;
          size_t member_count{}; // reflected members of the struct this node mirrors
-         member_flags assigned; // members the document named
-         member_flags value_assigned; // members written as a whole by "key = value"
+         std::array<defined_by, inline_capacity> inline_states{};
+         std::vector<defined_by> overflow_states{};
          // Keyed by member index, or by element index on the node standing in for an array of
          // tables. A vector rather than a map: a document names a handful of keys per struct.
          std::vector<std::pair<size_t, std::unique_ptr<key_assignment_record>>> children{};
@@ -1854,39 +1802,187 @@ namespace glz
             return *map_key_record;
          }
 
-         explicit key_assignment_record(const size_t member_count)
-            : member_count(member_count), assigned(member_count), value_assigned(member_count)
-         {}
+         explicit key_assignment_record(const size_t member_count) : member_count(member_count)
+         {
+            if (member_count > inline_capacity) {
+               overflow_states.resize(member_count - inline_capacity, defined_by::none);
+            }
+         }
 
-         // Records that a document line reaches member `index`, and whether that line is a
-         // "key = value" naming it. Returns false when TOML forbids the line: a value for a key the
-         // document already defined, or any line reaching into a member already written whole.
-         bool define(const size_t index, const bool by_value)
+         defined_by state_at(const size_t index) const
+         {
+            return index < inline_capacity ? inline_states[index] : overflow_states[index - inline_capacity];
+         }
+
+         void set_state(const size_t index, const defined_by s)
+         {
+            if (index < inline_capacity) {
+               inline_states[index] = s;
+            }
+            else {
+               overflow_states[index - inline_capacity] = s;
+            }
+         }
+
+         bool is_assigned(const size_t index) const
+         {
+            return index < member_count && state_at(index) != defined_by::none;
+         }
+
+         // Records how a document line or header defines or traverses member `index`, enforcing the
+         // same TOML key and table redefinition rules as toml_map_keys.
+         bool define(const size_t index, const defined_by how)
          {
             if (index >= member_count) {
                return true;
             }
-            if (value_assigned[index] || (by_value && assigned[index])) {
-               return false;
+            const auto cur = state_at(index);
+            switch (how) {
+            case defined_by::value:
+               if (cur != defined_by::none) {
+                  return false;
+               }
+               set_state(index, defined_by::value);
+               return true;
+            case defined_by::header_table:
+               if (cur != defined_by::none && cur != defined_by::implicit_table) {
+                  return false;
+               }
+               set_state(index, defined_by::header_table);
+               return true;
+            case defined_by::implicit_table:
+               if (cur == defined_by::value) {
+                  return false;
+               }
+               if (cur == defined_by::none) {
+                  set_state(index, defined_by::implicit_table);
+               }
+               return true;
+            case defined_by::dotted_table:
+               if (cur != defined_by::none && cur != defined_by::implicit_table && cur != defined_by::dotted_table) {
+                  return false;
+               }
+               set_state(index, defined_by::dotted_table);
+               return true;
+            case defined_by::table_array:
+               if (cur != defined_by::none && cur != defined_by::table_array) {
+                  return false;
+               }
+               set_state(index, defined_by::table_array);
+               return true;
+            case defined_by::none:
+               return true;
             }
-            assigned.set(index);
-            if (by_value) {
-               value_assigned.set(index);
-            }
-            return true;
+            return false;
          }
 
          key_assignment_record* child(const size_t key, const size_t member_count)
          {
-            for (auto& [k, node] : children) {
-               if (k == key) {
-                  return node.get();
+            // Newest first: lines mostly extend the element of an array the last [[header]] opened
+            for (auto entry = children.rbegin(); entry != children.rend(); ++entry) {
+               if (entry->first == key) {
+                  return entry->second.get();
                }
             }
+            return add_child(key, member_count);
+         }
+
+         // For a key that has no record yet, such as an element just added to an array, which spares the
+         // search through those of every element before it
+         key_assignment_record* add_child(const size_t key, const size_t member_count)
+         {
             children.emplace_back(key, std::make_unique<key_assignment_record>(member_count));
             return children.back().second.get();
          }
       };
+
+      inline toml_map_keys::entry::entry(const defined_by how) : how(how) {}
+      inline toml_map_keys::entry::entry(const defined_by how, const size_t member_count)
+         : how(how), table(std::make_unique<key_assignment_record>(member_count))
+      {}
+      inline toml_map_keys::entry::~entry() = default;
+
+      // Concept to detect types with a variant 'data' member (like generic_json)
+      template <class T>
+      concept has_variant_data_member =
+         requires { requires is_variant<std::remove_cvref_t<decltype(std::declval<T>().data)>>; };
+
+      // Find the index of the first map alternative in a variant
+      template <class Variant, size_t I = 0>
+      constexpr size_t find_map_alternative_index()
+      {
+         if constexpr (I >= std::variant_size_v<Variant>) {
+            return std::variant_npos;
+         }
+         else {
+            using Alt = std::variant_alternative_t<I, Variant>;
+            if constexpr (writable_map_t<Alt>) {
+               return I;
+            }
+            else {
+               return find_map_alternative_index<Variant, I + 1>();
+            }
+         }
+      }
+
+      // The variant behind a map's value type: the value itself, or the data member of a generic.
+      template <class Value>
+      constexpr auto& toml_value_variant(Value& value) noexcept
+      {
+         if constexpr (has_variant_data_member<Value>) {
+            return value.data;
+         }
+         else {
+            return value;
+         }
+      }
+
+      template <class Value>
+      consteval size_t toml_value_map_index()
+      {
+         using V = std::remove_cvref_t<decltype(toml_value_variant(std::declval<Value&>()))>;
+         if constexpr (is_variant<V>) {
+            return find_map_alternative_index<V>();
+         }
+         else {
+            return std::variant_npos;
+         }
+      }
+
+      // Find the index of the first alternative that can store an array of tables
+      template <class Variant, size_t I = 0>
+      consteval size_t find_table_array_alternative_index()
+      {
+         if constexpr (I >= std::variant_size_v<Variant>) {
+            return std::variant_npos;
+         }
+         else {
+            using Alt = std::variant_alternative_t<I, Variant>;
+            if constexpr (requires { typename Alt::value_type; } && emplace_backable<Alt>) {
+               if constexpr (toml_value_map_index<typename Alt::value_type>() != std::variant_npos) {
+                  return I;
+               }
+               else {
+                  return find_table_array_alternative_index<Variant, I + 1>();
+               }
+            }
+            else {
+               return find_table_array_alternative_index<Variant, I + 1>();
+            }
+         }
+      }
+
+      template <class Value>
+      consteval size_t toml_value_table_array_index()
+      {
+         using V = std::remove_cvref_t<decltype(toml_value_variant(std::declval<Value&>()))>;
+         if constexpr (is_variant<V>) {
+            return find_table_array_alternative_index<V>();
+         }
+         else {
+            return std::variant_npos;
+         }
+      }
 
       // Whether a value is a TOML table -- a reflected struct, seen through any nullable wrapper.
       // The key assignment record follows assigned keys into one, and a "[array.sub]" header descends
@@ -1943,6 +2039,53 @@ namespace glz
          }
       }
 
+      // Whether a table can be read into a map this value holds: a map, or a variant or generic with a
+      // map alternative, seen through any nullable wrapper.
+      template <class T>
+      consteval bool toml_holds_map()
+      {
+         using U = std::remove_cvref_t<T>;
+         if constexpr (toml_map_like<U>()) {
+            return true;
+         }
+         else if constexpr (glaze_object_t<U> || reflectable<U> || custom_read<U>) {
+            return false;
+         }
+         else if constexpr (nullable_like<U>) {
+            return toml_holds_map<std::remove_cvref_t<decltype(*std::declval<U&>())>>();
+         }
+         else {
+            return toml_value_map_index<U>() != std::variant_npos;
+         }
+      }
+
+      // The map a table is read into: the value itself, or the map alternative of a variant or generic,
+      // which replaces whatever else that held. Anything else there predates the read, because the
+      // record rejects a table where the document already wrote a value.
+      template <class Value>
+      auto& toml_open_map(Value& value)
+      {
+         if constexpr (readable_map_t<Value>) {
+            return value;
+         }
+         else {
+            constexpr auto map_idx = toml_value_map_index<Value>();
+            auto& variant = toml_value_variant(value);
+            if (variant.index() != map_idx) {
+               variant.template emplace<map_idx>();
+            }
+            return std::get<map_idx>(variant);
+         }
+      }
+
+      // The array a variant or generic holds if this document made it an array of tables, or null
+      template <class Value>
+      auto* toml_opened_table_array(Value& value, const key_assignment_record* node)
+      {
+         constexpr auto array_idx = toml_value_table_array_index<Value>();
+         return node && !node->children.empty() ? std::get_if<array_idx>(&toml_value_variant(value)) : nullptr;
+      }
+
       // Whether a "[array.sub]" header can descend into this value's last element: a growable array
       // whose elements are tables, seen through any nullable wrapper. resolve_array_of_tables
       // unwraps the member before it classifies it, so this has to as well or "[[a]]" and "[a.sub]"
@@ -1958,7 +2101,7 @@ namespace glz
             return is_toml_array_of_tables<std::remove_cvref_t<decltype(*std::declval<U&>())>>();
          }
          else if constexpr (emplace_backable<U> && requires { typename U::value_type; }) {
-            return toml_table_like<typename U::value_type>();
+            return toml_table_like<typename U::value_type>() || toml_holds_map<typename U::value_type>();
          }
          else {
             return false;
@@ -1987,8 +2130,21 @@ namespace glz
       void read_tracked(T& value, auto& ctx, It& it, End end, key_assignment_record* node);
 
       template <auto Opts, class T>
-      bool resolve_nested_map(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end, toml_map_keys& keys,
-                              size_t section_depth = 0);
+      bool read_table_body(T& value, auto& ctx, auto& it, auto& end, key_assignment_record* node);
+
+      template <auto Opts, class T>
+      bool read_table_array_element(T& value, auto& ctx, auto& it, auto& end, key_assignment_record* node);
+
+      template <auto Opts, class T>
+      bool resolve_nested_map(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
+                              toml_map_keys& keys);
+
+      template <auto Opts, class T>
+      bool resolve_map_header(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end, toml_map_keys& keys,
+                              bool is_array);
+
+      template <auto Opts, class T, class Ctx>
+      void check_missing_map_keys(T&& map, const toml_map_keys& keys, Ctx& ctx);
 
       template <auto Opts, class T, class Ctx>
       void check_missing_keys(T&& value, const key_assignment_record& node, Ctx& ctx);
@@ -2142,19 +2298,36 @@ namespace glz
       }
    }
 
-   // by_value: the path is the key of a "key = value" line rather than a "[table]" header.
+   // Follow a path from a table to what it names, through structs, maps and arrays of tables alike, and
+   // read that. by_value: the path is the key of a "key = value" line rather than a "[table]" header.
    template <auto Opts, class T>
    inline bool resolve_nested(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
-                              detail::key_assignment_record* node, const bool by_value = false)
+                              detail::key_assignment_record* node, bool by_value = false);
+   template <auto Opts, nullable_like T>
+   inline bool resolve_nested(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
+                              detail::key_assignment_record* node, bool by_value = false);
+
+   // The same for a "[[array]]" header, which adds an element to the array it names
+   template <auto Opts, class T>
+   inline bool resolve_array_of_tables(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
+                                       detail::key_assignment_record* node);
+   template <auto Opts, nullable_like T>
+   inline bool resolve_array_of_tables(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
+                                       detail::key_assignment_record* node);
+
+   template <auto Opts, class T>
+   inline bool resolve_nested(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
+                              detail::key_assignment_record* node, const bool by_value)
    {
       if constexpr (not nullable_like<T> && detail::is_toml_array_of_tables<T>()) {
          // "[array.sub]" names a sub-table of the last element "[[array]]" defined, per TOML
          // v1.0.0. Without descending here the header resolves to nothing and the body under it is
          // read as though it belonged to the enclosing table.
-         if (root.empty()) {
+         if (by_value || root.empty() || (node && node->children.empty())) {
             // Nothing has opened an element for this to belong to. No TOML document reaches here:
             // "[a.sub]" requires a preceding "[[a]]", and a dotted "a.sub = 1" cannot address an
-            // array at all. Inventing an element would accept both.
+            // array at all. Inventing an element would accept both, and an element from before the
+            // read is not the document's to extend.
             ctx.error = error_code::syntax_error;
             return false;
          }
@@ -2164,19 +2337,28 @@ namespace glz
          }
          return resolve_nested<Opts>(root.back(), path, ctx, it, end, element_node, by_value);
       }
-      else if constexpr (not nullable_like<T> && detail::toml_map_like<T>()) {
-         if (!by_value) {
-            return true;
+      else if constexpr (not nullable_like<T> && detail::toml_holds_map<T>()) {
+         // What is left of the path leads into a map
+         if constexpr (detail::toml_value_table_array_index<T>() != std::variant_npos) {
+            if (auto* array = detail::toml_opened_table_array(root, node)) {
+               if (by_value) {
+                  ctx.error = error_code::syntax_error; // as for the array of tables above
+                  return false;
+               }
+               return resolve_nested<Opts>(array->back(), path, ctx, it, end, node->child(array->size() - 1, 0));
+            }
          }
-         // m.k = 1: what is left of the path is a key of the map member
-         if (node) {
-            return detail::resolve_nested_map<Opts>(root, path, ctx, it, end, node->map_keys());
-         }
-         detail::toml_map_keys keys{};
-         return detail::resolve_nested_map<Opts>(root, path, ctx, it, end, keys);
+         detail::toml_map_keys own_keys{};
+         detail::toml_map_keys& keys = node ? node->map_keys() : own_keys;
+         auto& map = detail::toml_open_map(root);
+         return by_value ? detail::resolve_nested_map<Opts>(map, path, ctx, it, end, keys)
+                         : detail::resolve_map_header<Opts>(map, path, ctx, it, end, keys, false);
       }
       else if constexpr (!(glz::reflectable<T> || glz::glaze_object_t<T>)) {
-         return true;
+         // Not a table, so nothing the path leads to can be stored. Reporting success here would leave
+         // the lines under a header to be read as though they belonged to the enclosing table.
+         ctx.error = is_variant<T> ? error_code::no_matching_variant_type : error_code::syntax_error;
+         return false;
       }
       else {
          using U = std::remove_cvref_t<T>;
@@ -2190,9 +2372,18 @@ namespace glz
          if (key_matches) [[likely]] {
             // Naming a key assigns it, whether the document stops here or reaches through it
             // into a deeper table.
-            if (node && not node->define(index, by_value && path.size() == 1)) [[unlikely]] {
-               ctx.error = error_code::syntax_error; // TOML: a key may be defined only once
-               return false;
+            if (node) {
+               using defined_by = detail::key_assignment_record::defined_by;
+               const auto how = [&]() {
+                  if (path.size() == 1) {
+                     return by_value ? defined_by::value : defined_by::header_table;
+                  }
+                  return by_value ? defined_by::dotted_table : defined_by::implicit_table;
+               }();
+               if (not node->define(index, how)) [[unlikely]] {
+                  ctx.error = error_code::syntax_error; // TOML: a key or table may be defined only once
+                  return false;
+               }
             }
             visit<N>(
                [&]<size_t I>() {
@@ -2224,12 +2415,15 @@ namespace glz
                            // picks the element out of it.
                            member_node = node->child(I, 0);
                         }
-                        else if constexpr (detail::toml_map_like<member_type>()) {
+                        else if constexpr (detail::toml_holds_map<member_type>()) {
                            member_node = node->child(I, 0);
                         }
                      }
 
-                     if (!(path.size() - 1)) {
+                     if (path.size() == 1 && !by_value) {
+                        return detail::read_table_body<Opts>(member_obj, ctx, it, end, member_node);
+                     }
+                     else if (path.size() == 1) {
                         if constexpr (detail::toml_table_like<member_type>() || detail::toml_map_like<member_type>()) {
                            detail::read_tracked<toml::is_internal_on<Opts>()>(member_obj, ctx, it, end, member_node);
                         }
@@ -2261,7 +2455,7 @@ namespace glz
 
    template <auto Opts, nullable_like T>
    inline bool resolve_nested(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
-                              detail::key_assignment_record* node, const bool by_value = false)
+                              detail::key_assignment_record* node, const bool by_value)
    {
       if (!root) {
          if (!nullable_emplace<Opts>(root, ctx)) {
@@ -2271,13 +2465,32 @@ namespace glz
       return resolve_nested<Opts>(*root, path, ctx, it, end, node, by_value);
    }
 
-   // Helper to resolve an array-of-tables path and emplace a new element
-   // Returns true if successful, false if error
    template <auto Opts, class T>
    inline bool resolve_array_of_tables(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end,
                                        detail::key_assignment_record* node)
    {
-      if constexpr (!(glz::reflectable<T> || glz::glaze_object_t<T>)) {
+      if constexpr (not nullable_like<T> && detail::is_toml_array_of_tables<T>()) {
+         // "[[array.sub]]" adds to an array in the last element "[[array]]" defined, as in resolve_nested
+         if (root.empty() || (node && node->children.empty())) {
+            ctx.error = error_code::syntax_error;
+            return false;
+         }
+         return resolve_array_of_tables<Opts>(
+            root.back(), path, ctx, it, end,
+            node ? node->child(root.size() - 1, detail::tracked_element_count<T>()) : nullptr);
+      }
+      else if constexpr (not nullable_like<T> && detail::toml_holds_map<T>()) {
+         if constexpr (detail::toml_value_table_array_index<T>() != std::variant_npos) {
+            if (auto* array = detail::toml_opened_table_array(root, node)) {
+               return resolve_array_of_tables<Opts>(array->back(), path, ctx, it, end,
+                                                    node->child(array->size() - 1, 0));
+            }
+         }
+         detail::toml_map_keys own_keys{};
+         return detail::resolve_map_header<Opts>(detail::toml_open_map(root), path, ctx, it, end,
+                                                 node ? node->map_keys() : own_keys, true);
+      }
+      else if constexpr (!(glz::reflectable<T> || glz::glaze_object_t<T>)) {
          ctx.error = error_code::syntax_error;
          return false;
       }
@@ -2292,9 +2505,13 @@ namespace glz
 
          if (key_matches) [[likely]] {
             // A header cannot reach into a member written whole, such as a static array "a = [...]"
-            if (node && not node->define(index, false)) [[unlikely]] {
-               ctx.error = error_code::syntax_error;
-               return false;
+            if (node) {
+               using defined_by = detail::key_assignment_record::defined_by;
+               const auto how = (path.size() == 1) ? defined_by::table_array : defined_by::implicit_table;
+               if (not node->define(index, how)) [[unlikely]] {
+                  ctx.error = error_code::syntax_error;
+                  return false;
+               }
             }
             bool success = false;
             visit<N>(
@@ -2336,7 +2553,7 @@ namespace glz
                      // later [array.of.tables.sub] header lands on the element it extends.
                      [[maybe_unused]] detail::key_assignment_record* member_node = nullptr;
                      if (node) {
-                        if constexpr (emplace_backable<member_type>) {
+                        if constexpr (emplace_backable<member_type> || detail::toml_holds_map<member_type>()) {
                            member_node = node->child(I, 0);
                         }
                         else if constexpr (detail::toml_table_like<member_type>()) {
@@ -2350,19 +2567,14 @@ namespace glz
                            // Emplace a new element and parse into it
                            auto& new_element = member_obj.emplace_back();
                            using element_type = std::decay_t<decltype(new_element)>;
-                           if constexpr (detail::toml_table_like<element_type>()) {
-                              detail::key_assignment_record* element_node =
-                                 member_node ? member_node->child(member_obj.size() - 1,
-                                                                  detail::tracked_member_count<element_type>())
-                                             : nullptr;
-                              detail::read_tracked<toml::is_internal_on<Opts>()>(new_element, ctx, it, end,
-                                                                                 element_node);
-                           }
-                           else {
-                              from<TOML, element_type>::template op<toml::is_internal_on<Opts>()>(new_element, ctx, it,
-                                                                                                  end);
-                           }
-                           success = !bool(ctx.error);
+                           detail::key_assignment_record* element_node =
+                              member_node ? member_node->add_child(member_obj.size() - 1,
+                                                                   detail::tracked_member_count<element_type>())
+                                          : nullptr;
+                           success = detail::read_table_body<Opts>(new_element, ctx, it, end, element_node);
+                        }
+                        else if constexpr (detail::toml_holds_map<member_type>()) {
+                           success = detail::read_table_array_element<Opts>(member_obj, ctx, it, end, member_node);
                         }
                         else {
                            // Not an array type that supports emplace_back
@@ -2387,7 +2599,7 @@ namespace glz
                                                                    element_node);
                         }
                         else if constexpr (glz::reflectable<member_type> || glz::glaze_object_t<member_type> ||
-                                           nullable_like<member_type>) {
+                                           nullable_like<member_type> || detail::toml_holds_map<member_type>()) {
                            success =
                               resolve_array_of_tables<Opts>(member_obj, path.subspan(1), ctx, it, end, member_node);
                         }
@@ -2433,127 +2645,83 @@ namespace glz
 
    namespace detail
    {
-      // Concept to detect types with a variant 'data' member (like generic_json)
-      template <class T>
-      concept has_variant_data_member =
-         requires { requires is_variant<std::remove_cvref_t<decltype(std::declval<T>().data)>>; };
-
-      // Find the index of the first map alternative in a variant
-      template <class Variant, size_t I = 0>
-      constexpr size_t find_map_alternative_index()
-      {
-         if constexpr (I >= std::variant_size_v<Variant>) {
-            return std::variant_npos;
-         }
-         else {
-            using Alt = std::variant_alternative_t<I, Variant>;
-            if constexpr (writable_map_t<Alt>) {
-               return I;
-            }
-            else {
-               return find_map_alternative_index<Variant, I + 1>();
-            }
-         }
-      }
-
-      // The variant behind a map's value type: the value itself, or the data member of a generic.
-      template <class Value>
-      constexpr auto& toml_value_variant(Value& value) noexcept
-      {
-         if constexpr (has_variant_data_member<Value>) {
-            return value.data;
-         }
-         else {
-            return value;
-         }
-      }
-
-      template <class Value>
-      consteval size_t toml_value_map_index()
-      {
-         using V = std::remove_cvref_t<decltype(toml_value_variant(std::declval<Value&>()))>;
-         if constexpr (is_variant<V>) {
-            return find_map_alternative_index<V>();
-         }
-         else {
-            return std::variant_npos;
-         }
-      }
-
-      // Find the index of the first alternative that can store an array of tables
-      template <class Variant, size_t I = 0>
-      consteval size_t find_table_array_alternative_index()
-      {
-         if constexpr (I >= std::variant_size_v<Variant>) {
-            return std::variant_npos;
-         }
-         else {
-            using Alt = std::variant_alternative_t<I, Variant>;
-            if constexpr (requires { typename Alt::value_type; } && emplace_backable<Alt>) {
-               if constexpr (toml_value_map_index<typename Alt::value_type>() != std::variant_npos) {
-                  return I;
-               }
-               else {
-                  return find_table_array_alternative_index<Variant, I + 1>();
-               }
-            }
-            else {
-               return find_table_array_alternative_index<Variant, I + 1>();
-            }
-         }
-      }
-
-      template <class Value>
-      consteval size_t toml_value_table_array_index()
-      {
-         using V = std::remove_cvref_t<decltype(toml_value_variant(std::declval<Value&>()))>;
-         if constexpr (is_variant<V>) {
-            return find_table_array_alternative_index<V>();
-         }
-         else {
-            return std::variant_npos;
-         }
-      }
-
-      // The table in the last element of the array of tables a value holds, or null if it holds none
-      template <class Value>
-      auto* last_table_array_element(Value& value)
-      {
-         constexpr auto array_idx = toml_value_table_array_index<Value>();
-         using Variant = std::remove_cvref_t<decltype(toml_value_variant(value))>;
-         using Element = typename std::variant_alternative_t<array_idx, Variant>::value_type;
-         constexpr auto map_idx = toml_value_map_index<Element>();
-         auto* array = std::get_if<array_idx>(&toml_value_variant(value));
-         return array && !array->empty() ? std::get_if<map_idx>(&toml_value_variant(array->back())) : nullptr;
-      }
-
-      // Appends an empty table to the array of tables a value holds, first replacing whatever the
-      // value held with an empty array when new_array. Returns that table, or null if the value holds
-      // something other than an array of tables.
-      template <class Value>
-      auto* append_table_array_element(Value& value, const bool new_array)
-      {
-         constexpr auto array_idx = toml_value_table_array_index<Value>();
-         auto& variant = toml_value_variant(value);
-         if (new_array) {
-            variant.template emplace<array_idx>();
-         }
-         if (auto* array = std::get_if<array_idx>(&variant)) {
-            using Element = typename std::remove_cvref_t<decltype(*array)>::value_type;
-            toml_value_variant(array->emplace_back()).template emplace<toml_value_map_index<Element>()>();
-         }
-         return last_table_array_element(value);
-      }
-
-      // Helper to resolve a dotted key path into a nested map, creating entries as needed
-      // Returns a reference to the innermost value where data should be stored
-      // Note: Not inline because this function is recursive
-      // section_depth: how many leading segments came from the [header] above the key. ensure_map_path
-      // settled those already, so keys is the record of the table they lead to, not of root, and only
-      // those segments can cross into an array of tables.
+      // Reads the lines under a "[table]" header into the value the header names
       template <auto Opts, class T>
-      bool resolve_nested_map(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end, toml_map_keys& keys,
-                              const size_t section_depth)
+      bool read_table_body(T& value, auto& ctx, auto& it, auto& end, key_assignment_record* node)
+      {
+         static constexpr auto BodyOpts = toml::is_internal_on<Opts>(); // stops at the next header
+
+         if constexpr (nullable_like<T>) {
+            if (!value && !nullable_emplace<Opts>(value, ctx)) {
+               return false;
+            }
+            return read_table_body<Opts>(*value, ctx, it, end, node);
+         }
+         else if constexpr (toml_table_like<T>()) {
+            read_tracked<BodyOpts>(value, ctx, it, end, node);
+         }
+         else if constexpr (toml_holds_map<T>()) {
+            if (node && !node->children.empty()) [[unlikely]] {
+               ctx.error = error_code::syntax_error; // [a] after [[a]]
+               return false;
+            }
+            read_tracked<BodyOpts>(toml_open_map(value), ctx, it, end, node);
+         }
+         else {
+            from<TOML, T>::template op<BodyOpts>(value, ctx, it, end);
+         }
+         return !bool(ctx.error);
+      }
+
+      // Adds an element to the array of tables that a map entry, a variant or a generic holds, and reads
+      // the lines under its "[[header]]" into it. The first header of a document replaces whatever was
+      // there before the read.
+      template <auto Opts, class T>
+      bool read_table_array_element(T& value, auto& ctx, auto& it, auto& end, key_assignment_record* node)
+      {
+         [[maybe_unused]] constexpr auto append = [](auto& array, const bool first) -> auto& {
+            if (first) {
+               array.clear();
+            }
+            return array.emplace_back();
+         };
+         [[maybe_unused]] const bool first = !node || node->children.empty();
+
+         if constexpr (nullable_like<T>) {
+            if (!value && !nullable_emplace<Opts>(value, ctx)) {
+               return false;
+            }
+            return read_table_array_element<Opts>(*value, ctx, it, end, node);
+         }
+         else if constexpr (is_toml_array_of_tables<T>()) {
+            auto& element = append(value, first);
+            return read_table_body<Opts>(
+               element, ctx, it, end, node ? node->add_child(value.size() - 1, tracked_element_count<T>()) : nullptr);
+         }
+         else if constexpr (toml_value_table_array_index<T>() != std::variant_npos) {
+            constexpr auto array_idx = toml_value_table_array_index<T>();
+            auto& variant = toml_value_variant(value);
+            if (node && node->map_key_record) [[unlikely]] {
+               ctx.error = error_code::syntax_error; // [[a]] after [a]
+               return false;
+            }
+            if (variant.index() != array_idx) {
+               variant.template emplace<array_idx>();
+            }
+            auto& array = std::get<array_idx>(variant);
+            auto& element = append(array, first);
+            return read_table_body<Opts>(element, ctx, it, end, node ? node->add_child(array.size() - 1, 0) : nullptr);
+         }
+         else {
+            ctx.error = error_code::syntax_error;
+            return false;
+         }
+      }
+
+      // Resolve a dotted key path into a map, creating entries as needed, and read the value it names
+      // Note: Not inline because this function is recursive
+      template <auto Opts, class T>
+      bool resolve_nested_map(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end, toml_map_keys& keys)
       {
          // A dotted key recurses one frame per path segment, with nothing else bounding the
          // descent, so an adversarial key like "a.a.a.…=1" otherwise overflows the stack. Share
@@ -2568,13 +2736,11 @@ namespace glz
             return false;
          }
 
+         keys.first_visit(root.empty());
+
          using Value = typename T::mapped_type;
          const auto map_it = root.find(path.front());
          const bool exists = (map_it != root.end());
-
-         if (section_depth == 0) {
-            keys.first_visit(root.empty());
-         }
 
          if (path.size() == 1) {
             if (!keys.define_value(path.front(), exists)) {
@@ -2587,90 +2753,32 @@ namespace glz
             return !bool(ctx.error);
          }
 
-         [[maybe_unused]] const size_t next_depth = section_depth ? section_depth - 1 : 0;
-
-         if constexpr (toml_value_table_array_index<Value>() != std::variant_npos) {
-            if (exists && section_depth) {
-               if (auto* table = last_table_array_element(map_it->second)) {
-                  return resolve_nested_map<Opts>(*table, path.subspan(1), ctx, it, end, keys, next_depth);
-               }
-            }
-         }
-
-         auto* nested_keys = section_depth ? &keys : keys.through_dotted(path.front(), exists);
-         if (!nested_keys) {
+         auto* node = keys.through_dotted(path.front(), exists, tracked_member_count<Value>());
+         if (!node) {
             ctx.error = error_code::syntax_error;
             return false;
          }
-
-         // Navigate/create nested map. Anything other than a map found on the way predates this read,
-         // as nested_keys rules out what the document defined, so it gets replaced.
-         if constexpr (is_variant<Value>) {
-            constexpr auto map_idx = find_map_alternative_index<Value>();
-            if constexpr (map_idx != std::variant_npos) {
-               using MapType = std::variant_alternative_t<map_idx, Value>;
-
-               auto& nested_value = exists ? map_it->second : root[path.front()];
-               if (!std::holds_alternative<MapType>(nested_value)) {
-                  nested_value.template emplace<map_idx>();
-               }
-
-               return resolve_nested_map<Opts>(std::get<MapType>(nested_value), path.subspan(1), ctx, it, end,
-                                               *nested_keys, next_depth);
-            }
-            else {
-               ctx.error = error_code::no_matching_variant_type;
-               return false;
-            }
-         }
-         else if constexpr (has_variant_data_member<Value>) {
-            using DataType = decltype(std::declval<Value&>().data);
-            constexpr auto map_idx = find_map_alternative_index<std::remove_reference_t<DataType>>();
-            if constexpr (map_idx != std::variant_npos) {
-               using MapType = std::variant_alternative_t<map_idx, std::remove_reference_t<DataType>>;
-
-               auto& nested_value = exists ? map_it->second : root[path.front()];
-               if (!std::holds_alternative<MapType>(nested_value.data)) {
-                  nested_value.data.template emplace<map_idx>();
-               }
-
-               return resolve_nested_map<Opts>(std::get<MapType>(nested_value.data), path.subspan(1), ctx, it, end,
-                                               *nested_keys, next_depth);
-            }
-            else {
-               ctx.error = error_code::no_matching_variant_type;
-               return false;
-            }
-         }
-         else if constexpr (readable_map_t<Value>) {
-            return resolve_nested_map<Opts>(exists ? map_it->second : root[path.front()], path.subspan(1), ctx, it, end,
-                                            *nested_keys, next_depth);
-         }
-         else {
-            // Value type doesn't support nesting.
-            ctx.error = error_code::syntax_error;
-            return false;
-         }
+         return resolve_nested<Opts>(exists ? map_it->second : root[path.front()], path.subspan(1), ctx, it, end, node,
+                                     true);
       }
 
-      // Helper to ensure a path of nested maps exists (for table section headers)
-      // This creates the nested map structure without parsing a value. is_array: the header is an
-      // [[array of tables]], so its last segment gets a new element.
-      // Returns the record of the table the path leads to, or null on an error
+      // Resolve a header path into a map, creating entries as needed, and read the lines under the header
+      // into the table it names. is_array: the header is an [[array of tables]].
       // Note: Not inline because this function is recursive
       template <auto Opts, class T>
-      toml_map_keys* ensure_map_path(T& root, std::span<std::string> path, auto& ctx, toml_map_keys& keys,
-                                     const bool is_array)
+      bool resolve_map_header(T& root, std::span<std::string> path, auto& ctx, auto& it, auto& end, toml_map_keys& keys,
+                              const bool is_array)
       {
          // A table header "[a.a.a.…]" recurses one frame per path segment with nothing bounding
          // the descent, so cap it on the shared depth budget to avoid a stack overflow.
          depth_guard guard{ctx};
          if (!guard) [[unlikely]] {
-            return nullptr;
+            return false;
          }
 
          if (path.empty()) {
-            return &keys;
+            ctx.error = error_code::syntax_error;
+            return false;
          }
 
          keys.first_visit(root.empty());
@@ -2678,89 +2786,30 @@ namespace glz
          using Value = typename T::mapped_type;
          const auto map_it = root.find(path.front());
          const bool exists = (map_it != root.end());
+         const bool names_target = path.size() == 1;
+         constexpr auto member_count = tracked_member_count<Value>();
 
-         if (path.size() == 1 && is_array) {
-            if constexpr (toml_value_table_array_index<Value>() != std::variant_npos) {
-               const bool new_array = !keys.is_table_array(path.front());
-               auto* element_keys = keys.open_table_array_element(path.front(), exists);
-               if (element_keys &&
-                   append_table_array_element(exists ? map_it->second : root[path.front()], new_array)) {
-                  return element_keys;
-               }
-            }
+         // Re-defining a table, or reaching into a value, is what the record rejects here
+         auto* node = !names_target ? keys.through_header(path.front(), exists, member_count)
+                      : is_array    ? keys.define_table_array(path.front(), exists)
+                                    : keys.define_header(path.front(), exists, member_count);
+         if (!node) {
             ctx.error = error_code::syntax_error;
-            return nullptr;
+            return false;
          }
 
-         // Re-defining a table, or reaching into a value, is what the record rejects here. Anything
-         // other than a map found on the way predates this read, so it gets replaced.
-         auto* nested_keys =
-            path.size() == 1 ? keys.define_header(path.front(), exists) : keys.through_header(path.front(), exists);
-         if (!nested_keys) {
-            ctx.error = error_code::syntax_error;
-            return nullptr;
+         auto& value = exists ? map_it->second : root[path.front()];
+         if (names_target) {
+            return is_array ? read_table_array_element<Opts>(value, ctx, it, end, node)
+                            : read_table_body<Opts>(value, ctx, it, end, node);
          }
-
-         if constexpr (toml_value_table_array_index<Value>() != std::variant_npos) {
-            // [a.b] after [[a]]: the rest of the path is in the element the last [[a]] opened
-            if (exists) {
-               auto* table = last_table_array_element(map_it->second);
-               if (table && keys.is_table_array(path.front())) {
-                  return ensure_map_path<Opts>(*table, path.subspan(1), ctx, *nested_keys, is_array);
-               }
-            }
-         }
-
-         if constexpr (is_variant<Value>) {
-            constexpr auto map_idx = find_map_alternative_index<Value>();
-            if constexpr (map_idx != std::variant_npos) {
-               using MapType = std::variant_alternative_t<map_idx, Value>;
-
-               auto& nested_value = exists ? map_it->second : root[path.front()];
-               if (!std::holds_alternative<MapType>(nested_value)) {
-                  nested_value.template emplace<map_idx>();
-               }
-
-               return ensure_map_path<Opts>(std::get<MapType>(nested_value), path.subspan(1), ctx, *nested_keys,
-                                            is_array);
-            }
-            else {
-               ctx.error = error_code::no_matching_variant_type;
-               return nullptr;
-            }
-         }
-         else if constexpr (has_variant_data_member<Value>) {
-            using DataType = std::remove_reference_t<decltype(std::declval<Value&>().data)>;
-            constexpr auto map_idx = find_map_alternative_index<DataType>();
-            if constexpr (map_idx != std::variant_npos) {
-               using MapType = std::variant_alternative_t<map_idx, DataType>;
-
-               auto& nested_value = exists ? map_it->second : root[path.front()];
-               if (!std::holds_alternative<MapType>(nested_value.data)) {
-                  nested_value.data.template emplace<map_idx>();
-               }
-
-               return ensure_map_path<Opts>(std::get<MapType>(nested_value.data), path.subspan(1), ctx, *nested_keys,
-                                            is_array);
-            }
-            else {
-               ctx.error = error_code::no_matching_variant_type;
-               return nullptr;
-            }
-         }
-         else if constexpr (readable_map_t<Value>) {
-            return ensure_map_path<Opts>(exists ? map_it->second : root[path.front()], path.subspan(1), ctx,
-                                         *nested_keys, is_array);
-         }
-         else {
-            ctx.error = error_code::syntax_error;
-            return nullptr;
-         }
+         return is_array ? resolve_array_of_tables<Opts>(value, path.subspan(1), ctx, it, end, node)
+                         : resolve_nested<Opts>(value, path.subspan(1), ctx, it, end, node);
       }
 
       // Parse inline table {...} into a map
       template <auto Opts, class T>
-      inline void parse_toml_inline_table_map(T& value, auto& it, auto& end, auto& ctx)
+      inline void parse_toml_inline_table_entries(T& value, auto& it, auto& end, auto& ctx, toml_map_keys& keys)
       {
          // Already consumed the opening '{'
          skip_ws_and_comments(it, end);
@@ -2769,9 +2818,6 @@ namespace glz
             ++it; // Empty inline table
             return;
          }
-
-         // Nothing outside the braces can add to an inline table, so its keys are settled in here
-         toml_map_keys keys{};
 
          while (it != end) {
             skip_ws_and_comments(it, end);
@@ -2834,6 +2880,19 @@ namespace glz
             }
          }
       }
+
+      template <auto Opts, class T>
+      inline void parse_toml_inline_table_map(T& value, auto& it, auto& end, auto& ctx)
+      {
+         // Nothing outside the braces can add to an inline table, so its keys are settled in here
+         toml_map_keys keys{};
+         parse_toml_inline_table_entries<Opts>(value, it, end, ctx, keys);
+         if constexpr (check_error_on_missing_keys(Opts)) {
+            if (not bool(ctx.error)) {
+               check_missing_map_keys<Opts>(value, keys, ctx);
+            }
+         }
+      }
    } // namespace detail
 
 #ifdef _MSC_VER
@@ -2847,7 +2906,14 @@ namespace glz
       template <auto Opts, class It>
       static void op(auto&& value, is_context auto&& ctx, It&& it, auto end)
       {
-         op_tracked<Opts>(value, ctx, it, end, nullptr);
+         // As for a struct below: this parse owns the whole tree and resolves it once the value is complete
+         detail::key_assignment_record record{0};
+         op_tracked<Opts>(value, ctx, it, end, &record);
+         if constexpr (check_error_on_missing_keys(Opts)) {
+            if (not bool(ctx.error)) {
+               detail::check_missing_keys_at<Opts>(value, record, ctx);
+            }
+         }
       }
 
       // node carries what the enclosing document has already defined in this map, for a map member
@@ -2870,12 +2936,8 @@ namespace glz
          }
 
          // TOML document-level parsing
-         // Track current section path instead of a pointer to avoid UB from casting
-         // between map types with different comparators (e.g., std::less<> vs std::less<std::string>)
-         std::vector<std::string> current_section_path;
          detail::toml_map_keys own_keys{};
          detail::toml_map_keys& keys = node ? node->map_keys() : own_keys;
-         detail::toml_map_keys* section_keys = &keys;
 
          while (it != end) {
             skip_ws_and_comments(it, end);
@@ -2903,8 +2965,8 @@ namespace glz
 
                // Table section [name] or array of tables [[name]]
                skip_ws_and_comments(it, end);
-               current_section_path.clear();
-               if (!parse_toml_key(current_section_path, ctx, it, end)) {
+               std::vector<std::string> path;
+               if (!parse_toml_key(path, ctx, it, end)) {
                   return;
                }
                skip_ws_and_comments(it, end);
@@ -2921,10 +2983,7 @@ namespace glz
                   ++it; // skip second ']'
                }
 
-               // Ensure the nested map structure exists for this section
-               section_keys =
-                  detail::ensure_map_path<Opts>(value, std::span{current_section_path}, ctx, keys, is_array);
-               if (!section_keys) {
+               if (!detail::resolve_map_header<Opts>(value, std::span{path}, ctx, it, end, keys, is_array)) {
                   return;
                }
             }
@@ -2947,14 +3006,7 @@ namespace glz
                   return;
                }
 
-               // Combine section path with key path for full navigation from root
-               std::vector<std::string> full_path;
-               full_path.reserve(current_section_path.size() + key_path.size());
-               full_path.insert(full_path.end(), current_section_path.begin(), current_section_path.end());
-               full_path.insert(full_path.end(), key_path.begin(), key_path.end());
-
-               if (!detail::resolve_nested_map<Opts>(value, std::span{full_path}, ctx, it, end, *section_keys,
-                                                     current_section_path.size())) {
+               if (!detail::resolve_nested_map<Opts>(value, std::span{key_path}, ctx, it, end, keys)) {
                   return;
                }
             }
@@ -3151,7 +3203,7 @@ namespace glz
 
          static constexpr auto required = required_fields<U, Opts>();
          for (size_t i = 0; i < N; ++i) {
-            if (required[i] && not(i < node.member_count && node.assigned[i])) {
+            if (required[i] && not node.is_assigned(i)) {
                ctx.custom_error_message = reflect<U>::keys[i];
                ctx.error = error_code::missing_key;
                return;
@@ -3204,6 +3256,34 @@ namespace glz
                auto iter = std::begin(value);
                std::advance(iter, static_cast<std::ptrdiff_t>(element));
                check_missing_keys_at<Opts>(*iter, *child, ctx);
+               if (bool(ctx.error)) {
+                  return;
+               }
+            }
+         }
+         else if constexpr (toml_holds_map<U>()) {
+            if constexpr (toml_value_table_array_index<U>() != std::variant_npos) {
+               if (auto* array = toml_opened_table_array(value, &node)) {
+                  check_missing_keys_at<Opts>(*array, node, ctx);
+                  return;
+               }
+            }
+            if (node.map_key_record) {
+               check_missing_map_keys<Opts>(toml_open_map(value), *node.map_key_record, ctx);
+            }
+         }
+      }
+
+      // The tables a map holds, which the document may have added to from more than one place
+      template <auto Opts, class T, class Ctx>
+      void check_missing_map_keys(T&& map, const toml_map_keys& keys, Ctx& ctx)
+      {
+         for (const auto& [key, entry] : keys.entries) {
+            if (!entry.table) {
+               continue; // written whole, and checked where it was read
+            }
+            if (const auto found = map.find(key); found != map.end()) {
+               check_missing_keys_at<Opts>(found->second, *entry.table, ctx);
                if (bool(ctx.error)) {
                   return;
                }

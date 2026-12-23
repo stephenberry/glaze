@@ -3,19 +3,24 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <deque>
+#include <future>
 #include <limits>
 #include <random>
 #include <thread>
+#include <vector>
 
 #include "glaze/beve/read.hpp"
 #include "glaze/beve/write.hpp"
 #include "glaze/json/write.hpp"
+#include "glaze/thread/async.hpp"
 #include "glaze/thread/async_string.hpp"
 #include "glaze/thread/async_vector.hpp"
 #include "glaze/thread/guard.hpp"
 #include "glaze/thread/threadpool.hpp"
+#include "glaze/trace/trace.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;
@@ -271,6 +276,21 @@ suite async_string_tests = [] {
       glz::async_string s4(std::move(s2));
       expect(s4 == "World");
       expect(s2.empty()); // Moved-from string should be empty
+   };
+
+   "async_string self operations"_test = [] {
+      // These used to take the same shared_mutex twice and deadlock.
+      glz::async_string s("abc");
+      s.append(s);
+      expect(s == "abcabc") << "append(self)";
+
+      s.insert(0, s);
+      expect(s == "abcabcabcabc") << "insert(0, self)";
+
+      expect(s.compare(s) == 0) << "compare(self)";
+      expect(!(s < s)) << "operator<(self)";
+      expect(s <= s) << "operator<=(self)";
+      expect(s == s) << "operator==(self)";
    };
 
    "async_string copy constructor"_test = [] {
@@ -2364,6 +2384,28 @@ suite async_vector_beve_tests = [] {
    };
 };
 
+// Copy constructible but neither copy assignable nor default constructible
+struct construct_only
+{
+   int value{};
+   explicit construct_only(int v) : value(v) {}
+   construct_only(const construct_only&) = default;
+   construct_only& operator=(const construct_only&) = delete;
+};
+
+static_assert(std::copy_constructible<glz::async<construct_only>>);
+static_assert(!std::is_copy_assignable_v<glz::async<construct_only>>);
+
+suite async_construct_only_tests = [] {
+   "async copy and move construct a non-assignable type"_test = [] {
+      glz::async<construct_only> a{construct_only{42}};
+      glz::async<construct_only> copied{a};
+      glz::async<construct_only> moved{std::move(copied)};
+      expect(a.read([](const construct_only& v) { return v.value; }) == 42);
+      expect(moved.read([](const construct_only& v) { return v.value; }) == 42);
+   };
+};
+
 suite pool_wait_tests = [] {
    // With notify_one only one of several threads blocked in wait() was woken.
    "pool wait from several threads"_test = [] {
@@ -2394,6 +2436,48 @@ suite pool_wait_tests = [] {
          std::this_thread::sleep_for(std::chrono::milliseconds(10));
       }
       for (auto& t : waiters) t.join();
+   };
+   "pool wakes every thread in wait"_test = [] {
+      using namespace std::chrono_literals;
+      for (size_t i = 0; i < 20; ++i) {
+         glz::pool pool(2);
+         std::promise<void> gate{};
+         pool.emplace_back([f = gate.get_future().share()] { f.wait(); });
+
+         std::thread a([&] { pool.wait(); });
+         std::thread b([&] { pool.wait(); });
+         std::this_thread::sleep_for(2ms); // let both threads block in wait()
+         gate.set_value();
+         a.join(); // would hang if the final wakeup reached only one waiter
+         b.join();
+      } // the pool destructor must return as well
+   };
+};
+
+suite trace_concurrency_tests = [] {
+   "trace clear while recording"_test = [] {
+      glz::trace tr{};
+      std::atomic<bool> stop{false};
+      std::vector<std::thread> writers{};
+      for (size_t t = 0; t < 4; ++t) {
+         writers.emplace_back([&] {
+            while (!stop) {
+               tr.begin("work", "args");
+               tr.end("work");
+               tr.async_begin("async_work");
+               tr.async_end("async_work");
+            }
+         });
+      }
+      for (size_t i = 0; i < 1000; ++i) {
+         tr.clear();
+      }
+      stop = true;
+      for (auto& w : writers) {
+         w.join();
+      }
+      tr.clear();
+      expect(tr.traceEvents.empty());
    };
 };
 

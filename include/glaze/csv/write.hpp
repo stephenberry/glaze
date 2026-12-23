@@ -502,14 +502,7 @@ namespace glz
 
                static constexpr sv key = reflect<T>::keys[I];
 
-               decltype(auto) mem = [&]() -> decltype(auto) {
-                  if constexpr (reflectable<T>) {
-                     return get<I>(t);
-                  }
-                  else {
-                     return get<I>(reflect<T>::values);
-                  }
-               }();
+               decltype(auto) mem = reflected_element<T, I>(t);
 
                if constexpr (writable_array_t<value_type>) {
                   decltype(auto) member = get_member(value, mem);
@@ -578,14 +571,7 @@ namespace glz
 
                   static constexpr sv key = reflect<T>::keys[I];
 
-                  decltype(auto) member = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) member = reflected_element<T, I>(t);
 
                   if constexpr (fixed_array_value_t<X>) {
                      const auto size = get_member(value, member)[0].size();
@@ -630,14 +616,7 @@ namespace glz
                   }
                   using X = std::decay_t<refl_t<T, I>>;
 
-                  decltype(auto) mem = [&]() -> decltype(auto) {
-                     if constexpr (reflectable<T>) {
-                        return get<I>(t);
-                     }
-                     else {
-                        return get<I>(reflect<T>::values);
-                     }
-                  }();
+                  decltype(auto) mem = reflected_element<T, I>(t);
 
                   if constexpr (fixed_array_value_t<X>) {
                      decltype(auto) member = get_member(value, mem);

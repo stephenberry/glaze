@@ -328,13 +328,17 @@ namespace glz
    // (like socket_) needs to be updated.
    struct websocket_connection_interface : public closeable_connection
    {
-      // Send operations
+      // Send operations. Safe to call from any thread, concurrently with each other and with
+      // close() and force_close(); a send after the connection started closing is dropped.
       virtual void send_text(std::string_view message) = 0;
       virtual void send_binary(std::string_view message) = 0;
+      // A ping or pong payload is at most 125 bytes (RFC 6455 5.5). A larger one is not sent, and
+      // the error handler receives std::errc::message_size; the connection stays open.
       virtual void send_ping(std::string_view payload = {}) = 0;
       virtual void send_pong(std::string_view payload = {}) = 0;
 
-      // Close the connection
+      // Close the connection. A reason longer than 123 bytes is cut to fit the close frame, at a
+      // UTF-8 code point boundary.
       virtual void close(ws_close_code code = ws_close_code::normal, std::string_view reason = {}) = 0;
 
       // Connection info
@@ -556,7 +560,7 @@ namespace glz
          }
 
          // Store close code for the callback
-         close_code_ = code;
+         set_close_state(code);
 
          // Send close frame but DON'T close socket immediately.
          // RFC 6455 Section 7.1.1: "Once an endpoint has both sent and received a Close control
@@ -603,8 +607,16 @@ namespace glz
       std::shared_ptr<void> get_user_data() const override { return user_data_; }
 
       // Get close code and reason (valid after connection is closed)
-      ws_close_code get_close_code() const override { return close_code_; }
-      std::string_view get_close_reason() const override { return close_reason_; }
+      ws_close_code get_close_code() const override
+      {
+         std::lock_guard<std::mutex> lock(close_state_mutex_);
+         return close_code_;
+      }
+      std::string_view get_close_reason() const override
+      {
+         std::lock_guard<std::mutex> lock(close_state_mutex_);
+         return close_reason_;
+      }
 
       // Inject initial data read during handshake
       inline void set_initial_data(std::vector<uint8_t> data)
@@ -655,7 +667,15 @@ namespace glz
 
          // Check if server wants to validate this connection
          if (auto srv = server_.lock()) {
-            if (!srv->validate_connection(req)) {
+            // A validator that throws rejects the connection, as one that returns false does.
+            bool accepted = false;
+            try {
+               accepted = srv->validate_connection(req);
+            }
+            catch (...) {
+               report_callback_exception(srv);
+            }
+            if (!accepted) {
                do_close();
                return;
             }
@@ -693,9 +713,7 @@ namespace glz
                            [self, req, response_buffer, socket](std::error_code ec, std::size_t) {
                               if (ec) {
                                  self->is_closing_ = true;
-                                 if (auto srv = self->server_.lock()) {
-                                    srv->notify_error(self, ec);
-                                 }
+                                 self->dispatch_error(ec);
                                  self->do_close();
                                  return;
                               }
@@ -705,7 +723,7 @@ namespace glz
                               // Register with server for clean shutdown tracking
                               if (auto srv = self->server_.lock()) {
                                  srv->register_connection(self);
-                                 srv->notify_open(self, req);
+                                 self->run_server_callback(srv, [&] { srv->notify_open(self, req); });
                               }
 
                               // Start reading frames
@@ -1128,8 +1146,7 @@ namespace glz
 
             // Store close code and reason for callback
             auto code = static_cast<ws_close_code>(code_value);
-            close_code_ = code;
-            close_reason_ = std::move(reason);
+            set_close_state(code, std::move(reason));
 
             // Atomically check and set is_closing_ to handle race with close() method
             bool expected = false;
@@ -1171,9 +1188,16 @@ namespace glz
             return;
          }
 
-         // Capture socket locally to prevent race condition
-         auto socket = socket_;
-         if (!socket) {
+         // RFC 6455 5.5: a control frame's payload is at most 125 bytes, and a peer fails the
+         // connection on a larger one. Close frames are built within the limit; a ping or pong
+         // payload is the application's, so it is not altered: the frame is not sent and the
+         // error is reported, leaving the connection open.
+         if (ws_util::is_control_frame(opcode) && payload.size() > max_control_payload) [[unlikely]] {
+            dispatch_error(std::make_error_code(std::errc::message_size));
+            return;
+         }
+
+         if (!current_socket()) {
             // Socket already closed - if close was requested, ensure do_close() is called
             if (close_after) {
                do_close();
@@ -1306,17 +1330,31 @@ namespace glz
          // The close frame has been written to the kernel buffer via async_write.
          // Use shutdown to signal we're done sending while allowing pending data to drain.
          // This ensures the close frame reaches the peer before we close the socket.
-         auto socket = socket_;
-         if (socket) {
-            asio::error_code ec;
-            socket->lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_send, ec);
-            // Ignore shutdown errors - socket may already be closed
+         {
+            std::lock_guard<std::mutex> lock(socket_op_mutex_);
+            if (socket_) {
+               asio::error_code ec;
+               socket_->lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_send, ec);
+               // Ignore shutdown errors - socket may already be closed
+            }
          }
          do_close();
       }
 
       inline void send_close_frame(ws_close_code code, std::string_view reason, bool schedule_socket_close = false)
       {
+         // RFC 6455 5.5: the 2 byte code and the reason share the 125 byte control frame limit.
+         // The reason is diagnostic text, so a longer one is cut to fit, at a UTF-8 code point
+         // boundary so the peer still receives valid UTF-8 (RFC 6455 5.5.1).
+         constexpr size_t max_reason = max_control_payload - 2;
+         if (reason.size() > max_reason) {
+            size_t length = max_reason;
+            while (length > 0 && (static_cast<uint8_t>(reason[length]) & 0xC0) == 0x80) {
+               --length; // reason[length] continues the code point that starts before it
+            }
+            reason = reason.substr(0, length);
+         }
+
          std::vector<uint8_t> payload(2 + reason.size());
          payload[0] = static_cast<uint8_t>(static_cast<uint16_t>(code) >> 8);
          payload[1] = static_cast<uint8_t>(static_cast<uint16_t>(code) & 0xFF);
@@ -1400,11 +1438,48 @@ namespace glz
          }
       }
 
+      // Server callbacks are application code. One that throws must neither leave the connection
+      // stuck (a throw out of on_read skips re-arming the read, so the peer waits forever) nor
+      // escape into the server's worker thread. The exception is reported through the server's
+      // on_error, and the connection is failed with 1011 Internal Error (RFC 6455 7.4.1).
+      // Client callbacks are not wrapped: a client application runs its own io_context and
+      // receives its own exceptions there.
+      template <class Callback>
+      void run_server_callback(const std::shared_ptr<websocket_server>& srv, Callback&& callback)
+      {
+         try {
+            callback();
+         }
+         catch (...) {
+            report_callback_exception(srv);
+            fail_connection(ws_close_code::internal_error, "Internal Error");
+         }
+      }
+
+      // Reports an exception thrown by a server callback through the server's on_error. Called
+      // inside the catch, so on_error can inspect std::current_exception(). If on_error throws
+      // as well there is no channel left to report on; the caller still closes the connection.
+      void report_callback_exception(const std::shared_ptr<websocket_server>& srv) noexcept
+      {
+         try {
+            srv->notify_error(this->shared_from_this(), std::make_error_code(std::errc::invalid_argument));
+         }
+         catch (...) {
+         }
+      }
+
       // Helper to dispatch error notifications to server or client handler
       void dispatch_error(std::error_code ec)
       {
          if (auto srv = server_.lock()) {
-            srv->notify_error(this->shared_from_this(), ec);
+            // Every caller closes the connection next. A server on_error that throws is the
+            // reporting channel itself, so nothing is left to report on, but the close must
+            // still happen.
+            try {
+               srv->notify_error(this->shared_from_this(), ec);
+            }
+            catch (...) {
+            }
             return;
          }
          if (client_error_handler_) {
@@ -1416,7 +1491,7 @@ namespace glz
       void dispatch_message(std::string_view message, ws_opcode opcode)
       {
          if (auto srv = server_.lock()) {
-            srv->notify_message(this->shared_from_this(), message, opcode);
+            run_server_callback(srv, [&] { srv->notify_message(this->shared_from_this(), message, opcode); });
             return;
          }
          if (client_message_handler_) {
@@ -1427,12 +1502,27 @@ namespace glz
       // Helper to dispatch close notifications to server or client handler
       void dispatch_close()
       {
+         // Copied, so the handlers run without the lock and see a consistent code and reason
+         ws_close_code code;
+         std::string reason;
+         {
+            std::lock_guard<std::mutex> lock(close_state_mutex_);
+            code = close_code_;
+            reason = close_reason_;
+         }
          if (auto srv = server_.lock()) {
-            srv->notify_close(this->shared_from_this(), close_code_, close_reason_);
+            // Called from do_close, which must go on to close the socket. The connection is
+            // already closing, so a throwing on_close is reported and nothing more.
+            try {
+               srv->notify_close(this->shared_from_this(), code, reason);
+            }
+            catch (...) {
+               report_callback_exception(srv);
+            }
             return;
          }
          if (client_close_handler_) {
-            client_close_handler_(close_code_, close_reason_);
+            client_close_handler_(code, reason);
          }
       }
 
@@ -1465,8 +1555,7 @@ namespace glz
 
       inline void fail_connection(ws_close_code close_code, std::string_view close_reason = {})
       {
-         close_code_ = close_code;
-         close_reason_ = close_reason;
+         set_close_state(close_code, std::string(close_reason));
          bool expected = false;
          if (is_closing_.compare_exchange_strong(expected, true)) {
             send_close_frame(close_code, close_reason, true);
@@ -1512,9 +1601,35 @@ namespace glz
       // while closing the socket.
       std::mutex socket_op_mutex_;
 
-      // Close code and reason for callback
+      // Close code and reason for callback. Written by the application's close() and by the
+      // read path, read by whichever thread closes the connection: guarded by close_state_mutex_.
+      mutable std::mutex close_state_mutex_;
       ws_close_code close_code_{ws_close_code::normal};
       std::string close_reason_;
+
+      // RFC 6455 5.5: the largest control frame (close, ping, pong) payload
+      static constexpr size_t max_control_payload = 125;
+
+      void set_close_state(ws_close_code code)
+      {
+         std::lock_guard<std::mutex> lock(close_state_mutex_);
+         close_code_ = code;
+      }
+
+      void set_close_state(ws_close_code code, std::string reason)
+      {
+         std::lock_guard<std::mutex> lock(close_state_mutex_);
+         close_code_ = code;
+         close_reason_ = std::move(reason);
+      }
+
+      // The socket, or null once the connection closed it. Every access to socket_ holds
+      // socket_op_mutex_: close and force_close reset it from any thread.
+      std::shared_ptr<SocketType> current_socket()
+      {
+         std::lock_guard<std::mutex> lock(socket_op_mutex_);
+         return socket_;
+      }
 
      public:
       // Client mode support

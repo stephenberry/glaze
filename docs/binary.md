@@ -35,14 +35,14 @@ BEVE spends as little as two bytes per nesting level, so a small hostile buffer 
 
 ## Calculate BEVE Size
 
-The `glz::beve_size` function calculates the exact number of bytes needed to serialize a value to BEVE format, without actually performing the serialization. This is useful when you need to pre-allocate a buffer of the exact size, such as when writing to shared memory for inter-process communication.
+The `glz::beve_size` function calculates the exact number of bytes written when serializing a value to BEVE format, without performing the serialization. When writing into a fixed-size buffer such as `std::span<char>`, allocate `size + glz::write_padding_bytes` bytes of capacity so the writer's bounds checks succeed; `ec.count` equals `size`.
 
 **Basic Usage**
 
 ```c++
 my_struct s{};
 size_t size = glz::beve_size(s);
-// size contains the exact number of bytes needed to serialize s
+// size contains the exact number of bytes written for s
 ```
 
 **Shared Memory Example**
@@ -56,17 +56,18 @@ struct SensorData {
    std::vector<double> readings;
 };
 
-// Calculate size before allocation
+// Calculate encoded size before allocation
 SensorData data{12345, 98.6, {1.0, 2.0, 3.0}};
 size_t size = glz::beve_size(data);
 
-// Allocate shared memory with exact size
-void* shm = mmap(nullptr, size, PROT_READ | PROT_WRITE,
+// Allocate shared memory with write_padding_bytes of slack for fixed-buffer bounds checks
+size_t capacity = size + glz::write_padding_bytes;
+void* shm = mmap(nullptr, capacity, PROT_READ | PROT_WRITE,
                  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
-// Serialize directly to pre-allocated buffer
-std::span<char> buffer{static_cast<char*>(shm), size};
-glz::write_beve(data, buffer);
+// Serialize directly to pre-allocated buffer (ec.count == size)
+std::span<char> buffer{static_cast<char*>(shm), capacity};
+auto ec = glz::write_beve(data, buffer);
 ```
 
 **Untagged Size Calculation**
@@ -369,6 +370,12 @@ glz::read<glz::opts{.format = glz::BEVE}>(view, buffer);
 > [!IMPORTANT]
 > The buffer must outlive the span. The span points into the buffer's memory.
 
+> [!IMPORTANT]
+> The buffer must start at an address aligned for `T`, because the writer pads each array relative to the start of the message. If the data is not aligned, the read returns `error_code::constraint_violated`.
+>
+> - `std::vector<char>` storage is aligned for every numeric type. The contents of a short `std::string` may not be, since libc++ can store them at an odd address inside the string object.
+> - A message inside a larger buffer, such as a network frame, must sit at an aligned address or be copied out before it is read.
+
 ### Zero-Copy Struct Members
 
 Structs can contain `std::span<const T>` members alongside owning types. Write with owning containers, read back with spans:
@@ -430,7 +437,7 @@ std::chrono::milliseconds decoded{};
 glz::read_beve(decoded, buffer); // decoded.count() == 12345
 ```
 
-Because the encoding is the numeric `rep`, durations also work as numeric BEVE map and pair keys (e.g. `std::map<std::chrono::seconds, V>`), producing the same wire form as the equivalent rep-keyed container. See [std::chrono Support](./chrono.md#durations) for the full cross-format behavior.
+Because the encoding is the numeric `rep`, durations with an integer `rep` also work as BEVE map and pair keys (e.g. `std::map<std::chrono::seconds, V>`), producing the same wire form as the equivalent rep-keyed container. A floating-point `rep` cannot be a key; see [Keys That Are Not Strings or Integers](#keys-that-are-not-strings-or-integers). See [std::chrono Support](./chrono.md#durations) for the full cross-format behavior.
 
 ## Untagged Binary
 
@@ -573,9 +580,11 @@ struct glz::meta<ModuleID> {
 };
 ```
 
-### Keys That Are Not Strings or Numbers
+Wrappers nest: a key whose `glz::meta` value is another wrapped type (for example `&Session::module` where `module` is a `ModuleID`) resolves through every level, including any `glz::cast`, to the innermost type. That type decides the key encoding, so a key that nests down to an integer is written with the integer key header, and one that nests down to a `double` is rejected as described below.
 
-BEVE object keys must be strings or numbers, because the object header declares one key type for every key and the keys themselves carry no header. A key type that does not reduce to a string or number (for example a struct with several members) fails to compile with a `static_assert`. The same applies to the first type of a `std::pair` and to ranges of pairs.
+### Keys That Are Not Strings or Integers
+
+BEVE object keys must be strings or integers, because the object header declares one key type for every key (string, signed integer, or unsigned integer) and the keys themselves carry no header. A key type that does not reduce to a string or integer fails to compile with a `static_assert`. This includes floating-point keys (`std::map<double, T>`, a `glz::meta` wrapper over a `double`, `std::chrono::duration<double>`), `std::complex` keys, `bool` keys, and structs with several members. The same applies to the first type of a `std::pair` and to ranges of pairs, so `std::vector<std::pair<double, double>>` is rejected too: use a struct or `std::tuple` for the elements instead. The check fires wherever BEVE is instantiated for the type, including through `glz::api`, which instantiates BEVE reads and writes for every member it exposes even if only JSON is used.
 
 To serialize such a container, specialize `glz::to` and `glz::from` for it and choose the wire layout yourself. For example, write the map as an array of key/value structs:
 
@@ -626,6 +635,10 @@ struct glz::from<glz::BEVE, CoordMap> {
 };
 ```
 
+### `glz::obj` Keys
+
+`glz::obj` and `glz::obj_copy` always write a string-keyed object, so every key must be a string (`std::string`, `std::string_view`, `const char*`, or a string literal). Any other key, such as `glz::obj{42, value}`, fails to compile with a `static_assert`. For a numeric-keyed object, write a map such as `std::map<int, T>`.
+
 ## Partial Objects
 
 It is sometimes desirable to write out only a portion of an object. This is permitted via an array of JSON pointers, which indicate which parts of the object should be written out.
@@ -638,6 +651,8 @@ static constexpr auto partial = glz::json_ptrs("/i",
 std::vector<std::byte> out;
 glz::write_beve<partial>(s, out);
 ```
+
+A partial write of a map requires keys written as strings, since JSON pointer segments are strings. A numeric-keyed map such as `std::map<int, T>` fails to compile.
 
 ## Delimited BEVE (Multiple Objects in One Buffer)
 

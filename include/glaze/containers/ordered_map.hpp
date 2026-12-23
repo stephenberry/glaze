@@ -139,11 +139,17 @@ namespace glz
 
       // --- Bucket memory ---
 
+      static bucket_entry* allocate_bucket_array(uint32_t count)
+      {
+         auto* buckets = static_cast<bucket_entry*>(std::malloc(count * sizeof(bucket_entry)));
+         if (!buckets) GLZ_THROW_OR_ABORT(std::bad_alloc{});
+         return buckets;
+      }
+
       void allocate_buckets()
       {
          if (bucket_count_ == 0) return;
-         buckets_ = static_cast<bucket_entry*>(std::malloc(bucket_count_ * sizeof(bucket_entry)));
-         if (!buckets_) GLZ_THROW_OR_ABORT(std::bad_alloc{});
+         buckets_ = allocate_bucket_array(bucket_count_);
          clear_buckets();
       }
 
@@ -207,15 +213,18 @@ namespace glz
       // Find the bucket that stores a particular value index
       uint32_t find_bucket_by_value_index(uint32_t value_index) const noexcept
       {
-         const auto& key = values_[value_index].first;
-         const size_t h = hash_(key);
-         const uint32_t stored = to_stored_hash(h);
-         uint32_t idx = bucket_for_hash(stored);
+         return find_bucket_by_value_index(value_index, to_stored_hash(hash_(values_[value_index].first)));
+      }
 
-         while (true) {
-            if (buckets_[idx].index == value_index) return idx;
+      // Find the bucket that stores a particular value index, given the stored hash of its key. Does not read
+      // values_, so it also finds an entry whose value has not been appended yet.
+      uint32_t find_bucket_by_value_index(uint32_t value_index, uint32_t stored) const noexcept
+      {
+         uint32_t idx = bucket_for_hash(stored);
+         while (buckets_[idx].index != value_index) {
             idx = (idx + 1) & bucket_mask_;
          }
+         return idx;
       }
 
       // Backward shift deletion: remove the bucket at bucket_idx and shift subsequent entries back
@@ -244,11 +253,14 @@ namespace glz
 
       void rehash_impl(uint32_t new_count)
       {
+         // Allocate before releasing the current table, so a failed allocation leaves the map unchanged
+         bucket_entry* new_buckets = allocate_bucket_array(new_count);
          deallocate_buckets();
+         buckets_ = new_buckets;
          bucket_count_ = new_count;
          bucket_mask_ = bucket_count_ - 1;
          load_threshold_ = static_cast<uint32_t>(static_cast<float>(bucket_count_) * max_load_factor_);
-         allocate_buckets();
+         clear_buckets();
 
          for (uint32_t i = 0; i < static_cast<uint32_t>(values_.size()); ++i) {
             const size_t h = hash_(values_[i].first);
@@ -302,6 +314,31 @@ namespace glz
             idx = (idx + 1) & bucket_mask_;
             ++dist;
          }
+      }
+
+      // Appends the value for a new key whose bucket entry insert_to_buckets has just placed. append() must add
+      // exactly one element to values_. If it throws, the placed entry is removed again, so the table never refers
+      // past the end of values_ and the map is left unchanged.
+      template <class Append>
+      iterator append_new_value(uint32_t stored, Append&& append)
+      {
+         struct remove_placed_entry
+         {
+            ordered_map* map;
+            uint32_t stored;
+
+            ~remove_placed_entry()
+            {
+               if (map) {
+                  const auto new_index = static_cast<uint32_t>(map->values_.size());
+                  map->erase_from_buckets(map->find_bucket_by_value_index(new_index, stored));
+               }
+            }
+         } guard{this, stored};
+
+         append();
+         guard.map = nullptr;
+         return values_.end() - 1;
       }
 
      public:
@@ -460,8 +497,7 @@ namespace glz
          if (found) {
             return {values_.begin() + buckets_[bucket_idx].index, false};
          }
-         values_.push_back(value);
-         return {values_.end() - 1, true};
+         return {append_new_value(stored, [&] { values_.push_back(value); }), true};
       }
 
       std::pair<iterator, bool> insert(value_type&& value)
@@ -470,8 +506,7 @@ namespace glz
          if (found) {
             return {values_.begin() + buckets_[bucket_idx].index, false};
          }
-         values_.push_back(std::move(value));
-         return {values_.end() - 1, true};
+         return {append_new_value(stored, [&] { values_.push_back(std::move(value)); }), true};
       }
 
       template <class InputIt>
@@ -505,8 +540,7 @@ namespace glz
             it->second = std::forward<M>(obj);
             return {it, false};
          }
-         values_.emplace_back(key, std::forward<M>(obj));
-         return {values_.end() - 1, true};
+         return {append_new_value(stored, [&] { values_.emplace_back(key, std::forward<M>(obj)); }), true};
       }
 
       template <class M>
@@ -519,8 +553,7 @@ namespace glz
             it->second = std::forward<M>(obj);
             return {it, false};
          }
-         values_.emplace_back(std::move(key), std::forward<M>(obj));
-         return {values_.end() - 1, true};
+         return {append_new_value(stored, [&] { values_.emplace_back(std::move(key), std::forward<M>(obj)); }), true};
       }
 
       template <class... Args>
@@ -530,9 +563,12 @@ namespace glz
          if (found) {
             return {values_.begin() + buckets_[bucket_idx].index, false};
          }
-         values_.emplace_back(std::piecewise_construct, std::forward_as_tuple(key),
-                              std::forward_as_tuple(std::forward<Args>(args)...));
-         return {values_.end() - 1, true};
+         return {append_new_value(stored,
+                                  [&] {
+                                     values_.emplace_back(std::piecewise_construct, std::forward_as_tuple(key),
+                                                          std::forward_as_tuple(std::forward<Args>(args)...));
+                                  }),
+                 true};
       }
 
       template <class... Args>
@@ -543,9 +579,13 @@ namespace glz
             return {values_.begin() + buckets_[bucket_idx].index, false};
          }
          // key may have been used for hashing but insert_to_buckets doesn't move it
-         values_.emplace_back(std::piecewise_construct, std::forward_as_tuple(std::move(key)),
-                              std::forward_as_tuple(std::forward<Args>(args)...));
-         return {values_.end() - 1, true};
+         return {append_new_value(stored,
+                                  [&] {
+                                     values_.emplace_back(std::piecewise_construct,
+                                                          std::forward_as_tuple(std::move(key)),
+                                                          std::forward_as_tuple(std::forward<Args>(args)...));
+                                  }),
+                 true};
       }
 
       template <class... Args>
@@ -817,8 +857,7 @@ namespace glz
          if (found) {
             return values_[buckets_[bucket_idx].index].second;
          }
-         values_.emplace_back(key, mapped_type{});
-         return values_.back().second;
+         return append_new_value(stored, [&] { values_.emplace_back(key, mapped_type{}); })->second;
       }
 
       mapped_type& operator[](key_type&& key)
@@ -827,8 +866,7 @@ namespace glz
          if (found) {
             return values_[buckets_[bucket_idx].index].second;
          }
-         values_.emplace_back(std::move(key), mapped_type{});
-         return values_.back().second;
+         return append_new_value(stored, [&] { values_.emplace_back(std::move(key), mapped_type{}); })->second;
       }
 
       size_type count(const key_type& key) const { return find(key) != end() ? 1 : 0; }

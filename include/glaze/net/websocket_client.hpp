@@ -330,7 +330,8 @@ namespace glz
             // Generate random Sec-WebSocket-Key (RFC 6455 4.1)
             std::string key = ws_util::generate_websocket_key();
 
-            std::string host_str = url.host;
+            std::string host_str;
+            detail::append_uri_host(host_str, url.host);
             if ((url.protocol == "ws" && url.port != 80) || (url.protocol == "wss" && url.port != 443)) {
                char port_buf[8]; // a uint16_t port is at most 5 digits; pad so the sizing does not depend on itoa
                                  // internals
