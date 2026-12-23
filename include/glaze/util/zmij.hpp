@@ -856,7 +856,9 @@ namespace glz::zmij
             __m128i mask128 = _mm_cmpgt_epi8(bcd, _mm_setzero_si128());
             uint64_t mask = _mm_movemask_epi8(mask128);
 #if defined(__LZCNT__) && !defined(ZMIJ_NO_BUILTINS)
-            int len = 32 - _lzcnt_u32(mask);
+            // Use the builtin instead of _lzcnt_u32 so this header does not need
+            // <immintrin.h> just for the LZCNT intrinsic on non-AVX targets.
+            int len = mask ? 32 - __builtin_clz(static_cast<uint32_t>(mask)) : 0;
 #else
             int len = 63 - clz((mask << 1) | 1);
 #endif
