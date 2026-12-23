@@ -72,6 +72,71 @@ suite study_tests = [] {
 
       expect(results == results2);
    };
+
+   "full_factorial invalid design"_test = [] {
+      const auto first_error = [](glz::study::param param) {
+         glz::study::design design;
+         design.params = {std::move(param)};
+         glz::study::full_factorial g{study_obj{}, design};
+         expect(not g.done());
+         const auto point = g.generate();
+         expect(g.done());
+         return point ? glz::error_code::none : point.error();
+      };
+
+      expect(first_error({"/x", "elements", {}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "elements", {"\"a\""}}) == glz::error_code::parse_number_failure);
+      expect(first_error({"/x", "linspace", {"0", "0", "1"}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "unknown", {"1"}}) == glz::error_code::unknown_distribution);
+      expect(first_error({"/missing", "elements", {"1"}}) == glz::error_code::nonexistent_json_ptr);
+   };
+
+   "random_doe"_test = [] {
+      const auto sample = [](const uint32_t seed) {
+         glz::study::design design;
+         design.params = {{"/x", "uniform", {"10", "1000000"}}, {"/y", "elements", {"3", "5"}}};
+         design.seed = seed;
+         design.random_samples = 20;
+
+         glz::study::random_doe g{study_obj{}, design};
+         expect(g.size() == 20);
+
+         std::vector<std::pair<size_t, size_t>> results;
+         while (not g.done()) {
+            const auto point = g.generate();
+            expect(point.has_value());
+            if (point) {
+               expect(point->x >= 10 and point->x <= 1000000);
+               expect(point->y == 3 or point->y == 5);
+               results.emplace_back(point->x, point->y);
+            }
+         }
+         return results;
+      };
+
+      const auto results = sample(7);
+      expect(results.size() == 20);
+      expect(std::set(results.begin(), results.end()).size() > 10) << "each run draws its own values";
+      expect(results == sample(7));
+      expect(results != sample(8));
+   };
+
+   "random_doe invalid design"_test = [] {
+      const auto first_error = [](glz::study::param param) {
+         glz::study::design design;
+         design.params = {std::move(param)};
+         design.random_samples = 2;
+         glz::study::random_doe g{study_obj{}, design};
+         const auto point = g.generate();
+         return point ? glz::error_code::none : point.error();
+      };
+
+      expect(first_error({"/x", "elements", {}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "elements", {"\"a\""}}) == glz::error_code::parse_number_failure);
+      expect(first_error({"/x", "normal", {"0", "-1"}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "unknown", {"1"}}) == glz::error_code::unknown_distribution);
+      expect(first_error({"/missing", "uniform", {"0", "1"}}) == glz::error_code::nonexistent_json_ptr);
+   };
 };
 
 suite thread_pool = [] {
