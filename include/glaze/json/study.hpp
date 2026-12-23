@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <concepts>
+#include <limits>
 #include <numeric>
 #include <random>
 
@@ -77,6 +81,17 @@ namespace glz
          std::vector<basic> elements{};
       };
 
+      // Whether a double fits in an integer type once its fraction is dropped. Converting one that does not is
+      // undefined.
+      template <std::integral V>
+      [[nodiscard]] bool fits_integer(const double value)
+      {
+         // The largest value of the type may not be exact as a double, but the power of two above it is
+         const double limit = std::ldexp(1.0, std::numeric_limits<V>::digits);
+         const double truncated = std::trunc(value);
+         return truncated < limit && truncated >= (std::is_signed_v<V> ? -limit : 0.0);
+      }
+
       // Distributions other than "elements" produce doubles, which are converted to the parameter's type
       [[nodiscard]] inline error_code assign_param(const basic_ptr& param_ptr, const basic& element)
       {
@@ -90,6 +105,11 @@ namespace glz
                }
                if constexpr (std::is_convertible_v<double, V>) {
                   if (auto* value = std::get_if<double>(&element)) {
+                     if constexpr (std::integral<V> && !std::same_as<V, bool>) {
+                        if (!fits_integer<V>(*value)) {
+                           return error_code::elements_not_convertible_to_design;
+                        }
+                     }
                      *ptr = static_cast<V>(*value);
                      return error_code::none;
                   }
@@ -216,12 +236,15 @@ namespace glz
                if (auto ec = read_json(stop, dist.range[2].str)) {
                   return unexpected(ec);
                }
-               if (!(step > 0.0)) {
-                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements}); // would never reach stop
-               }
 
                if (start > stop) {
                   std::swap(start, stop);
+               }
+
+               // A step that is not positive, or that is lost to rounding, would never reach stop
+               const double largest = (std::max)(std::abs(start), std::abs(stop));
+               if (!(step > 0.0 && largest + step > largest)) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
                }
 
                for (; start <= stop; start += step) {
@@ -305,8 +328,9 @@ namespace glz
                auto pe = param_from_dist(param);
                if (!pe) {
                   error = pe.error();
-                  params.clear();
-                  break;
+                  params_per_state.resize(1); // so that iterating over the study reports the error
+                  resample_indices.assign(1, 0);
+                  return;
                }
                params.emplace_back(std::move(*pe));
             }
@@ -321,6 +345,10 @@ namespace glz
          {
             if (error) {
                return unexpected(error.ec);
+            }
+
+            if (i >= params_per_state.size()) {
+               return unexpected(error_code::array_element_not_found);
             }
 
             auto& params = params_per_state[i];
@@ -339,8 +367,10 @@ namespace glz
 
          std::size_t size() { return params_per_state.size(); }
 
+         // Draws new values for a ratio of the runs, from 0 to 1
          void resample(double ratio)
          {
+            ratio = std::clamp(ratio, 0.0, 1.0);
             std::shuffle(std::begin(resample_indices), std::end(resample_indices), engine);
             std::size_t to_resample = static_cast<std::size_t>(std::ceil(ratio * params_per_state.size()));
 
@@ -352,6 +382,36 @@ namespace glz
             }
 
             reset();
+         }
+
+         // Draws evenly from start to stop. For a bool or an integer these are the whole numbers in the range,
+         // including both ends. Returns false if there are none.
+         [[nodiscard]] bool draw_uniformly(random_param& param, double start, double stop)
+         {
+            if (start > stop) {
+               std::swap(start, stop);
+            }
+
+            const bool is_integral =
+               std::visit([](auto&& ptr) { return std::integral<std::remove_pointer_t<std::decay_t<decltype(ptr)>>>; },
+                          param.param_ptr);
+            if (!is_integral) {
+               param.gen = [this, dist = std::uniform_real_distribution<double>(start, stop)]() mutable {
+                  return dist(this->engine);
+               };
+               return true;
+            }
+
+            start = std::ceil(start);
+            stop = std::floor(stop);
+            if (start > stop) {
+               return false;
+            }
+            // Rounding can make the distribution return its upper bound, hence the min
+            param.gen = [this, stop, dist = std::uniform_real_distribution<double>(start, stop + 1.0)]() mutable {
+               return (std::min)(std::floor(dist(this->engine)), stop);
+            };
+            return true;
          }
 
          expected<random_param, error_ctx> param_from_dist(const param& dist)
@@ -421,13 +481,9 @@ namespace glz
                   return unexpected(ec);
                }
 
-               if (start > stop) {
-                  std::swap(start, stop);
+               if (!draw_uniformly(result, start, stop)) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
                }
-
-               result.gen = [this, dist = std::uniform_real_distribution<double>(start, stop)]() mutable {
-                  return dist(this->engine);
-               };
             }
             else if (dist.distribution == "uniform") {
                if (dist.range.size() != 2) {
@@ -445,13 +501,9 @@ namespace glz
                   return unexpected(ec);
                }
 
-               if (start > stop) {
-                  std::swap(start, stop);
+               if (!draw_uniformly(result, start, stop)) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
                }
-
-               result.gen = [this, dist = std::uniform_real_distribution<double>(start, stop)]() mutable {
-                  return dist(this->engine);
-               };
             }
             else if (dist.distribution == "normal") {
                if (dist.range.size() != 2) {
