@@ -347,6 +347,21 @@ suite lazy_json_tests = [] {
       expect(doc["big"].get<int64_t>().value() == 9007199254740993);
    };
 
+   "lazy_json_number_out_of_range"_test = [] {
+      std::string buffer =
+         R"({"big":3000000000,"neg":-3000000000,"ubig":5000000000,"wrap":4294967296,"max":2147483647,"min":-2147483648,"umax":4294967295})";
+      auto result = glz::lazy_json(buffer);
+      expect(result.has_value());
+      auto& doc = *result;
+      expect(not doc["big"].get<int32_t>().has_value());
+      expect(not doc["neg"].get<int32_t>().has_value());
+      expect(not doc["ubig"].get<uint32_t>().has_value());
+      expect(not doc["wrap"].get<uint32_t>().has_value());
+      expect(doc["max"].get<int32_t>().value() == 2147483647);
+      expect(doc["min"].get<int32_t>().value() == -2147483648);
+      expect(doc["umax"].get<uint32_t>().value() == 4294967295u);
+   };
+
    "lazy_json_raw_string_view"_test = [] {
       std::string buffer = R"({"simple":"hello","escaped":"hello\\world"})";
       auto result = glz::lazy_json(buffer);
