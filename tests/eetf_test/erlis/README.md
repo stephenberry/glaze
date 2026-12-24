@@ -1,57 +1,57 @@
 # erlis
 
-Простая оболочка на базе Erlang VM (или erl-interface) для перевода текстового представления Erlang-термов в бинарный формат на C++.
+A thin shell over the Erlang VM (or erl_interface) for converting textual Erlang term representations into binary format, in C++.
 
-`erlis` — это C++ статическая библиотека, которая превращает строку с Erlang-термом (литерал в исходной форме) в байты Erlang External Term Format — того самого бинарного формата, который понимается Erlang VM, NIF и клиентские библиотеки EI.
+`erlis` is a C++ static library that turns a string holding an Erlang term (a source-level literal) into bytes of the Erlang External Term Format — the binary format understood by the Erlang VM, NIFs, and EI client libraries.
 
 ## API
 
-Заголовок: [`include/erlis/erlis.h`](include/erlis/erlis.h)
+Header: [`include/erlis/erlis.h`](include/erlis/erlis.h)
 
 ```cpp
 namespace erlis
 {
-    // Реальный Erlang-шелл (erl) — медленно, ~1 с на вызов
+    // A real Erlang shell (erl) — slow, ~1 s per call
     [[nodiscard]] std::vector<std::uint8_t> binary_term(const std::string_view term);
 
-    // Встроенный Erlang-парсер (EI) — быстро, без запуска процесса
+    // A built-in Erlang parser (EI) — fast, no process spawned
     [[nodiscard]] std::vector<std::uint8_t> binary_term2(const std::string_view term);
 }
 ```
 
-| Функция | Как работает | Плюсы | Минусы |
+| Function | How it works | Pros | Cons |
 |---|---|---|---|
-| `binary_term` | Запускает интерпретатор `erl`, найденный `FindErlang` при конфигурации (путь зашивается в библиотеку; при явных путях — `erl` из PATH), командой `-noinput -eval "io:write(erlang:term_to_binary(...))"` через `popen`, и разбирает вывод | Гарантированно семантика настоящего Erlang, поддерживает все типы, с которыми оперирует интерпретатор Erlang | Медленно (~1 с на вызов), нужен запускаемый `erl` |
-| `binary_term2` | Парсит терм в процессе с помощью `ei_new_format` из `erl_interface` | Быстро, без внешних процессов, набор поддерживаемых типов ограничен (например, нет Binary) | Подмножество синтаксиса парсера EI |
+| `binary_term` | Runs the `erl` interpreter found by `FindErlang` at configure time (the path is baked into the library; in explicit-paths mode it falls back to `erl` from PATH) with `-noinput -eval "io:write(erlang:term_to_binary(...))"` via `popen`, and parses the output | Guaranteed real-Erlang semantics; supports every type the Erlang interpreter handles | Slow (~1 s per call); requires a runnable `erl` |
+| `binary_term2` | Parses the term in-process with `ei_new_format` from `erl_interface` | Fast, no external process; the supported type set is limited (for example, no binaries) | A subset of the EI parser's syntax |
 
-Обе функции бросают исключения при ошибке (`std::runtime_error` / `std::invalid_argument`).
+Both functions throw on error (`std::runtime_error` / `std::invalid_argument`).
 
-`binary_term2` всегда доступна, но её реализация зависит от версии `erl_interface` (переменная `Erlang_ERL_INTERFACE_VERSION`, известна только в режиме автоопределения):
+`binary_term2` is always available, but its implementation depends on the `erl_interface` version (the `Erlang_ERL_INTERFACE_VERSION` variable, known only in auto-detection mode):
 
-- версия < 5.5 (или неизвестна) — терм разбирает встроенный парсер `ei_new_format` (бэкпорт парсера новых версий EI, в частности, с поддержкой maps);
-- версия ≥ 5.5 (OTP ≥ 26.2) — `ei_new_format` и `ei_malloc` не компилируются, терм разбирает стандартный `ei_x_format`.
+- version < 5.5 (or unknown) — the term is parsed by the bundled `ei_new_format` parser (a backport of the newer EI parser, in particular with map support);
+- version ≥ 5.5 (OTP ≥ 26.2) — `ei_new_format` and `ei_malloc` are not compiled, and the term is parsed by the standard `ei_x_format`.
 
-Определение `ERLIS_NO_EI_NEW_FORMAT` (публичное, передаётся потребителям) помечает второй вариант и позволяет при необходимости развести код по `#ifdef`.
+The `ERLIS_NO_EI_NEW_FORMAT` definition (public, propagated to consumers) marks the second variant and lets you split code on `#ifdef` if needed.
 
-### Пример
+### Example
 
 ```cpp
 #include <erlis/erlis.h>
 
 const auto bin = erlis::binary_term2(R"({"ABC", [1,2,3], #{a=>1}})");
-// bin — байты External Term Format, готовые для ei_send_term / NIF и т.д.
+// bin — External Term Format bytes, ready for ei_send_term / NIF, etc.
 ```
 
-## Требования
+## Requirements
 
 - C++20
 - CMake ≥ 3.19
-- Erlang/OTP: библиотека `erl_interface` (`libei`, заголовок `ei.h`) и исполняемый `erl`
+- Erlang/OTP: the `erl_interface` library (`libei`, header `ei.h`) and a runnable `erl` executable
 
-Поиск Erlang происходит через CMake-модуль [`cmake/FindErlang.cmake`](cmake/FindErlang.cmake), который поддерживает два режима:
+Erlang is located by the CMake module [`cmake/FindErlang.cmake`](cmake/FindErlang.cmake), which supports two modes:
 
-- **Автоматический** (по умолчанию): находится `erl`, и из него запрашиваются расположение OTP-компонентов, `Erlang_OTP_VERSION` и версия приложения `erl_interface` (`Erlang_ERL_INTERFACE_VERSION`).
-- **Явные пути** (например, для кросс-сборки): `erl` не запускается вообще,
+- **Automatic** (default): finds `erl` and queries it for the OTP component locations, `Erlang_OTP_VERSION`, and the `erl_interface` application version (`Erlang_ERL_INTERFACE_VERSION`).
+- **Explicit paths** (for example, for cross-compilation): `erl` is never invoked,
 
   ```sh
   cmake -B build \
@@ -59,20 +59,20 @@ const auto bin = erlis::binary_term2(R"({"ABC", [1,2,3], #{a=>1}})");
     -DERLANG_EI_LIB=<sysroot>/lib/erlang/lib/erl_interface-5.5/lib
   ```
 
-  Поддерживаются переменные `Erlang_ROOT` / `ERLANG_ROOT` / `ENV{ERLANG_HOME}` / `ERLANG_INCLUDE`.
+  The `Erlang_ROOT` / `ERLANG_ROOT` / `ENV{ERLANG_HOME}` / `ERLANG_INCLUDE` variables are honored.
 
-## Сборка
+## Building
 
 ```sh
 cmake -B build
 cmake --build build
 ```
 
-Результат — статическая библиотека `liberlis.a` (импортируемая цель `erlis`).
+The result is the static library `liberlis.a` (imported target `erlis`).
 
-Публичные цели: `erlis` (статическая библиотека), ссылки на `Erlang::EI` и `Erlang::Erlang` передаются потребителю через `PUBLIC`.
+Public targets: `erlis` (the static library); the links to `Erlang::EI` and `Erlang::Erlang` are propagated to consumers through `PUBLIC`.
 
-### Подключение к своему проекту
+### Using it in your own project
 
 ```cmake
 add_subdirectory(erlis)
@@ -83,29 +83,29 @@ target_link_libraries(my_app PRIVATE erlis)
 #include <erlis/erlis.h>
 ```
 
-### Тесты
+### Tests
 
 ```sh
 cmake -B build -DERLIS_TESTS=ON
 cmake --build build
-./build/tests/erlisTests   # main.cpp: печатает байты всеми способами
+./build/tests/erlisTests   # main.cpp: prints the bytes every which way
 ```
 
-## Структура проекта
+## Project layout
 
 ```
 erlis/
-├── include/erlis/erlis.h      # публичный заголовок
+├── include/erlis/erlis.h      # public header
 ├── src/
-│   ├── erlis.cpp              # реализации binary_term / binary_term2
-│   ├── ei_new_format.{h,cpp}  # встроенный парсер Erlang-термов
-│   └── ei_malloc.{h,cpp}      # обёртки аллокатора EI
-├── cmake/FindErlang.cmake     # поиск Erlang/OTP и erl_interface
-├── tests/                     # пример/тест использования
+│   ├── erlis.cpp              # binary_term / binary_term2 implementations
+│   ├── ei_new_format.{h,cpp}  # built-in Erlang term parser
+│   └── ei_malloc.{h,cpp}      # EI allocator wrappers
+├── cmake/FindErlang.cmake     # locates Erlang/OTP and erl_interface
+├── tests/                     # usage example/test
 ├── CMakeLists.txt
 └── LICENSE                    # MIT
 ```
 
-## Лицензия
+## License
 
 [MIT](LICENSE) (c) 2023 Anton Filippov
