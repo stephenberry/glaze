@@ -13,6 +13,7 @@
 #include <optional>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "glaze/json/generic.hpp"
 
@@ -82,7 +83,28 @@ namespace glz
       // Default: true (atomic application)
       // Note: Requires O(n) space and time for backup copy of large documents
       bool atomic = true;
+
+      // How many nodes the patch may add to the document before it is refused with
+      // exceeded_max_expansion. Only copy duplicates a subtree, and a copy whose source an
+      // earlier copy already grew turns geometric: `copy /a -> /a/k1`, `copy /a -> /a/k2`, ...
+      // doubles the document with every operation, so a patch of a few hundred bytes reaches
+      // gigabytes and the depth guard sees nothing unusual on the way. 0 seeds the budget from
+      // what the call was handed: max(min_patch_expansion_nodes, (document + operation values) *
+      // max_patch_expansion_factor) nodes, the same shape as the YAML alias budget.
+      size_t max_expansion_nodes = 0;
    };
+
+   // How many times over the nodes it was handed a patch may grow the document. Deliberately
+   // loose, since replaying a subtree is the copy feature working as intended and a generated
+   // patch that clones a large template into hundreds of entries is ordinary; growth that does
+   // not track the input at all is caught by the floor below, not by this factor.
+   inline constexpr size_t max_patch_expansion_factor = 64;
+   // ...plus a floor, because the factor alone is meaningless for the small documents the
+   // geometric shape lives in: a 900 byte patch grows a 3 node document 300000x, so any multiple
+   // of its own size stops it. The floor is what every ordinary patch is checked against, and it
+   // is set where the runaway costs tens of megabytes rather than gigabytes. A generic node is
+   // a few hundred bytes, so 1 << 16 nodes is roughly 20 MB.
+   inline constexpr size_t min_patch_expansion_nodes = 1 << 16;
 }
 
 template <>
@@ -518,6 +540,55 @@ namespace glz
 
    namespace detail
    {
+      // Number of values in a generic document: the root, every array element and every object
+      // member value. Iterative, since a document that earlier copies deepened can nest further
+      // than the readers would have let it.
+      template <class GenericType>
+         requires is_generic_json<GenericType>
+      [[nodiscard]] size_t node_count(const GenericType& value) noexcept
+      {
+         size_t n = 1;
+         std::vector<const GenericType*> stack{};
+         stack.push_back(&value);
+         while (!stack.empty()) {
+            const auto* v = stack.back();
+            stack.pop_back();
+            if (v->is_array()) {
+               for (const auto& element : v->get_array()) {
+                  ++n;
+                  stack.push_back(&element);
+               }
+            }
+            else if (v->is_object()) {
+               for (const auto& [key, element] : v->get_object()) {
+                  ++n;
+                  stack.push_back(&element);
+               }
+            }
+         }
+         return n;
+      }
+
+      // Nodes a patch may still add. `left` of 0 means unbudgeted, so a spent budget latches at
+      // 1 rather than reaching 0, which would hand the patch a fresh allowance.
+      struct expansion_budget
+      {
+         size_t left{};
+
+         [[nodiscard]] bool charge(const size_t nodes) noexcept
+         {
+            if (left == 0) {
+               return true; // unbudgeted
+            }
+            if (nodes >= left) {
+               left = 1; // latch: spent, and still not "unbudgeted"
+               return false;
+            }
+            left -= nodes;
+            return true;
+         }
+      };
+
       // Add operation
       template <class GenericType>
          requires is_generic_json<GenericType>
@@ -584,11 +655,18 @@ namespace glz
       template <class GenericType>
          requires is_generic_json<GenericType>
       [[nodiscard]] error_ctx apply_copy(GenericType& doc, std::string_view from, std::string_view path,
-                                         const patch_opts& opts)
+                                         const patch_opts& opts, expansion_budget& budget)
       {
          const GenericType* source = navigate_to(&doc, from);
          if (!source) {
             return error_ctx{0, error_code::nonexistent_json_ptr};
+         }
+
+         // The insert deep copies the source, so what it adds is the source's node count. Charging
+         // before the copy keeps a source that earlier copies grew from being duplicated again
+         // once the growth has run past the budget.
+         if (!budget.charge(node_count(*source))) {
+            return error_ctx{0, error_code::exceeded_max_expansion};
          }
 
          return insert_at(doc, path, *source, opts.create_intermediate);
@@ -622,7 +700,7 @@ namespace glz
       template <class GenericType>
          requires is_generic_json<GenericType>
       [[nodiscard]] error_ctx apply_operation(GenericType& doc, const patch_op_t<GenericType>& op,
-                                              const patch_opts& opts)
+                                              const patch_opts& opts, expansion_budget& budget)
       {
          switch (op.op) {
          case patch_op_type::add:
@@ -650,7 +728,7 @@ namespace glz
             if (!op.from) {
                return error_ctx{0, error_code::missing_key};
             }
-            return apply_copy(doc, *op.from, op.path, opts);
+            return apply_copy(doc, *op.from, op.path, opts, budget);
 
          case patch_op_type::test:
             if (!op.value) {
@@ -776,12 +854,26 @@ namespace glz
       requires is_generic_json<GenericType>
    [[nodiscard]] error_ctx patch(GenericType& document, const patch_document_t<GenericType>& ops, patch_opts opts = {})
    {
+      detail::expansion_budget budget{opts.max_expansion_nodes};
+      if (budget.left == 0) {
+         // Seeded from everything the call was handed: the document and every operation value,
+         // since either may be what a copy duplicates.
+         size_t given = detail::node_count(document);
+         for (const auto& op : ops) {
+            if (op.value) {
+               given += detail::node_count(*op.value);
+            }
+         }
+         const size_t scaled = given * max_patch_expansion_factor;
+         budget.left = scaled > min_patch_expansion_nodes ? scaled : min_patch_expansion_nodes;
+      }
+
       if (opts.atomic) {
          // Deep copy for rollback
          GenericType backup = document;
 
          for (const auto& op : ops) {
-            auto ec = detail::apply_operation(document, op, opts);
+            auto ec = detail::apply_operation(document, op, opts, budget);
             if (ec) {
                document = std::move(backup); // Rollback
                return ec;
@@ -790,7 +882,7 @@ namespace glz
       }
       else {
          for (const auto& op : ops) {
-            auto ec = detail::apply_operation(document, op, opts);
+            auto ec = detail::apply_operation(document, op, opts, budget);
             if (ec) {
                return ec;
             }
