@@ -497,6 +497,31 @@ suite differential = [] {
 // Integration with the JSON reader
 // -------------------------------------------------------------------------------------------
 
+namespace utf8_reader_paths_test
+{
+   struct partial
+   {
+      int id{};
+   };
+
+   struct raw_opts : glz::opts
+   {
+      bool raw_string = true;
+   };
+
+   struct linear_unknown_opts : glz::opts
+   {
+      bool linear_search = true;
+   };
+
+   consteval linear_unknown_opts linear_unknown()
+   {
+      linear_unknown_opts o{};
+      o.error_on_unknown_keys = false;
+      return o;
+   }
+}
+
 suite json_integration = [] {
    "malformed rejected in string values"_test = [] {
       for (const auto& c : malformed()) {
@@ -565,6 +590,55 @@ suite json_integration = [] {
             const std::string doc = "[\"" + payload + "\"]";
             std::vector<std::string> v;
             expect(glz::read_json(v, doc) == glz::error_code::invalid_utf8) << n << "@" << pos;
+         }
+      }
+   };
+
+   "malformed rejected on view, raw, and unknown-key paths"_test = [] {
+      using namespace utf8_reader_paths_test;
+      // skip_string_view hands its ascii_acc to validate_utf8_span so pure ASCII skips the UTF-8
+      // pass; the accumulator must not let malformed bytes through on any of the paths it feeds.
+      for (size_t n = 1; n <= 40; ++n) {
+         for (size_t pos = 0; pos < n; pos += 7) {
+            std::string payload(n, 'a');
+            payload[pos] = char(0xFF);
+            const std::string doc = "[\"" + payload + "\"]";
+            {
+               std::vector<std::string_view> v;
+               expect(glz::read_json(v, doc) == glz::error_code::invalid_utf8) << "view " << n << "@" << pos;
+            }
+            {
+               std::vector<std::string> v;
+               expect(glz::read<raw_opts{}>(v, doc) == glz::error_code::invalid_utf8) << "raw " << n << "@" << pos;
+            }
+         }
+      }
+
+      const std::string doc = "{\"k\xFF!\":1,\"id\":2}";
+      {
+         partial p{};
+         expect(glz::read<glz::opts{.error_on_unknown_keys = false}>(p, doc) == glz::error_code::invalid_utf8);
+      }
+      {
+         partial p{};
+         expect(glz::read<linear_unknown()>(p, doc) == glz::error_code::invalid_utf8);
+      }
+   };
+
+   "well formed accepted on view and raw paths"_test = [] {
+      using namespace utf8_reader_paths_test;
+      for (const auto& c : well_formed()) {
+         if (c.data.find('\0') != std::string::npos) continue;
+         const std::string doc = "[\"" + c.data + "\"]";
+         {
+            std::vector<std::string_view> v;
+            expect(!glz::read_json(v, doc)) << "view " << c.name;
+            expect(v.size() == 1u && v[0] == c.data) << "view " << c.name;
+         }
+         {
+            std::vector<std::string> v;
+            expect(!glz::read<raw_opts{}>(v, doc)) << "raw " << c.name;
+            expect(v.size() == 1u && v[0] == c.data) << "raw " << c.name;
          }
       }
    };

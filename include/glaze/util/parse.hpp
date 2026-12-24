@@ -1043,6 +1043,8 @@ namespace glz
       const auto* const utf8_start = it;
 
       if constexpr (Opts.validate_skipped) {
+         uint64_t ascii_acc{};
+
          // The bound as a pointer, so each chunk costs one compare. `end - scan_min` is only a
          // pointer into the buffer once at least that much of it is left, and a string can start
          // within a few bytes of the end; where it is not, the fallback is the opening quote, which
@@ -1057,6 +1059,7 @@ namespace glz
             if constexpr (std::endian::native == std::endian::big) {
                swar = std::byteswap(swar);
             }
+            ascii_acc |= swar;
 
             constexpr uint64_t lo7_mask = repeat_byte8(0b01111111);
             const uint64_t lo7 = swar & lo7_mask;
@@ -1093,7 +1096,7 @@ namespace glz
                }
                if ((backslash_count & 1) == 0) {
                   // Even number of backslashes => not escaped => closing quote found
-                  validate_utf8_span<Opts>(ctx, utf8_start, it);
+                  validate_utf8_span<Opts>(ctx, utf8_start, it, ascii_acc);
                   ++it;
                   return;
                }
@@ -1144,6 +1147,7 @@ namespace glz
                   return;
                }
             }
+            ascii_acc |= uint64_t(uint8_t(*it));
             if ((*it & 0b11100000) == 0) [[unlikely]] {
                ctx.error = error_code::syntax_error;
                return;
@@ -1151,7 +1155,7 @@ namespace glz
 
             switch (*it) {
             case '"': {
-               validate_utf8_span<Opts>(ctx, utf8_start, it);
+               validate_utf8_span<Opts>(ctx, utf8_start, it, ascii_acc);
                ++it;
                return;
             }

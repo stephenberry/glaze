@@ -243,13 +243,13 @@ namespace glz
    // Returns the index of the matching key, or N if not found
    // Advances it past the key and closing quote
    template <class T>
-   GLZ_ALWAYS_INLINE size_t decode_linear(is_context auto&& ctx, auto&& it, auto&& end)
+   GLZ_ALWAYS_INLINE size_t decode_linear(is_context auto&& ctx, auto&& it, auto&& end, uint64_t& ascii_acc)
    {
       static constexpr auto N = reflect<T>::size;
       static constexpr auto& keys = reflect<T>::keys;
 
       auto key_start = it;
-      skip_string_view(ctx, it, end);
+      skip_string_view(ctx, it, end, ascii_acc);
       if (bool(ctx.error)) [[unlikely]]
          return N;
       const sv key{key_start, size_t(it - key_start)};
@@ -424,7 +424,8 @@ namespace glz
       else if constexpr (check_linear_search(Opts)) {
          // Linear search path
          auto key_start = it;
-         const auto index = decode_linear<T>(ctx, it, end);
+         uint64_t ascii_acc{};
+         const auto index = decode_linear<T>(ctx, it, end, ascii_acc);
          if (bool(ctx.error)) [[unlikely]]
             return;
 
@@ -435,7 +436,7 @@ namespace glz
             }
             else {
                // it sits one past the closing quote, so the raw key spans [key_start, it - 1)
-               if (validate_utf8_span<Opts>(ctx, key_start, it - 1)) [[unlikely]] {
+               if (validate_utf8_span<Opts>(ctx, key_start, it - 1, ascii_acc)) [[unlikely]] {
                   return;
                }
                const sv key{key_start, size_t(it - key_start - 1)};
@@ -1149,11 +1150,13 @@ namespace glz
 
                   auto* p = buffer.data();
                   const auto* const utf8_start = it;
+                  uint64_t ascii_acc{};
 
                   while (it < end) [[likely]] {
                      *p = *it;
+                     ascii_acc |= uint64_t(uint8_t(*it));
                      if (*it == '"') {
-                        if (validate_utf8_span<Opts>(ctx, utf8_start, it)) [[unlikely]] {
+                        if (validate_utf8_span<Opts>(ctx, utf8_start, it, ascii_acc)) [[unlikely]] {
                            return;
                         }
                         const size_t n = size_t(p - buffer.data());
@@ -1219,11 +1222,12 @@ namespace glz
             else {
                // raw_string
                auto start = it;
-               skip_string_view(ctx, it, end);
+               uint64_t ascii_acc{};
+               skip_string_view(ctx, it, end, ascii_acc);
                if (bool(ctx.error)) [[unlikely]]
                   return;
 
-               if (validate_utf8_span<Opts>(ctx, start, it)) [[unlikely]] {
+               if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]] {
                   return;
                }
 
@@ -1483,11 +1487,13 @@ namespace glz
 
                   auto* p = buffer.data();
                   const auto* const utf8_start = it;
+                  uint64_t ascii_acc{};
 
                   while (it < end) [[likely]] {
                      *p = *it;
+                     ascii_acc |= uint64_t(uint8_t(*it));
                      if (*it == '"') {
-                        if (validate_utf8_span<Opts>(ctx, utf8_start, it)) [[unlikely]] {
+                        if (validate_utf8_span<Opts>(ctx, utf8_start, it, ascii_acc)) [[unlikely]] {
                            return;
                         }
                         value.assign(reinterpret_cast<const char8_t*>(buffer.data()), size_t(p - buffer.data()));
@@ -1549,11 +1555,12 @@ namespace glz
             else {
                // raw_string
                auto start = it;
-               skip_string_view(ctx, it, end);
+               uint64_t ascii_acc{};
+               skip_string_view(ctx, it, end, ascii_acc);
                if (bool(ctx.error)) [[unlikely]]
                   return;
 
-               if (validate_utf8_span<Opts>(ctx, start, it)) [[unlikely]] {
+               if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]] {
                   return;
                }
 
@@ -1643,11 +1650,12 @@ namespace glz
          }
 
          auto start = it;
-         skip_string_view(ctx, it, end);
+         uint64_t ascii_acc{};
+         skip_string_view(ctx, it, end, ascii_acc);
          if (bool(ctx.error)) [[unlikely]]
             return;
 
-         if (validate_utf8_span<Opts>(ctx, start, it)) [[unlikely]] {
+         if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]] {
             return;
          }
 
@@ -1848,7 +1856,8 @@ namespace glz
          }
          else if constexpr (check_linear_search(Opts)) {
             // Linear search path for enums - decode_linear advances past closing quote
-            const auto index = decode_linear<T>(ctx, it, end);
+            uint64_t ascii_acc{};
+            const auto index = decode_linear<T>(ctx, it, end, ascii_acc);
             if (bool(ctx.error)) [[unlikely]]
                return;
 
@@ -2884,10 +2893,11 @@ namespace glz
                   }
 
                   const auto start = it;
-                  skip_string_view(ctx, it, end);
+                  uint64_t ascii_acc{};
+                  skip_string_view(ctx, it, end, ascii_acc);
                   if (bool(ctx.error)) [[unlikely]]
                      return;
-                  if (validate_utf8_span<Opts>(ctx, start, it)) [[unlikely]]
+                  if (validate_utf8_span<Opts>(ctx, start, it, ascii_acc)) [[unlikely]]
                      return;
                   const sv key{start, size_t(it - start)};
                   ++it;
@@ -3797,11 +3807,12 @@ namespace glz
                   return false;
                }
                auto* key_start = it;
-               skip_string_view(ctx, it, end);
+               uint64_t ascii_acc{};
+               skip_string_view(ctx, it, end, ascii_acc);
                if (bool(ctx.error)) [[unlikely]] {
                   return false;
                }
-               if (validate_utf8_span<Opts>(ctx, key_start, it)) [[unlikely]] {
+               if (validate_utf8_span<Opts>(ctx, key_start, it, ascii_acc)) [[unlikely]] {
                   return false;
                }
                const sv key{key_start, size_t(it - key_start)};
@@ -4047,10 +4058,11 @@ namespace glz
                      }
 
                      auto* key_start = it;
-                     skip_string_view(ctx, it, end);
+                     uint64_t ascii_acc{};
+                     skip_string_view(ctx, it, end, ascii_acc);
                      if (bool(ctx.error)) [[unlikely]]
                         return;
-                     if (validate_utf8_span<Opts>(ctx, key_start, it)) [[unlikely]]
+                     if (validate_utf8_span<Opts>(ctx, key_start, it, ascii_acc)) [[unlikely]]
                         return;
                      const sv key = {key_start, size_t(it - key_start)};
 
