@@ -619,22 +619,6 @@ namespace glz
       template <class V>
       constexpr bool schema_primitive = std::same_as<V, bool> || str_t<V> || char_t<V>;
 
-      // Unwrap nested nullable types (e.g. std::optional<std::optional<std::string>> → std::string)
-      template <class T>
-      struct unwrap_nullable
-      {
-         using type = T;
-      };
-
-      template <nullable_t T>
-      struct unwrap_nullable<T>
-      {
-         using type = typename unwrap_nullable<std::decay_t<decltype(*std::declval<T>())>>::type;
-      };
-
-      template <class T>
-      using unwrap_nullable_t = typename unwrap_nullable<T>::type;
-
       // Build an inline schema for a primitive type (for items/additionalProperties)
       template <class V>
       std::shared_ptr<schema> make_primitive_schema()

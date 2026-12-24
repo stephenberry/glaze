@@ -122,12 +122,21 @@ namespace glz
       }
    };
 
+   template <format_str Fmt>
+   struct bind_float_format
+   {
+      template <class T>
+      constexpr auto operator()(T& val) const
+      {
+         return float_format_t<Fmt, T>{val};
+      }
+   };
+
    // Helper to create wrapper from member pointer and format string
    template <auto MemPtr, format_str Fmt>
    inline constexpr decltype(auto) float_format_impl() noexcept
    {
-      return
-         [](auto&& val) { return float_format_t<Fmt, std::remove_reference_t<decltype(val.*MemPtr)>>{val.*MemPtr}; };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_float_format<Fmt>{}); };
    }
 
    // Usage: glz::float_format<&T::member, "{:.2f}">

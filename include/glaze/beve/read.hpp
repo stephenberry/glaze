@@ -14,6 +14,7 @@
 #include "glaze/core/reflect.hpp"
 #include "glaze/file/file_ops.hpp"
 #include "glaze/util/dump.hpp"
+#include "glaze/util/nullable_traits.hpp"
 
 // To handle invalid inputs we must check if (it >= end) at the beginning of each function
 // This way we can always call a function after incrementing the iterator without needed to do a tail check
@@ -2939,33 +2940,14 @@ namespace glz
 
          if (tag == tag::null) {
             ++it;
-            if constexpr (is_specialization_v<T, std::optional>)
-               value = std::nullopt;
-            else if constexpr (is_specialization_v<T, std::unique_ptr>)
-               value = nullptr;
-            else if constexpr (is_specialization_v<T, std::shared_ptr>)
-               value = nullptr;
+            if constexpr (requires { value.reset(); }) {
+               value.reset();
+            }
          }
          else {
             if (!value) {
-               if constexpr (is_specialization_v<T, std::optional>)
-                  value = std::make_optional<typename T::value_type>();
-               else if constexpr (is_specialization_v<T, std::unique_ptr>)
-                  value = std::make_unique<typename T::element_type>();
-               else if constexpr (is_specialization_v<T, std::shared_ptr>)
-                  value = std::make_shared<typename T::element_type>();
-               else if constexpr (constructible<T>) {
-                  value = meta_construct_v<T>();
-               }
-               else if constexpr (std::is_pointer_v<T> && can_allocate_raw_pointer<Opts, std::decay_t<decltype(ctx)>>) {
-                  if (!try_allocate_raw_pointer<Opts>(value, ctx)) {
-                     return;
-                  }
-               }
-               else {
-                  ctx.error = error_code::invalid_nullable_read;
+               if (!nullable_emplace<Opts>(value, ctx)) {
                   return;
-                  // Cannot read into unset nullable that is not std::optional, std::unique_ptr, or std::shared_ptr
                }
             }
             parse<BEVE>::op<Opts>(*value, ctx, it, end);

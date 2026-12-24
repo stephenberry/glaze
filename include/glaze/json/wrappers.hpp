@@ -17,10 +17,22 @@ namespace glz
    struct from<JSON, quoted_t<T>>
    {
       template <auto Opts>
-      static void op(auto&& value, is_context auto&& ctx, auto&&... args)
+      static void op(auto&& value, is_context auto&& ctx, auto&& it, auto end)
       {
+         if constexpr (nullable_like<T>) {
+            if constexpr (!check_ws_handled(Opts)) {
+               if (skip_ws<Opts>(ctx, it, end)) {
+                  return;
+               }
+            }
+            if (*it == 'n') {
+               parse<JSON>::op<ws_handled<Opts>()>(value.val, ctx, it, end);
+               return;
+            }
+         }
+
          ctx.scratch.clear();
-         parse<JSON>::op<Opts>(ctx.scratch, ctx, args...);
+         parse<JSON>::op<Opts>(ctx.scratch, ctx, it, end);
          // is_padded is the caller's promise about their own buffer, not the scratch one.
          auto pe = glz::read<is_padded_off<Opts>()>(value.val, ctx.scratch);
          if (pe) [[unlikely]] {

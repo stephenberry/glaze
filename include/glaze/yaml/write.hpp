@@ -1334,6 +1334,11 @@ namespace glz
                      }
                   }
                }
+               else if constexpr (Opts.skip_null_members && nullable_wrapper<val_t>) {
+                  if (wrapped_member_is_null(member)) {
+                     return;
+                  }
+               }
                else if constexpr (Opts.skip_null_members && custom_getter_returns_nullable<val_t>()) {
                   if (custom_getter_is_null(member, ctx)) {
                      return;
@@ -1489,6 +1494,11 @@ namespace glz
                      if (!member) {
                         return;
                      }
+                  }
+               }
+               else if constexpr (Opts.skip_null_members && nullable_wrapper<val_t>) {
+                  if (wrapped_member_is_null(member)) {
+                     return;
                   }
                }
                else if constexpr (Opts.skip_null_members && custom_getter_returns_nullable<val_t>()) {
