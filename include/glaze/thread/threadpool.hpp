@@ -54,7 +54,7 @@ namespace glz
                      lock.lock();
                      --working;
                      if (queue.empty() && (working == 0)) {
-                        done_cv.notify_all();
+                        done_cv.notify_all(); // every thread blocked in wait() must wake
                      }
                   }
                }
