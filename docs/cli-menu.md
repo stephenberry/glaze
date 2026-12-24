@@ -6,6 +6,12 @@ Glaze makes it easy to generate command line interface menus from nested structs
 
 To bring the menu to the forefront, simply type `cls` or `clear` and press `ENTER`.
 
+## Answers
+
+A function's parameter is read as JSON from a single line, which can be any length.
+
+When the input ends, the menu closes as if `Exit Menu` had been chosen, along with any menus it was opened from. This lets a menu be driven by a piped script that does not end with an exit command.
+
 ## Example
 
 ```c++
