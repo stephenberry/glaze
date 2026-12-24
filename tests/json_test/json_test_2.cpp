@@ -27,6 +27,14 @@ struct glz::meta<study_obj>
    static constexpr auto value = object("x", &T::x, "y", &T::y);
 };
 
+struct study_types_obj
+{
+   int i{};
+   bool b{};
+   double d{};
+   uint8_t u{};
+};
+
 suite study_tests = [] {
    "study"_test = [] {
       glz::study::design design;
@@ -71,6 +79,148 @@ suite study_tests = [] {
       std::sort(results2.begin(), results2.end());
 
       expect(results == results2);
+   };
+
+   "full_factorial invalid design"_test = [] {
+      const auto first_error = [](glz::study::param param) {
+         glz::study::design design;
+         design.params = {std::move(param)};
+         glz::study::full_factorial g{study_obj{}, design};
+         expect(not g.done());
+         const auto point = g.generate();
+         expect(g.done());
+         return point ? glz::error_code::none : point.error();
+      };
+
+      expect(first_error({"/x", "elements", {}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "elements", {"\"a\""}}) == glz::error_code::parse_number_failure);
+      expect(first_error({"/x", "linspace", {"0", "0", "1"}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "linspace", {"1", "1e-20", "2"}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "linspace", {"-1", "3", "1"}}) == glz::error_code::elements_not_convertible_to_design);
+      expect(first_error({"/x", "unknown", {"1"}}) == glz::error_code::unknown_distribution);
+      expect(first_error({"/missing", "elements", {"1"}}) == glz::error_code::nonexistent_json_ptr);
+   };
+
+   "random_doe"_test = [] {
+      const auto sample = [](const uint32_t seed) {
+         glz::study::design design;
+         design.params = {{"/x", "uniform", {"10", "1000000"}}, {"/y", "elements", {"3", "5"}}};
+         design.seed = seed;
+         design.random_samples = 20;
+
+         glz::study::random_doe g{study_obj{}, design};
+         expect(g.size() == 20);
+
+         std::vector<std::pair<size_t, size_t>> results;
+         while (not g.done()) {
+            const auto point = g.generate();
+            expect(point.has_value());
+            if (point) {
+               expect(point->x >= 10 and point->x <= 1000000);
+               expect(point->y == 3 or point->y == 5);
+               results.emplace_back(point->x, point->y);
+            }
+         }
+         return results;
+      };
+
+      const auto results = sample(7);
+      expect(results.size() == 20);
+      expect(std::set(results.begin(), results.end()).size() > 10) << "each run draws its own values";
+      expect(results == sample(7));
+      expect(results != sample(8));
+   };
+
+   "random_doe invalid design"_test = [] {
+      const auto first_error = [](glz::study::param param) {
+         glz::study::design design;
+         design.params = {std::move(param)};
+         design.random_samples = 2;
+         glz::study::random_doe g{study_obj{}, design};
+         const auto point = g.generate();
+         return point ? glz::error_code::none : point.error();
+      };
+
+      expect(first_error({"/x", "elements", {}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "elements", {"\"a\""}}) == glz::error_code::parse_number_failure);
+      expect(first_error({"/x", "normal", {"0", "-1"}}) == glz::error_code::invalid_distribution_elements);
+      expect(first_error({"/x", "unknown", {"1"}}) == glz::error_code::unknown_distribution);
+      expect(first_error({"/missing", "uniform", {"0", "1"}}) == glz::error_code::nonexistent_json_ptr);
+      expect(first_error({"/x", "uniform", {"0.2", "0.8"}}) == glz::error_code::invalid_distribution_elements);
+   };
+
+   "random_doe reports an invalid design once"_test = [] {
+      for (const size_t samples : {0, 1, 20}) {
+         glz::study::design design;
+         design.params = {{"/missing", "uniform", {"0", "1"}}};
+         design.random_samples = samples;
+         glz::study::random_doe g{study_obj{}, design};
+         g.resample(1.0);
+
+         std::atomic<size_t> errors{};
+         glz::study::run_study(g, [&](const auto& point, const auto) { errors += !point; });
+         expect(errors == 1u) << samples;
+      }
+   };
+
+   "random_doe stays within its runs"_test = [] {
+      for (const size_t samples : {0, 2}) {
+         glz::study::design design;
+         design.params = {{"/x", "uniform", {"0", "9"}}};
+         design.random_samples = samples;
+         glz::study::random_doe g{study_obj{}, design};
+         g.resample(2.0); // as many runs as there are
+         g.resample(-1.0);
+         expect(g.size() == samples);
+         while (not g.done()) {
+            expect(g.generate().has_value());
+         }
+         const auto point = g.generate();
+         expect(not point.has_value() and point.error() == glz::error_code::array_element_not_found) << samples;
+      }
+   };
+
+   "random_doe converts draws to the parameter's type"_test = [] {
+      // Returns how many of the 6000 runs failed
+      const auto run = [](glz::study::param param, auto&& on_point) {
+         glz::study::design design;
+         design.params = {std::move(param)};
+         design.random_samples = 6000;
+         glz::study::random_doe g{study_types_obj{}, design};
+         size_t errors{};
+         while (not g.done()) {
+            if (const auto point = g.generate()) {
+               on_point(*point);
+            }
+            else {
+               expect(point.error() == glz::error_code::elements_not_convertible_to_design);
+               ++errors;
+            }
+         }
+         return errors;
+      };
+
+      // Each whole number in the range is equally likely, including both ends
+      std::map<int, size_t> ints{};
+      expect(run({"/i", "uniform", {"-2.5", "3"}}, [&](auto& point) { ++ints[point.i]; }) == 0u);
+      expect(ints.size() == 6u and ints.begin()->first == -2 and ints.rbegin()->first == 3);
+      for (const auto& [value, count] : ints) {
+         expect(count > 800 and count < 1200) << value << " " << count;
+      }
+
+      size_t trues{};
+      expect(run({"/b", "uniform", {"0", "1"}}, [&](auto& point) { trues += point.b; }) == 0u);
+      expect(trues > 2700 and trues < 3300) << trues;
+
+      size_t fractions{};
+      expect(run({"/d", "uniform", {"0", "1"}}, [&](auto& point) { fractions += point.d > 0.0 and point.d < 1.0; }) ==
+             0u);
+      expect(fractions > 5900) << fractions;
+
+      // Draws that do not fit in the type
+      const auto negative = run({"/u", "normal", {"0", "10"}}, [](auto&) {});
+      expect(negative > 2400 and negative < 3100) << negative;
+      expect(run({"/u", "uniform", {"300", "400"}}, [](auto&) {}) == 6000u);
    };
 };
 
