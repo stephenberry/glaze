@@ -131,9 +131,8 @@ namespace glz
 
    // Recursion depth: a nested EETF term costs a handful of bytes, so input alone can drive the
    // readers arbitrarily deep and overflow the stack. Every container reader below takes one level
-   // with glz::depth_guard, bounding the descent at max_recursive_depth_limit. Note that skipping is
-   // delegated to ei_skip_term, whose own recursion happens inside erl_interface and cannot be
-   // bounded from here.
+   // with glz::depth_guard, bounding the descent at max_recursive_depth_limit. (skip_term, used
+   // for unknown keys and const targets, recurses once per nesting level and is not bounded this way.)
    template <readable_array_t T>
    struct from<EETF, T> final
    {
@@ -246,14 +245,10 @@ namespace glz
             return;
          }
 
-         auto [fields_count, index] = decode_tuple_header(ctx, it);
+         const auto fields_count = decode_tuple_header(ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-
-         if (check_invalid_offset(ctx, it, end, index)) return;
-
-         it += index;
 
          using V = std::decay_t<T>;
          constexpr auto N = glz::tuple_size_v<V>;

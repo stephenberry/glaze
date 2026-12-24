@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdlib>
+#include <cstring>
+
 #include <glaze/concepts/container_concepts.hpp>
 #include <glaze/core/common.hpp>
 #include <glaze/core/context.hpp>
@@ -121,8 +124,11 @@ namespace glz
       template <typename V>
       GLZ_ALWAYS_INLINE void write_integer(V&& value, auto&& ctx, auto&& b, auto&& ix)
       {
-         const auto check_min_value = [value]() -> bool {
-            if constexpr (std::is_signed_v<V>) {
+         using T = std::remove_cvref_t<V>;
+         constexpr bool signed_v = std::is_signed_v<T>;
+
+         const auto fits_in_int32 = [value]() -> bool {
+            if constexpr (signed_v) {
                return value >= std::numeric_limits<int32_t>::min();
             }
             else {
@@ -134,35 +140,30 @@ namespace glz
             write_unit(eetf_tag::SMALL_INTEGER, ctx, b, ix);
             write_unit(static_cast<uint8_t>(value), ctx, b, ix);
          }
-         else if (value <= std::numeric_limits<int32_t>::max() && check_min_value()) {
-            // TODO tests
+         else if (value <= std::numeric_limits<int32_t>::max() && fits_in_int32()) {
             write_unit(eetf_tag::INTEGER, ctx, b, ix);
-            write_unit(static_cast<int32_t>(value), ctx, b, ix);
+            write_unit<BigEndian>(static_cast<int32_t>(value), ctx, b, ix);
          }
          else {
-            // TODO tests
-            uint8_t arity = 0;
+            // magnitude of value in the unsigned domain; -(value + 1) + 1
+            // keeps INTn_MIN representable (std::abs of it is UB)
+            using UV = std::make_unsigned_t<T>;
+            UV uv = signed_v && value < 0 ? static_cast<UV>(-(value + 1)) + 1 : static_cast<UV>(value);
 
-            using UV = std::make_unsigned_t<std::remove_cvref_t<V>>;
-            UV uv = [value]() -> UV {
-               if constexpr (std::is_signed_v<V>) {
-                  return static_cast<UV>(std::abs(value));
-               }
-               else {
-                  return value;
-               }
-            }();
+            // ETF stores big-integer digits least-significant byte first
+            uint8_t digits[sizeof(UV)];
+            std::size_t n = 0;
+            while (uv) {
+               digits[n++] = static_cast<uint8_t>(uv & 0xFF);
+               uv >>= 8;
+            }
 
             write_unit(eetf_tag::SMALL_BIG, ctx, b, ix);
-            auto arity_ix = ix; // store index to write later
-            write_unit(arity, ctx, b, ix);
+            write_unit(static_cast<uint8_t>(n), ctx, b, ix);
             write_unit(uint8_t(value < 0), ctx, b, ix);
-            while (uv) {
-               write_unit(static_cast<uint8_t>(uv & 0xFF), ctx, b, ix);
-               uv >>= 8;
-               arity++;
+            for (std::size_t i = 0; i < n; ++i) {
+               write_unit(digits[i], ctx, b, ix);
             }
-            write_unit(arity, ctx, b, arity_ix);
          }
       }
 
@@ -203,10 +204,6 @@ namespace glz
                break;
             }
 
-            case eetf_tag::FLOAT_NEW:
-               type = eetf_tag::FLOAT;
-               break;
-
             case eetf_tag::BIT_BINARY:
                off_ += 1; // bits
                [[fallthrough]];
@@ -237,7 +234,11 @@ namespace glz
                break;
             }
 
+            // Tag only: the fixed payload (integer digits, the 31-byte ASCII or the 8-byte IEEE
+            // float representation) follows it and is read or skipped by the specific decoder.
             case eetf_tag::INTEGER:
+            case eetf_tag::FLOAT:
+            case eetf_tag::FLOAT_NEW:
             case eetf_tag::SMALL_INTEGER:
             case eetf_tag::NIL:
             case eetf_tag::EXPORT:
@@ -248,10 +249,6 @@ namespace glz
             case eetf_tag::PID:
                break;
 
-            case eetf_tag::FLOAT:
-               off_ += 31;
-               break;
-
             case eetf_tag::NEWER_REFERENCE:
             case eetf_tag::NEW_REFERENCE:
                std::uint16_t len;
@@ -260,8 +257,11 @@ namespace glz
                break;
 
             case eetf_tag::NEW_FUN:
+               // the size field counts from itself to the end of the term, so
+               // tag + o is the whole term
                std::uint32_t o;
                bereader::read(o, ctx, next, end);
+               sz = o;
                off_ += o;
                break;
 
@@ -431,7 +431,6 @@ namespace glz
          return;
       }
 
-      std::size_t off{0};
       switch (type) {
       case eetf_tag::SMALL_ATOM:
       case eetf_tag::SMALL_ATOM_UTF8:
@@ -447,11 +446,56 @@ namespace glz
          break;
       }
 
+      // fixed payloads left unconsumed by type_extract (it only reads count fields)
+      case eetf_tag::SMALL_INTEGER:
+         if (check_invalid_offset(ctx, it, end, 1)) return;
+         std::advance(it, 1);
+         break;
+
+      case eetf_tag::INTEGER:
+         if (check_invalid_offset(ctx, it, end, 4)) return;
+         std::advance(it, 4);
+         break;
+
+      case eetf_tag::FLOAT:
+         // legacy FLOAT_EXT: 31-byte ASCII representation
+         if (check_invalid_offset(ctx, it, end, 31)) return;
+         std::advance(it, 31);
+         break;
+
+      case eetf_tag::FLOAT_NEW:
+         if (check_invalid_offset(ctx, it, end, 8)) return;
+         std::advance(it, 8);
+         break;
+
       case eetf_tag::SMALL_TUPLE:
-      case eetf_tag::LARGE_TUPLE:
-      case eetf_tag::LIST:
+      case eetf_tag::LARGE_TUPLE: {
+         for (std::size_t i = 0; i < sz; ++i) {
+            skip_term(ctx, it, end);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+         }
+         break;
+      }
+
+      case eetf_tag::LIST: {
+         for (std::size_t i = 0; i < sz; ++i) {
+            skip_term(ctx, it, end);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+         }
+         // a list term ends with its tail (NIL for a proper list)
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         break;
+      }
+
       case eetf_tag::MAP: {
-         while (--sz) {
+         for (std::size_t i = 0; i < sz * 2; ++i) {
             skip_term(ctx, it, end);
             if (bool(ctx.error)) [[unlikely]] {
                return;
@@ -461,18 +505,19 @@ namespace glz
       }
 
       case eetf_tag::NEWER_REFERENCE:
-         off += 3;
-         [[fallthrough]];
       case eetf_tag::NEW_REFERENCE: {
-         off += 1;
-         // skip Node (atom)
+         // type_extract read the 16-bit counter into sz but only advanced past the tag
+         if (check_invalid_offset(ctx, it, end, 2)) return;
+         std::advance(it, 2);
+         // Node (atom)
          skip_term(ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-         sz *= sizeof(std::uint32_t) + off;
-         if (check_invalid_offset(ctx, it, end, sz)) return;
-         std::advance(it, sz);
+         const std::size_t creation = (type == eetf_tag::NEWER_REFERENCE) ? 4u : 1u;
+         const std::size_t rest = creation + sz * sizeof(std::uint32_t);
+         if (check_invalid_offset(ctx, it, end, rest)) return;
+         std::advance(it, rest);
          break;
       }
 
@@ -493,37 +538,40 @@ namespace glz
          }
          break;
 
-      case eetf_tag::V4_PORT:
-         off += 4;
-         [[fallthrough]];
-      case eetf_tag::NEW_PORT:
-         off += 3;
-         [[fallthrough]];
       case eetf_tag::PORT:
-         off = 4 + 1;
-         // add N (atom)
+      case eetf_tag::NEW_PORT:
+      case eetf_tag::V4_PORT: {
+         // Node (atom)
          skip_term(ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-         if (check_invalid_offset(ctx, it, end, off)) return;
-         std::advance(it, off);
-         break;
-
-      case eetf_tag::NEW_PID:
-         off += 3;
-         [[fallthrough]];
-      case eetf_tag::PID: {
-         off += 4 + 4 + 1;
-         // add N (atom)
-         skip_term(ctx, it, end);
-         if (bool(ctx.error)) [[unlikely]] {
-            return;
-         }
-         if (check_invalid_offset(ctx, it, end, off)) return;
-         std::advance(it, off);
+         const std::size_t id = (type == eetf_tag::V4_PORT) ? 8u : 4u;
+         const std::size_t creation = (type == eetf_tag::PORT) ? 1u : 4u;
+         if (check_invalid_offset(ctx, it, end, id + creation)) return;
+         std::advance(it, id + creation);
          break;
       }
+
+      case eetf_tag::PID:
+      case eetf_tag::NEW_PID: {
+         // Node (atom)
+         skip_term(ctx, it, end);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         // number (4) + serial (4) + creation
+         const std::size_t creation = (type == eetf_tag::NEW_PID) ? 4u : 1u;
+         if (check_invalid_offset(ctx, it, end, 8u + creation)) return;
+         std::advance(it, 8u + creation);
+         break;
+      }
+
+      case eetf_tag::NEW_FUN:
+      case eetf_tag::NIL:
+         // nothing left to skip: NEW_FUN was fully consumed by type_extract's
+         // advance (tag + size field), NIL has no payload
+         break;
 
       default:
          break;
@@ -542,24 +590,30 @@ namespace glz
       using V = std::remove_cvref_t<T>;
 
       if (type == eetf_tag::FLOAT) {
+         // legacy FLOAT_EXT: a 31-byte ASCII representation (OTP parses it
+         // with sscanf "%lf"; strtod reads the leading number the same way)
+         char ascii[32];
+         if (check_invalid_offset(ctx, it, end, 31)) return;
+         std::memcpy(ascii, it, 31);
+         ascii[31] = '\0';
+         std::advance(it, 31);
+         value = static_cast<V>(std::strtod(ascii, nullptr));
+         return;
+      }
+      else if (type == eetf_tag::FLOAT_NEW) {
          std::uint64_t v;
          detail::bereader::read(v, ctx, it, end, true);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-         if constexpr (std::floating_point<V>) {
-            if constexpr (sizeof(V) == sizeof(std::uint64_t))
-               std::memcpy(&value, &v, sizeof(v));
-            else
-               ctx.error = error_code::elements_not_convertible_to_design;
-         }
-         else {
-            value = static_cast<V>(v);
-         }
+         double d;
+         std::memcpy(&d, &v, sizeof(d));
+         value = static_cast<V>(d);
          return;
       }
       else if (type == eetf_tag::INTEGER) {
-         std::uint32_t v;
+         // INTEGER_EXT is a signed 32-bit two's-complement value
+         std::int32_t v;
          detail::bereader::read(v, ctx, it, end, true);
          if (bool(ctx.error)) [[unlikely]] {
             return;
@@ -594,6 +648,10 @@ namespace glz
                value = static_cast<V>(detail::read_number<std::uint64_t>(sz, ctx, it, end));
             }
          }
+      }
+      else {
+         // a non-numeric term (atom, string, container, ...) into a number
+         ctx.error = error_code::elements_not_convertible_to_design;
       }
    }
 
@@ -717,15 +775,17 @@ namespace glz
          value[idx] = std::move(v);
       }
 
-      // handle elang list endings
-      // TODO get flag from decode header?
-      const auto t = get_type(arity, ctx, it, end);
+      // a list decodable into a sequence must be proper: it ends with a NIL tail
+      std::size_t tail{};
+      const auto t = get_type(tail, ctx, it, end);
       if (bool(ctx.error)) [[unlikely]] {
          return;
       }
-      if (t == eetf_tag::NIL) {
-         skip_term(ctx, it, end);
+      if (t != eetf_tag::NIL) {
+         ctx.error = error_code::syntax_error;
+         return;
       }
+      skip_term(ctx, it, end);
    }
 
    template <auto Opts, class T, is_context Ctx, class It0, class It1>
@@ -873,9 +933,10 @@ namespace glz
          return;
       }
 
-      // TODO tests
+      // The LIST arity is exactly 4 bytes on the wire, so narrow the size first:
+      // write_unit memcpys sizeof(the argument) bytes.
       detail::write_unit(eetf_tag::LIST, std::forward<Args>(args)...);
-      detail::write_unit<detail::BigEndian>(len, std::forward<Args>(args)...);
+      detail::write_unit<detail::BigEndian>(static_cast<uint32_t>(len), std::forward<Args>(args)...);
 
       for (const auto& c : value) {
          detail::write_unit(eetf_tag::SMALL_INTEGER, std::forward<Args>(args)...);

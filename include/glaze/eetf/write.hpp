@@ -242,6 +242,10 @@ namespace glz
                flush_buffer(b, ix);
             }
          }
+
+         if constexpr (Opts.layout == eetf::proplist_layout) {
+            encode_list_tail(ctx, b, ix);
+         }
       }
    };
 
@@ -305,6 +309,15 @@ namespace glz
                flush_buffer(b, ix);
             }
          });
+
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+
+         // a proplist is a LIST of two-tuples, so the list needs its NIL tail
+         if constexpr (Opts.layout == eetf::proplist_layout) {
+            encode_list_tail(ctx, b, ix);
+         }
       }
    };
 
