@@ -5463,6 +5463,8 @@ suite moved_window_tests = [] {
                const std::string first{lead};
                stream_both_ways(R"({"v":[)" + first + repeat(n, "5", separator) + R"(],"b":3})", moved_window_t{},
                                 must_match);
+               // Elements that are already there are read by a loop of their own
+               stream_both_ways("[" + first + repeat(n, "5", separator) + "]", std::vector<int>(400), must_match);
                std::string map = "{" + first;
                for (size_t i = 0; i < n; ++i) {
                   map += (i ? separator : "") + ("\"k" + std::to_string(i)) + "\":1";
