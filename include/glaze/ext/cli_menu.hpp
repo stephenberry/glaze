@@ -128,8 +128,11 @@ namespace glz
                         }
 
                         if (fgets(input.data(), int(input.size()), stdin)) {
+                           // The view ends at the first '\0', which fgets stores like any other byte,
+                           // so a line that opens with one leaves it empty even though the read
+                           // succeeded. back() on that reads the byte before the buffer.
                            std::string_view input_sv{input.data()};
-                           if (input_sv.back() == '\n') {
+                           if (!input_sv.empty() && input_sv.back() == '\n') {
                               input_sv = input_sv.substr(0, input_sv.size() - 1);
                            }
                            P params{};
@@ -184,8 +187,10 @@ namespace glz
                      }
 
                      if (fgets(input.data(), int(input.size()), stdin)) {
+                        // Same bound as above: an input line that opens with a '\0' truncates the
+                        // view to nothing, and back() then reads before input.
                         std::string_view input_sv{input.data()};
-                        if (input_sv.back() == '\n') {
+                        if (!input_sv.empty() && input_sv.back() == '\n') {
                            input_sv = input_sv.substr(0, input_sv.size() - 1);
                         }
                         using R = std::invoke_result_t<Func, Params>;
