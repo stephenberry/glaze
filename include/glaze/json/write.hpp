@@ -2436,21 +2436,13 @@ namespace glz
 
                using Key = typename std::decay_t<glz::tuple_element_t<2 * I, V>>;
 
-               if constexpr (str_t<Key> || char_t<Key>) {
+               if constexpr (str_t<Key>) {
                   const sv key = glz::get<2 * I>(value.value);
-                  to<JSON, decltype(key)>::template op<Opts>(key, ctx, b, ix);
-                  dump(':', b, ix);
-                  if constexpr (Opts.prettify) {
-                     dump(' ', b, ix);
-                  }
+                  write_pair_content<Opts>(key, item, ctx, b, ix);
                }
                else {
-                  dump('"', b, ix);
-                  to<JSON, val_t>::template op<Opts>(item, ctx, b, ix);
-                  dump_not_empty(Opts.prettify ? "\": " : "\":", b, ix);
+                  write_pair_content<Opts>(glz::get<2 * I>(value.value), item, ctx, b, ix);
                }
-
-               to<JSON, val_t>::template op<Opts>(item, ctx, b, ix);
             }
          });
 

@@ -1018,6 +1018,26 @@ suite obj_handling = [] {
       auto s = glz::write_json(vec).value_or("error");
       expect(s == R"([{"cnt":0},{"cnt":1},{"cnt":2},{"cnt":3},{"cnt":4}])") << s;
    };
+
+   // https://github.com/stephenberry/glaze/issues/3146
+   "obj non-string keys"_test = [] {
+      const auto check = [](const auto& value, const std::string_view expected, const std::string_view pretty) {
+         std::string s{};
+         expect(not glz::write_json(value, s));
+         expect(s == expected) << s;
+         expect(not glz::validate_json(s));
+         expect(not glz::write<glz::opts{.prettify = true}>(value, s));
+         expect(s == pretty) << s;
+      };
+
+      check(glz::obj{1, 2}, R"({"1":2})", "{\n   \"1\": 2\n}");
+      check(glz::obj{1, "x"}, R"({"1":"x"})", "{\n   \"1\": \"x\"\n}");
+      check(glz::obj{"a", 1, 2, 3}, R"({"a":1,"2":3})", "{\n   \"a\": 1,\n   \"2\": 3\n}");
+      check(glz::obj{1.5, true}, R"({"1.5":true})", "{\n   \"1.5\": true\n}");
+      check(glz::obj{true, 2}, R"({"true":2})", "{\n   \"true\": 2\n}");
+      check(glz::obj{'c', 2}, R"({"c":2})", "{\n   \"c\": 2\n}");
+      check(glz::obj_copy{1, 2, "b", 3}, R"({"1":2,"b":3})", "{\n   \"1\": 2,\n   \"b\": 3\n}");
+   };
 };
 
 suite obj_nested_merge = [] {
