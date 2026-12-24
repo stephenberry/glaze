@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdint>
+#include <glaze/chrono.hpp>
 #include <glaze/json.hpp>
 #include <glaze/json/schema.hpp>
 #include <string>
@@ -1322,6 +1323,122 @@ suite non_aggregate_schema_test = [] {
          schema ==
          R"({"type":"object","properties":{"x":{"$ref":"#/$defs/double","description":"x component"},"y":{"$ref":"#/$defs/double"}},"additionalProperties":false,"$defs":{"double":{"type":"number"}},"title":"non_aggregate_schema_vec2"})")
          << schema;
+   };
+};
+
+// The chrono field wrappers are described by what they write (https://github.com/stephenberry/glaze/issues/2656)
+using schema_epoch_ms = std::chrono::duration<std::int64_t, std::milli>;
+using schema_epoch_seconds = std::chrono::duration<double>;
+
+struct chrono_wrapper_fields
+{
+   std::chrono::system_clock::time_point start{};
+   std::chrono::year_month_day day{};
+   std::chrono::system_clock::time_point logged{};
+   std::chrono::system_clock::time_point precise{};
+};
+
+template <>
+struct glz::meta<chrono_wrapper_fields>
+{
+   using T = chrono_wrapper_fields;
+   static constexpr auto value = object("start", glz::date_format(&T::start, "%Y-%m-%d %H:%M:%S"), //
+                                        "day", glz::date_format(&T::day, "%Y/%m/%d"), //
+                                        "logged", glz::epoch_count<schema_epoch_ms>(&T::logged), //
+                                        "precise", glz::epoch_count<schema_epoch_seconds>(&T::precise));
+};
+
+struct chrono_wrapper_metadata
+{
+   std::chrono::system_clock::time_point start{};
+   std::chrono::system_clock::time_point logged{};
+};
+
+template <>
+struct glz::meta<chrono_wrapper_metadata>
+{
+   using T = chrono_wrapper_metadata;
+   static constexpr auto value = object("start", glz::date_format(&T::start, "%F"), //
+                                        "logged", glz::epoch_count<schema_epoch_ms>(&T::logged));
+};
+
+template <>
+struct glz::json_schema<chrono_wrapper_metadata>
+{
+   schema start{.description = "first day", .format = detail::defined_formats::date};
+   schema logged{.description = "log time", .minimum = 0L};
+};
+
+struct chrono_wrapper_array
+{
+   std::chrono::system_clock::time_point start{};
+   std::chrono::system_clock::time_point logged{};
+};
+
+template <>
+struct glz::meta<chrono_wrapper_array>
+{
+   using T = chrono_wrapper_array;
+   static constexpr auto value =
+      array(glz::date_format(&T::start, "%F"), glz::epoch_count<schema_epoch_ms>(&T::logged));
+};
+
+struct chrono_wrapper_date
+{
+   std::chrono::system_clock::time_point tp{};
+};
+
+template <>
+struct glz::meta<chrono_wrapper_date>
+{
+   static constexpr auto value = glz::date_format(&chrono_wrapper_date::tp, "%F");
+};
+
+struct chrono_wrapper_epoch
+{
+   std::chrono::system_clock::time_point tp{};
+};
+
+template <>
+struct glz::meta<chrono_wrapper_epoch>
+{
+   static constexpr auto value = glz::epoch_count<schema_epoch_ms>(&chrono_wrapper_epoch::tp);
+};
+
+suite chrono_wrapper_schema_test = [] {
+   "date_format and epoch_count fields"_test = [] {
+      const auto schema = glz::write_json_schema<chrono_wrapper_fields>().value_or("error");
+      expect(
+         schema ==
+         R"({"type":"object","properties":{"day":{"type":"string"},"logged":{"$ref":"#/$defs/int64_t"},"precise":{"$ref":"#/$defs/double"},"start":{"type":"string"}},"additionalProperties":false,"$defs":{"double":{"type":"number"},"int64_t":{"type":"integer","format":"int64","minimum":-9223372036854775808,"maximum":9223372036854775807}},"title":"chrono_wrapper_fields"})")
+         << schema;
+   };
+
+   "date_format and epoch_count fields with json_schema"_test = [] {
+      const auto schema = glz::write_json_schema<chrono_wrapper_metadata>().value_or("error");
+      expect(
+         schema ==
+         R"({"type":"object","properties":{"logged":{"$ref":"#/$defs/int64_t","description":"log time","minimum":0},"start":{"type":"string","description":"first day","format":"date"}},"additionalProperties":false,"$defs":{"int64_t":{"type":"integer","format":"int64","minimum":-9223372036854775808,"maximum":9223372036854775807}},"title":"chrono_wrapper_metadata"})")
+         << schema;
+   };
+
+   "date_format and epoch_count in an array"_test = [] {
+      const auto schema = glz::write_json_schema<chrono_wrapper_array>().value_or("error");
+      expect(
+         schema ==
+         R"({"type":"array","prefixItems":[{"type":"string"},{"type":"integer","format":"int64","minimum":-9223372036854775808,"maximum":9223372036854775807}],"items":false,"title":"chrono_wrapper_array","maxItems":2})")
+         << schema;
+   };
+
+   "date_format and epoch_count as the value of a type"_test = [] {
+      const auto date = glz::write_json_schema<chrono_wrapper_date>().value_or("error");
+      expect(date == R"({"type":"string","title":"chrono_wrapper_date"})") << date;
+
+      const auto epoch = glz::write_json_schema<chrono_wrapper_epoch>().value_or("error");
+      expect(
+         epoch ==
+         R"({"type":"integer","title":"chrono_wrapper_epoch","format":"int64","minimum":-9223372036854775808,"maximum":9223372036854775807})")
+         << epoch;
    };
 };
 
