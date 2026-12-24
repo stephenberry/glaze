@@ -4,7 +4,9 @@
 #pragma once
 
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
+#include <string>
 
 #include "glaze/glaze.hpp"
 
@@ -49,6 +51,18 @@ namespace glz
          else {
             std::printf("json> ");
          }
+      }
+
+      // Reads one line of any length from stdin, leaving out its newline.
+      // Returns false when there is no line, because the input has ended or could not be read.
+      inline bool read_line(std::string& line)
+      {
+         line.clear();
+         int c{};
+         while ((c = std::getc(stdin)) != EOF && c != '\n') {
+            line.push_back(char(c));
+         }
+         return c == '\n' || (std::feof(stdin) && !line.empty());
       }
    }
 
@@ -118,7 +132,7 @@ namespace glz
                         using P = std::decay_t<Params>;
                         constexpr auto N = glz::tuple_size_v<Tuple>;
                         static_assert(N == 1, "Only one input is allowed for your function");
-                        std::array<char, 256> input{};
+                        std::string input{};
                         if constexpr (is_help<P>) {
                            std::printf("%.*s\n", int(P::help_message.size()), P::help_message.data());
                            print_input_type<typename P::value_type>();
@@ -127,14 +141,8 @@ namespace glz
                            print_input_type<P>();
                         }
 
-                        if (fgets(input.data(), int(input.size()), stdin)) {
-                           // The view ends at the first '\0', which fgets stores like any other byte,
-                           // so a line that opens with one leaves it empty even though the read
-                           // succeeded. back() on that reads the byte before the buffer.
-                           std::string_view input_sv{input.data()};
-                           if (!input_sv.empty() && input_sv.back() == '\n') {
-                              input_sv = input_sv.substr(0, input_sv.size() - 1);
-                           }
+                        if (read_line(input)) {
+                           const std::string_view input_sv{input};
                            P params{};
                            // is_padded is the caller's promise about their own buffer, not this one.
                            const auto ec = glz::read<is_padded_off<Opts>()>(params, input_sv);
@@ -177,7 +185,7 @@ namespace glz
                      using P = std::decay_t<Params>;
                      constexpr auto N = glz::tuple_size_v<Tuple>;
                      static_assert(N == 1, "Only one input is allowed for your function");
-                     std::array<char, 256> input{};
+                     std::string input{};
                      if constexpr (is_help<P>) {
                         std::printf("%.*s\n", int(P::help_message.size()), P::help_message.data());
                         print_input_type<typename P::value_type>();
@@ -186,13 +194,8 @@ namespace glz
                         print_input_type<P>();
                      }
 
-                     if (fgets(input.data(), int(input.size()), stdin)) {
-                        // Same bound as above: an input line that opens with a '\0' truncates the
-                        // view to nothing, and back() then reads before input.
-                        std::string_view input_sv{input.data()};
-                        if (!input_sv.empty() && input_sv.back() == '\n') {
-                           input_sv = input_sv.substr(0, input_sv.size() - 1);
-                        }
+                     if (read_line(input)) {
+                        const std::string_view input_sv{input};
                         using R = std::invoke_result_t<Func, Params>;
                         P params{};
                         // is_padded is the caller's promise about their own buffer, not this one.
@@ -297,49 +300,51 @@ namespace glz
 
          std::printf("cmd> ");
          std::fflush(stdout);
-      restart_input: // needed to support std::cin within user functions
+
+         std::string line{};
+         bool has_line{};
+         do { // skipping blank lines is needed to support std::cin within user functions
+            errno = 0;
+            has_line = read_line(line);
+         } while (has_line && line.empty());
+
+         if (!has_line) {
+            if (errno == EINTR) {
+               continue; // a signal interrupted the read, and its handler may have changed show_menu
+            }
+            // No more commands can arrive, so asking again would never end
+            std::printf("\n");
+            show_menu = false;
+            break;
+         }
+
+         const auto word = std::string_view{line}.substr(0, 5);
+         if (word == "cls" || word == "clear") {
+            std::printf("\n");
+            continue;
+         }
+
          // https://web.archive.org/web/20201112034702/http://sekrit.de/webdocs/c/beginners-guide-away-from-scanf.html
-         long cmd = -1;
-         constexpr auto buffer_length = 64; // only needed to parse numbers
-         char buf[buffer_length]{};
-         if (std::fgets(buf, buffer_length, stdin)) {
-            if (buf[0] == '\n') {
-               goto restart_input;
-            }
-
-            auto* it = buf;
-            for (const auto* end = buf + 5; it < end; ++it) {
-               if (*it == '\n' || *it == '\0') {
-                  break;
-               }
-            }
-            std::string_view str{buf, size_t(it - buf)};
-            if (str == "cls" || str == "clear") {
-               std::printf("\n");
-               continue;
-            }
-
-            char* endptr{};
-            errno = 0; // reset error number
-            cmd = std::strtol(buf, &endptr, 10);
-            if ((errno != ERANGE) && (endptr != buf) && (*endptr == '\0' || *endptr == '\n')) {
+         char* endptr{};
+         errno = 0; // reset error number
+         const long cmd = std::strtol(line.c_str(), &endptr, 10);
+         if ((errno != ERANGE) && (endptr != line.c_str()) && (*endptr == '\0')) {
 #if __cpp_exceptions
-               if constexpr (std::invocable<decltype(exception_callback), const std::exception&>) {
-                  try {
-                     execute_menu_item(cmd);
-                  }
-                  catch (const std::exception& e) {
-                     exception_callback(e);
-                  }
-               }
-               else {
+            if constexpr (std::invocable<decltype(exception_callback), const std::exception&>) {
+               try {
                   execute_menu_item(cmd);
                }
-#else
-               execute_menu_item(cmd);
-#endif
-               continue;
+               catch (const std::exception& e) {
+                  exception_callback(e);
+               }
             }
+            else {
+               execute_menu_item(cmd);
+            }
+#else
+            execute_menu_item(cmd);
+#endif
+            continue;
          }
 
          std::fprintf(stderr, "Invalid input.\n");
