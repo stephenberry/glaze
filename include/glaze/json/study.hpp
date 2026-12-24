@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
+#include <concepts>
+#include <limits>
 #include <numeric>
 #include <random>
 
@@ -77,6 +81,44 @@ namespace glz
          std::vector<basic> elements{};
       };
 
+      // Whether a double fits in an integer type once its fraction is dropped. Converting one that does not is
+      // undefined.
+      template <std::integral V>
+      [[nodiscard]] bool fits_integer(const double value)
+      {
+         // The largest value of the type may not be exact as a double, but the power of two above it is
+         const double limit = std::ldexp(1.0, std::numeric_limits<V>::digits);
+         const double truncated = std::trunc(value);
+         return truncated < limit && truncated >= (std::is_signed_v<V> ? -limit : 0.0);
+      }
+
+      // Distributions other than "elements" produce doubles, which are converted to the parameter's type
+      [[nodiscard]] inline error_code assign_param(const basic_ptr& param_ptr, const basic& element)
+      {
+         return std::visit(
+            [&](auto&& ptr) {
+               using V = std::remove_pointer_t<std::decay_t<decltype(ptr)>>;
+
+               if (auto* value = std::get_if<V>(&element)) {
+                  *ptr = *value;
+                  return error_code::none;
+               }
+               if constexpr (std::is_convertible_v<double, V>) {
+                  if (auto* value = std::get_if<double>(&element)) {
+                     if constexpr (std::integral<V> && !std::same_as<V, bool>) {
+                        if (!fits_integer<V>(*value)) {
+                           return error_code::elements_not_convertible_to_design;
+                        }
+                     }
+                     *ptr = static_cast<V>(*value);
+                     return error_code::none;
+                  }
+               }
+               return error_code::elements_not_convertible_to_design;
+            },
+            param_ptr);
+      }
+
       template <class State>
       struct full_factorial
       {
@@ -84,6 +126,7 @@ namespace glz
          std::vector<param_set> param_sets;
          std::size_t index{};
          std::size_t max_index{};
+         error_ctx error{}; //!< Set if the design is invalid, in which case generate() returns this error
 
          full_factorial(State _state, const design& design) : state(std::move(_state))
          {
@@ -92,13 +135,14 @@ namespace glz
             overwrite(state, design.overwrite);
 
             for (auto& param : design.params) {
-               const auto pe = param_set_from_dist(param);
-               // TODO: handle potential errors
-               auto& ps = param_sets.emplace_back(*pe);
-               const auto num_elements = ps.elements.size();
-               if (num_elements != 0) {
-                  max_index *= num_elements;
+               auto pe = param_set_from_dist(param);
+               if (!pe) {
+                  error = pe.error();
+                  max_index = 1; // so that iterating over the study reports the error
+                  return;
                }
+               max_index *= pe->elements.size();
+               param_sets.emplace_back(std::move(*pe));
             }
          }
 
@@ -108,32 +152,16 @@ namespace glz
 
          [[nodiscard]] expected<State, error_code> generate(const size_t i)
          {
+            if (error) {
+               return unexpected(error.ec);
+            }
+
             size_t deconst_index = i;
             for (auto& param_set : param_sets) {
                const auto this_size = (std::max)(param_set.elements.size(), size_t{1});
                const auto this_index = deconst_index % this_size;
                deconst_index /= this_size;
-               const auto ec = std::visit(
-                  [&](auto&& param_ptr) {
-                     using V = std::remove_pointer_t<std::decay_t<decltype(param_ptr)>>;
-
-                     auto& element = param_set.elements[this_index];
-                     if (std::holds_alternative<double>(element)) {
-                        if constexpr (std::is_convertible_v<V, double>) {
-                           *param_ptr = static_cast<V>(std::get<double>(element));
-                        }
-                        else {
-                           return error_code::elements_not_convertible_to_design;
-                        }
-                     }
-                     else {
-                        *param_ptr = std::get<V>(param_set.elements[this_index]);
-                     }
-
-                     return error_code::none;
-                  },
-                  param_set.param_ptr);
-
+               const auto ec = assign_param(param_set.param_ptr, param_set.elements[this_index]);
                if (bool(ec)) {
                   return unexpected(ec);
                }
@@ -170,6 +198,9 @@ namespace glz
             }
 
             if (dist.distribution == "elements") {
+               if (dist.range.empty()) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
+               }
                std::visit(
                   [&](auto&& param_ptr) {
                      for (auto&& j : dist.range) {
@@ -208,6 +239,12 @@ namespace glz
 
                if (start > stop) {
                   std::swap(start, stop);
+               }
+
+               // A step that is not positive, or that is lost to rounding, would never reach stop
+               const double largest = (std::max)(std::abs(start), std::abs(stop));
+               if (!(step > 0.0 && largest + step > largest)) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
                }
 
                for (; start <= stop; start += step) {
@@ -259,11 +296,7 @@ namespace glz
          basic_ptr param_ptr{};
          basic value{};
          std::function<basic()> gen{};
-         void apply()
-         {
-            std::visit([&](auto&& p) { *p = *std::get_if<std::remove_pointer_t<std::decay_t<decltype(p)>>>(&value); },
-                       param_ptr);
-         }
+         [[nodiscard]] error_code apply() { return assign_param(param_ptr, value); }
       };
 
       template <class State>
@@ -279,8 +312,10 @@ namespace glz
          size_t index = 0;
 
          std::vector<std::vector<random_param>> params_per_state{};
+         error_ctx error{}; //!< Set if the design is invalid, in which case generate() returns this error
 
-         random_doe(State _state, const design& design) : state(std::move(_state))
+         random_doe(State _state, const design& design)
+            : state(std::move(_state)), seed(design.seed), random_samples(design.random_samples)
          {
             overwrite(state, design.overwrite);
 
@@ -288,41 +323,54 @@ namespace glz
             resample_indices.resize(random_samples);
             std::iota(std::begin(resample_indices), std::end(resample_indices), 0);
 
-            params_per_state.resize(random_samples);
-            const size_t dim = design.params.size();
-
-            if (params_per_state.size() > 0) {
-               auto& params = params_per_state.front();
-               params.resize(dim);
-               for (std::size_t i = 0; i < dim; i++) {
-                  // TODO: Fix this. It is unsafe to dereference this but we cant return an error code.
-                  params[i] = *param_from_dist(design.params[i]);
+            std::vector<random_param> params{};
+            for (auto& param : design.params) {
+               auto pe = param_from_dist(param);
+               if (!pe) {
+                  error = pe.error();
+                  params_per_state.resize(1); // so that iterating over the study reports the error
+                  resample_indices.assign(1, 0);
+                  return;
                }
+               params.emplace_back(std::move(*pe));
             }
+            params_per_state.assign(random_samples, params);
 
             resample(1.0);
          }
 
          bool done() const { return index >= params_per_state.size(); }
 
-         const State& generate(const size_t i)
+         [[nodiscard]] expected<State, error_code> generate(const size_t i)
          {
+            if (error) {
+               return unexpected(error.ec);
+            }
+
+            if (i >= params_per_state.size()) {
+               return unexpected(error_code::array_element_not_found);
+            }
+
             auto& params = params_per_state[i];
             for (auto& param : params) {
-               param.apply();
+               if (const auto ec = param.apply(); bool(ec)) {
+                  return unexpected(ec);
+               }
             }
 
             return state;
          }
 
-         const State& generate() { return generate(index++); }
+         [[nodiscard]] expected<State, error_code> generate() { return generate(index++); }
 
          void reset() { index = 0; }
 
          std::size_t size() { return params_per_state.size(); }
 
+         // Draws new values for a ratio of the runs, from 0 to 1
          void resample(double ratio)
          {
+            ratio = std::clamp(ratio, 0.0, 1.0);
             std::shuffle(std::begin(resample_indices), std::end(resample_indices), engine);
             std::size_t to_resample = static_cast<std::size_t>(std::ceil(ratio * params_per_state.size()));
 
@@ -334,6 +382,36 @@ namespace glz
             }
 
             reset();
+         }
+
+         // Draws evenly from start to stop. For a bool or an integer these are the whole numbers in the range,
+         // including both ends. Returns false if there are none.
+         [[nodiscard]] bool draw_uniformly(random_param& param, double start, double stop)
+         {
+            if (start > stop) {
+               std::swap(start, stop);
+            }
+
+            const bool is_integral =
+               std::visit([](auto&& ptr) { return std::integral<std::remove_pointer_t<std::decay_t<decltype(ptr)>>>; },
+                          param.param_ptr);
+            if (!is_integral) {
+               param.gen = [this, dist = std::uniform_real_distribution<double>(start, stop)]() mutable {
+                  return dist(this->engine);
+               };
+               return true;
+            }
+
+            start = std::ceil(start);
+            stop = std::floor(stop);
+            if (start > stop) {
+               return false;
+            }
+            // Rounding can make the distribution return its upper bound, hence the min
+            param.gen = [this, stop, dist = std::uniform_real_distribution<double>(start, stop + 1.0)]() mutable {
+               return (std::min)(std::floor(dist(this->engine)), stop);
+            };
+            return true;
          }
 
          expected<random_param, error_ctx> param_from_dist(const param& dist)
@@ -370,11 +448,17 @@ namespace glz
                   [&](auto&& param_ptr) {
                      for (auto&& json : dist.range) {
                         auto elem = *param_ptr;
-                        read_json(elem, json.str);
+                        pe = read_json(elem, json.str);
+                        if (pe) {
+                           return;
+                        }
                         elements.emplace_back(elem);
                      }
                   },
                   result.param_ptr);
+               if (pe) {
+                  return unexpected(pe);
+               }
                result.gen = [this, dist = std::uniform_int_distribution<std::size_t>(0, dist.range.size() - 1),
                              elements = std::move(elements)]() mutable {
                   std::size_t element_index = dist(this->engine);
@@ -397,13 +481,9 @@ namespace glz
                   return unexpected(ec);
                }
 
-               if (start > stop) {
-                  std::swap(start, stop);
+               if (!draw_uniformly(result, start, stop)) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
                }
-
-               result.gen = [this, dist = std::uniform_real_distribution<double>(start, stop)]() mutable {
-                  return dist(this->engine);
-               };
             }
             else if (dist.distribution == "uniform") {
                if (dist.range.size() != 2) {
@@ -421,13 +501,9 @@ namespace glz
                   return unexpected(ec);
                }
 
-               if (start > stop) {
-                  std::swap(start, stop);
+               if (!draw_uniformly(result, start, stop)) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
                }
-
-               result.gen = [this, dist = std::uniform_real_distribution<double>(start, stop)]() mutable {
-                  return dist(this->engine);
-               };
             }
             else if (dist.distribution == "normal") {
                if (dist.range.size() != 2) {
@@ -444,6 +520,9 @@ namespace glz
                if (auto ec = read_json(std_dev, dist.range[1].str)) {
                   return unexpected(ec);
                }
+               if (!(std_dev > 0.0)) {
+                  return unexpected(error_ctx{0, error_code::invalid_distribution_elements});
+               }
 
                result.gen = [this, dist = std::normal_distribution<double>(mean, std_dev)]() mutable {
                   return dist(this->engine);
@@ -452,6 +531,8 @@ namespace glz
             else {
                return unexpected(error_ctx{0, error_code::unknown_distribution});
             }
+
+            return result;
          }
       };
    }
