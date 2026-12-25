@@ -462,6 +462,26 @@ suite etf_tests = [] {
       expect(not ec) << glz::format_error(ec, "can't read binary");
       expect(0x100 == bin.size());
    };
+
+   "read signed into unsigned"_test = [] {
+      std::vector<std::uint8_t> buff;
+      auto ec = glz::write_term(-5, buff);
+      expect(not ec) << glz::format_error(ec, "can't write");
+
+      std::uint32_t u;
+      ec = glz::read_term(u, buff);
+      expect(ec) << glz::format_error(ec, "has to be error");
+   };
+
+   "read unsigned into signed"_test = [] {
+      std::vector<std::uint8_t> buff;
+      auto ec = glz::write_term((std::numeric_limits<std::uint32_t>::max)(), buff);
+      expect(not ec) << glz::format_error(ec, "can't write");
+
+      std::int32_t u;
+      ec = glz::read_term(u, buff);
+      expect(ec) << glz::format_error(ec, "has to be error");
+   };
 };
 
 struct eetf_escape_opts : glz::eetf::eetf_opts

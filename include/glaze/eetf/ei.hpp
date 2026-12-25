@@ -1,12 +1,10 @@
 #pragma once
 
-#include <cstdlib>
-#include <cstring>
+#include <ranges>
 
 #include <glaze/concepts/container_concepts.hpp>
 #include <glaze/core/common.hpp>
 #include <glaze/core/context.hpp>
-#include <ranges>
 
 #include "defs.hpp"
 #include "types.hpp"
@@ -57,19 +55,6 @@ namespace glz
 
       using lereader = reader<LittleEndian>;
       using bereader = reader<BigEndian>;
-
-      template <class F, is_context Ctx, class It0, class It1>
-      GLZ_ALWAYS_INLINE void decode_impl(F&& func, Ctx&& ctx, It0&& it, It1&& end)
-      {
-         int index{};
-         if (func(reinterpret_cast<const char*>(it), &index) < 0) [[unlikely]] {
-            ctx.error = error_code::parse_number_failure;
-            return;
-         }
-
-         if (check_invalid_offset(ctx, it, end, index)) return;
-         std::advance(it, index);
-      }
 
       template <output_buffer B, class IX>
       [[nodiscard]] GLZ_ALWAYS_INLINE std::size_t resize_buffer(B&& b, IX&& ix, std::size_t index)
@@ -409,6 +394,40 @@ namespace glz
 
          return arity;
       }
+
+      // TODO make strict or loose casting through Opts
+      template <class D, class Src>
+      GLZ_ALWAYS_INLINE D cast_number(Src&& src, is_context auto&& ctx)
+      {
+         using S = std::remove_cvref_t<Src>;
+         if constexpr (std::is_same_v<S, D>) {
+            return src;
+         }
+         else if constexpr (std::is_signed_v<S> && std::is_unsigned_v<D>) {
+            if ((src < 0) || (static_cast<D>(src) > (std::numeric_limits<D>::max)())) {
+               ctx.error = error_code::parse_number_failure;
+               return {};
+            }
+            return static_cast<D>(src);
+         }
+         else if constexpr (std::is_unsigned_v<S> && std::is_signed_v<D>) {
+            if (static_cast<D>(src) > (std::numeric_limits<D>::max)()) {
+               ctx.error = error_code::parse_number_failure;
+               return {};
+            }
+            return static_cast<D>(src);
+         } else if constexpr (sizeof(S) > sizeof(D)) {
+            if ((src > (std::numeric_limits<D>::max)()) || (src < (std::numeric_limits<D>::min()))) {
+               ctx.error = error_code::parse_number_failure;
+               return {};
+            }
+            else {
+               return static_cast<D>(src);
+            }
+         }
+
+         return static_cast<D>(src);
+      }
    } // namespace detail
 
    template <class It0, class It1>
@@ -604,16 +623,10 @@ namespace glz
       }
 
       using V = std::remove_cvref_t<T>;
-
       if (type == eetf_tag::FLOAT) {
-         // legacy FLOAT_EXT: a 31-byte ASCII representation (OTP parses it
-         // with sscanf "%lf"; strtod reads the leading number the same way)
-         char ascii[32];
-         if (check_invalid_offset(ctx, it, end, 31)) return;
-         std::memcpy(ascii, it, 31);
-         ascii[31] = '\0';
-         std::advance(it, 31);
-         value = static_cast<V>(std::strtod(ascii, nullptr));
+         // legacy FLOAT_EXT: parsing error
+         // deprecated and not supported
+         ctx.error = error_code::elements_not_convertible_to_design;
          return;
       }
       else if (type == eetf_tag::FLOAT_NEW) {
@@ -624,7 +637,7 @@ namespace glz
          }
          double d;
          std::memcpy(&d, &v, sizeof(d));
-         value = static_cast<V>(d);
+         value = detail::cast_number<V>(d, ctx);
          return;
       }
       else if (type == eetf_tag::INTEGER) {
@@ -634,7 +647,7 @@ namespace glz
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-         value = static_cast<V>(v);
+         value = detail::cast_number<V>(v, ctx);
       }
       else if (type == eetf_tag::SMALL_INTEGER) {
          std::uint8_t v;
@@ -642,14 +655,12 @@ namespace glz
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-         value = static_cast<V>(v);
+         value = detail::cast_number<V>(v, ctx);
       }
       else if (type == eetf_tag::SMALL_BIG || type == eetf_tag::LARGE_BIG) {
          if constexpr (std::is_floating_point_v<V>) {
-            if (bool(ctx.error)) [[unlikely]] {
-               return;
-            }
-            value = static_cast<V>(detail::read_number<std::int64_t>(sz, ctx, it, end));
+            auto n = detail::read_number<std::int64_t>(sz, ctx, it, end);
+            value = detail::cast_number<V>(n, ctx);
          }
          else {
             if (sz > sizeof(V)) {
@@ -658,10 +669,12 @@ namespace glz
             }
 
             if constexpr (std::is_signed_v<V>) {
-               value = static_cast<V>(detail::read_number<std::int64_t>(sz, ctx, it, end));
+               auto n = detail::read_number<std::int64_t>(sz, ctx, it, end);
+               value = detail::cast_number<V>(n, ctx);;
             }
             else {
-               value = static_cast<V>(detail::read_number<std::uint64_t>(sz, ctx, it, end));
+               auto n = detail::read_number<std::uint64_t>(sz, ctx, it, end);
+               value = detail::cast_number<V>(n, ctx);;
             }
          }
       }
