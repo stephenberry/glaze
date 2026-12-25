@@ -436,6 +436,19 @@ suite etf_tests = [] {
       expect(std::get<0>(t) == "ato");
       expect(std::get<1>(t) == 7);
    };
+
+   "read-binary"_test = [] {
+      std::vector<std::uint8_t> term = {
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0x0, 0x0, 0x1, 0x0};
+
+      term.reserve(0x100);
+      for (int i = 0; i < 0x100; ++i) term.push_back(1);
+
+      std::vector<std::uint8_t> bin;
+      const auto ec = glz::read_term(bin, term);
+      expect(not ec) << glz::format_error(ec, "can't read binary");
+      expect(0x100 == bin.size());
+   };
 };
 
 struct eetf_escape_opts : glz::eetf::eetf_opts

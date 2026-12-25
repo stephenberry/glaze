@@ -362,7 +362,7 @@ namespace glz
       }
 
       template <int_t V, class It0, class It1>
-      V read_number(std::size_t sz, is_context auto&& ctx, It0&& it, It1&& end)
+      GLZ_ALWAYS_INLINE V read_number(std::size_t sz, is_context auto&& ctx, It0&& it, It1&& end)
       {
          std::int8_t sign{0};
          detail::lereader::read(sign, ctx, it, end, true);
@@ -394,6 +394,20 @@ namespace glz
          }
 
          return static_cast<V>(u);
+      }
+
+      GLZ_ALWAYS_INLINE std::size_t check_list_header(eetf_tag type, std::size_t arity, is_context auto&& ctx)
+      {
+         if (type == eetf_tag::NIL) {
+            return 0;
+         }
+
+         if (type != eetf_tag::LIST) {
+            ctx.error = error_code::syntax_error;
+            return 0;
+         }
+
+         return arity;
       }
    } // namespace detail
 
@@ -432,15 +446,17 @@ namespace glz
       }
 
       switch (type) {
+      case eetf_tag::SMALL_BIG:
+      case eetf_tag::LARGE_BIG:
+         sz += 1; // add sign
+         [[fallthrough]];
       case eetf_tag::SMALL_ATOM:
       case eetf_tag::SMALL_ATOM_UTF8:
       case eetf_tag::ATOM_UTF8:
       case eetf_tag::ATOM:
       case eetf_tag::STRING:
       case eetf_tag::BIT_BINARY:
-      case eetf_tag::BINARY:
-      case eetf_tag::SMALL_BIG:
-      case eetf_tag::LARGE_BIG: {
+      case eetf_tag::BINARY: {
          if (check_invalid_offset(ctx, it, end, sz)) return;
          std::advance(it, sz);
          break;
@@ -668,11 +684,22 @@ namespace glz
                          std::forward<It1>(end));
    }
 
-   template <class It0, class It1>
-   GLZ_ALWAYS_INLINE void decode_boolean(auto&& value, is_context auto&& ctx, It0&& it, It1&& end) noexcept
+   template <is_context Ctx, class It0, class It1>
+   GLZ_ALWAYS_INLINE void decode_boolean(auto&& value, Ctx&& ctx, It0&& it, It1&& end) noexcept
    {
+      std::size_t sz;
+      const auto type = get_type(sz, ctx, it, end, true);
+      if (bool(ctx.error)) [[unlikely]] {
+         return;
+      }
+
+      if (!eetf::is_atom(type)) [[unlikely]] {
+         ctx.error = error_code::elements_not_convertible_to_design;
+         return;
+      }
+
       std::array<char, 6> tmp{0, 0, 0, 0, 0, 0};
-      decode_token(tmp, ctx, it, end);
+      detail::copy_token(type, sz, tmp, std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
       if (bool(ctx.error)) {
          return;
       }
@@ -724,34 +751,18 @@ namespace glz
    template <is_context Ctx, class It0, class It1>
    GLZ_ALWAYS_INLINE std::size_t decode_list_header(Ctx&& ctx, It0&& it, It1&& end) noexcept
    {
-      std::size_t sz;
-      const auto type = get_type(sz, ctx, it, end, true);
+      std::size_t arity;
+      const auto type = get_type(arity, ctx, it, end, true);
       if (bool(ctx.error)) [[unlikely]] {
          return 0;
       }
 
-      if (type == eetf_tag::NIL) {
-         return 0;
-      }
-
-      if (type != eetf_tag::LIST) {
-         ctx.error = error_code::syntax_error;
-         return 0;
-      }
-
-      return sz;
+      return detail::check_list_header(type, arity, ctx);
    }
 
    template <auto Opts, class T>
-   GLZ_ALWAYS_INLINE void decode_list(T&& value, is_context auto&& ctx, auto&& it, auto&& end)
+   GLZ_ALWAYS_INLINE void decode_list(std::size_t arity, T&& value, is_context auto&& ctx, auto&& it, auto&& end)
    {
-      using V = range_value_t<std::decay_t<T>>;
-
-      auto arity = decode_list_header(ctx, it, end);
-      if (bool(ctx.error)) {
-         return;
-      }
-
       if constexpr (resizable<T>) {
          value.resize(arity);
          if constexpr (check_shrink_to_fit(Opts) && has_shrink_to_fit<T>) {
@@ -759,12 +770,13 @@ namespace glz
          }
       }
       else {
-         if (static_cast<std::size_t>(arity) > value.size()) {
+         if (arity > value.size()) {
             ctx.error = error_code::syntax_error;
             return;
          }
       }
 
+      using V = range_value_t<std::decay_t<T>>;
       for (std::size_t idx = 0; idx < arity; idx++) {
          V v;
          from<EETF, V>::template op<Opts>(v, ctx, it, end);
@@ -792,19 +804,19 @@ namespace glz
    GLZ_ALWAYS_INLINE void decode_sequence(T&& value, Ctx&& ctx, It0&& it, It1&& end)
    {
       std::size_t sz{};
-      const auto type = get_type(sz, ctx, it, end);
+      const auto type = get_type(sz, ctx, it, end, true);
       if (bool(ctx.error)) [[unlikely]] {
          return;
       }
 
       if (eetf::is_binary(type)) {
-         decode_binary<Opts>(std::forward<T>(value), static_cast<std::size_t>(sz), std::forward<Ctx>(ctx),
+         decode_binary<Opts>(std::forward<T>(value), sz, std::forward<Ctx>(ctx),
                              std::forward<It0>(it), std::forward<It1>(end));
       }
       else if (eetf::is_list(type)) {
          if (eetf::is_string(type)) {
             std::string buff;
-            decode_token(buff, std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
+            detail::copy_token(type, sz, buff, std::forward<Ctx>(ctx), std::forward<It0>(it), std::forward<It1>(end));
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
@@ -815,7 +827,7 @@ namespace glz
                }
             }
             else {
-               if (static_cast<std::size_t>(sz) > value.size()) {
+               if (sz > value.size()) {
                   ctx.error = error_code::syntax_error;
                   return;
                }
@@ -823,7 +835,11 @@ namespace glz
             std::copy(buff.begin(), buff.end(), value.begin());
          }
          else {
-            decode_list<Opts>(std::forward<T>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
+            sz = detail::check_list_header(type, sz, ctx);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+            decode_list<Opts>(sz, std::forward<T>(value), std::forward<Ctx>(ctx), std::forward<It0>(it),
                               std::forward<It1>(end));
          }
       }
@@ -889,8 +905,9 @@ namespace glz
    {
       using V = std::remove_cvref_t<T>;
       if constexpr (std::floating_point<V>) {
+         double v = static_cast<double>(value);
          detail::write_unit(eetf_tag::FLOAT_NEW, std::forward<Args>(args)...);
-         detail::write_unit<detail::BigEndian>(value, std::forward<Args>(args)...);
+         detail::write_unit<detail::BigEndian>(v, std::forward<Args>(args)...);
       }
       else {
          detail::write_integer(value, std::forward<Args>(args)...);
