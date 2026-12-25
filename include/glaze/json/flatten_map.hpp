@@ -26,11 +26,7 @@ namespace glz
    template <auto MemPtr>
    constexpr auto flatten_map_impl() noexcept
    {
-      return [](auto&& value) {
-         using Value = std::decay_t<decltype(value)>;
-         using Member = std::decay_t<member_t<Value, decltype(MemPtr)>>;
-         return flatten_map_wrapper<Member>{get_member(value, MemPtr)};
-      };
+      return [](auto&& value) { return wrap_member(get_member(value, MemPtr), bind_wrapper<flatten_map_wrapper>{}); };
    }
 
    template <auto MemPtr>

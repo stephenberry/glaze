@@ -96,19 +96,19 @@ namespace glz
    template <auto MemPtr>
    inline constexpr decltype(auto) write_float32_t_impl() noexcept
    {
-      return [](auto&& val) { return write_float32_t<std::remove_reference_t<decltype(val.*MemPtr)>>{val.*MemPtr}; };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_wrapper<write_float32_t>{}); };
    }
 
    template <auto MemPtr>
    inline constexpr decltype(auto) write_float64_impl() noexcept
    {
-      return [](auto&& val) { return write_float64_t<std::remove_reference_t<decltype(val.*MemPtr)>>{val.*MemPtr}; };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_wrapper<write_float64_t>{}); };
    }
 
    template <auto MemPtr>
    inline constexpr decltype(auto) write_float_full_impl() noexcept
    {
-      return [](auto&& val) { return write_float_full_t<std::remove_reference_t<decltype(val.*MemPtr)>>{val.*MemPtr}; };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_wrapper<write_float_full_t>{}); };
    }
 
    template <auto MemPtr>

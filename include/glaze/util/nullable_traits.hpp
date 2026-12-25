@@ -13,12 +13,16 @@ namespace glz
 {
    // Emplace a default-constructed value into a nullable type so the inner value can be parsed into.
    // Handles std::optional, std::unique_ptr, std::shared_ptr, raw pointers (when Opts/ctx permit
-   // allocation), and any other nullable_like type exposing emplace() or a glz::meta constructor.
+   // allocation), a nullable_view of any of these, and any other nullable_like type exposing emplace() or a
+   // glz::meta constructor.
    // Returns true on success; on failure, sets ctx.error = invalid_nullable_read and returns false.
    template <auto Opts, nullable_like T>
    inline bool nullable_emplace(T& nullable, auto& ctx)
    {
-      if constexpr (optional_like<T>) {
+      if constexpr (is_specialization_v<T, nullable_view>) {
+         return nullable_emplace<Opts>(nullable.val, ctx);
+      }
+      else if constexpr (optional_like<T>) {
          nullable.emplace();
          return true;
       }

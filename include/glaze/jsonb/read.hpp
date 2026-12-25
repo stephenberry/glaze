@@ -823,7 +823,7 @@ namespace glz
    struct from<JSONB, T> final
    {
       template <auto Opts>
-      static void op(auto& value, is_context auto& ctx, auto& it, auto end)
+      static void op(auto&& value, is_context auto& ctx, auto& it, auto end)
       {
          if (it >= end) [[unlikely]] {
             ctx.error = error_code::unexpected_end;

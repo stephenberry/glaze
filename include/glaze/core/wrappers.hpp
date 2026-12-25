@@ -5,6 +5,7 @@
 
 #include <type_traits>
 
+#include "glaze/core/common.hpp"
 #include "glaze/core/opts.hpp"
 
 namespace glz
@@ -107,7 +108,7 @@ namespace glz
    template <auto MemPtr>
    inline constexpr decltype(auto) escape_bytes_impl() noexcept
    {
-      return [](auto&& val) { return escape_bytes_t<std::remove_reference_t<decltype(val.*MemPtr)>>{val.*MemPtr}; };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_wrapper<escape_bytes_t>{}); };
    }
 
    // Treat char arrays as byte sequences to be fully escaped
@@ -127,13 +128,20 @@ namespace glz
       T& val;
    };
 
+   template <size_t MaxLen>
+   struct bind_max_length
+   {
+      template <class T>
+      constexpr auto operator()(T& val) const
+      {
+         return max_length_t<T, MaxLen>{val};
+      }
+   };
+
    template <auto MemPtr, size_t MaxLen>
    inline constexpr decltype(auto) max_length_impl() noexcept
    {
-      return [](auto&& val) {
-         using V = std::remove_reference_t<decltype(val.*MemPtr)>;
-         return max_length_t<V, MaxLen>{val.*MemPtr};
-      };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_max_length<MaxLen>{}); };
    }
 
    // Limit string length or array size when reading from binary formats
