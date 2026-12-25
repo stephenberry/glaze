@@ -3,30 +3,16 @@ cmake_minimum_required(VERSION 3.31)
 project(glaze_windows_header_compatibility LANGUAGES CXX)
 
 set(GLAZE_SOURCE_DIR "" CACHE PATH "Glaze source directory")
-set(ERLANG_OTP_DIR "" CACHE PATH "Erlang/OTP installation directory")
 
 if(NOT GLAZE_SOURCE_DIR)
   message(FATAL_ERROR "GLAZE_SOURCE_DIR is required")
 endif()
 
-if(NOT ERLANG_OTP_DIR)
-  message(FATAL_ERROR "ERLANG_OTP_DIR is required")
-endif()
-
 get_filename_component(GLAZE_SOURCE_DIR "${GLAZE_SOURCE_DIR}" ABSOLUTE)
-get_filename_component(ERLANG_OTP_DIR "${ERLANG_OTP_DIR}" ABSOLUTE)
 
 if(NOT EXISTS "${GLAZE_SOURCE_DIR}/CMakeLists.txt")
   message(FATAL_ERROR "GLAZE_SOURCE_DIR must point to the Glaze source tree")
 endif()
-
-set(ERLANG_EI_INCLUDE_DIR "${ERLANG_OTP_DIR}/usr/include")
-
-if(NOT EXISTS "${ERLANG_EI_INCLUDE_DIR}/ei.h")
-  message(FATAL_ERROR "ei.h was not found at ${ERLANG_EI_INCLUDE_DIR}")
-endif()
-
-message(STATUS "Using Erlang ei include directory: ${ERLANG_EI_INCLUDE_DIR}")
 
 add_subdirectory("${GLAZE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/glaze")
 
@@ -216,10 +202,11 @@ write_header_test_source("${source_path}" FALSE Eigen/Dense ${glaze_windows_head
 # Generate the test source for Asio and Winsock2-dependent headers with #define WIN32_LEAN_AND_MEAN
 write_header_test_source("${lean_source_path}" TRUE asio.hpp ${glaze_windows_lean_headers})
 
+# GLZ_ENABLE_EETF is kept on purpose: the EETF headers are compiled here too,
+# without any Erlang dependency of their own.
 add_library(${PROJECT_NAME} OBJECT "${source_path}" "${lean_source_path}")
 target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_23)
 target_compile_definitions(${PROJECT_NAME} PRIVATE GLZ_ENABLE_EETF ASIO_STANDALONE)
-target_include_directories(${PROJECT_NAME} PRIVATE "${ERLANG_EI_INCLUDE_DIR}")
 
 find_package(Eigen3 CONFIG REQUIRED)
 find_package(asio CONFIG REQUIRED)

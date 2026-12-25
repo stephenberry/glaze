@@ -129,6 +129,9 @@ if(glaze_BUILD_NETWORKING_TESTS)
     add_subdirectory(networking_tests)
 endif()
 
+# The glaze library itself has no Erlang dependency: the EETF headers are
+# self-contained. eetf_test pulls Erlang in transitively through the erlis
+# target, which runs find_package(Erlang) with its own FindErlang module.
 if(glaze_EETF_FORMAT)
     add_subdirectory(eetf_test)
 endif(glaze_EETF_FORMAT)
@@ -169,8 +172,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
     "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
     "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}"
     "-DBUILD_TESTING=ON"
-    "$<$<BOOL:${glaze_EETF_FORMAT}>:-Dglaze_EETF_FORMAT=ON>"
-    "$<$<BOOL:${glaze_EETF_FORMAT}>:-DEXTERNAL_MODULE_PATH=${PROJECT_SOURCE_DIR}/cmake>"
     --test-command "${CMAKE_CTEST_COMMAND}" --verbose --output-on-failure # inner ctest command
     )
 

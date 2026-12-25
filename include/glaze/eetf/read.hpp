@@ -1,13 +1,13 @@
 #pragma once
 
+#include "ei.hpp"
+#include "opts.hpp"
+#include "types.hpp"
+
 #include <glaze/core/chrono.hpp>
 #include <glaze/core/context.hpp>
 #include <glaze/core/read.hpp>
 #include <glaze/core/reflect.hpp>
-
-#include "defs.hpp"
-#include "ei.hpp"
-#include "opts.hpp"
 
 namespace glz
 {
@@ -19,65 +19,56 @@ namespace glz
         public:
          template <typename F>
          field_iterator(F&& header_parser, Ctx&& ctx, It0&& it, It1&& end)
+         : arity(header_parser(ctx, it, end))
          {
-            term_header = header_parser(ctx, it);
-            if (bool(ctx.error)) [[unlikely]] {
-               return;
-            }
-
-            if (check_invalid_offset(ctx, it, end, term_header.second)) return;
-            std::advance(it, term_header.second);
          }
 
-         field_iterator(error_code ec, Ctx&& ctx) : term_header{-1ull, -1ull} { ctx.error = ec; }
+         field_iterator(error_code ec, Ctx&& ctx) : arity{-1ull} { ctx.error = ec; }
 
          template <auto Opts>
          bool next(Ctx&& ctx, It0&& it, It1&& end)
          {
-            if (term_header.first == 0) {
+            if (arity == 0) {
                return false;
             }
 
             if constexpr (Opts.layout == glz::eetf::proplist_layout) {
-               const auto header = decode_tuple_header(ctx, it);
+               const auto a = decode_tuple_header(ctx, it, end);
                if (bool(ctx.error)) [[unlikely]] {
                   return false;
                }
 
-               if (header.first != 2) [[unlikely]] {
+               if (a != 2) [[unlikely]] {
                   ctx.error = error_code::syntax_error;
                   return false;
                }
-
-               if (check_invalid_offset(ctx, it, end, header.second)) return false;
-
-               std::advance(it, header.second);
             }
 
-            term_header.first -= 1;
+            arity -= 1;
             return true;
          }
 
-         bool empty() const { return term_header.first == 0; }
+         bool empty() const { return arity == 0; }
 
         private:
-         header_pair term_header;
+         std::size_t arity;
       };
 
       template <auto Opts, is_context Ctx, class It0, class It1>
       static auto make_term_iterator(Ctx&& ctx, It0&& it, It1&& end)
       {
          using fi = field_iterator<Ctx, It0, It1>;
-         const auto tag = get_type(ctx, it);
+         std::size_t sz;
+         const auto tag = get_type(sz, ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return fi(ctx.error, ctx);
          }
 
          if (eetf::is_map(tag) && Opts.layout == glz::eetf::map_layout) {
-            return fi(decode_map_header<Ctx, It0>, ctx, it, end);
+            return fi(decode_map_header<Ctx, It0, It1>, ctx, it, end);
          }
          else if (eetf::is_list(tag) && Opts.layout == glz::eetf::proplist_layout) {
-            return fi(decode_list_header<Ctx, It0>, ctx, it, end);
+            return fi(decode_list_header<Ctx, It0, It1>, ctx, it, end);
          }
 
          return fi(error_code::invalid_header, ctx);
@@ -101,10 +92,7 @@ namespace glz
          requires(not check_no_header(Opts))
       GLZ_ALWAYS_INLINE static void op(T&& value, Ctx&& ctx, It0&& it, It1&& end) noexcept
       {
-         const auto version = decode_version(ctx, it);
-         // This version number is not in public headers - use as magic number
-         if (version != eetf_magic_version) {
-            ctx.error = error_code::version_mismatch;
+         if (!decode_version(ctx, it, end)) {
             return;
          }
 
@@ -114,7 +102,7 @@ namespace glz
          }
 
          parse<Opts.format>::template op<no_header_on<Opts>()>(std::forward<T>(value), std::forward<Ctx>(ctx),
-                                                               std::forward<It0>(it), end);
+                                                               std::forward<It0>(it), std::forward<It1>(end));
       }
 
       template <auto Opts, class T, is_context Ctx, class It0, class It1>
@@ -136,16 +124,15 @@ namespace glz
          }
          else {
             from<EETF, std::remove_cvref_t<T>>::template op<Opts>(std::forward<T>(value), std::forward<Ctx>(ctx),
-                                                                  std::forward<It0>(it), end);
+                                                                  std::forward<It0>(it), std::forward<It1>(end));
          }
       }
    };
 
    // Recursion depth: a nested EETF term costs a handful of bytes, so input alone can drive the
    // readers arbitrarily deep and overflow the stack. Every container reader below takes one level
-   // with glz::depth_guard, bounding the descent at max_recursive_depth_limit. Note that skipping is
-   // delegated to ei_skip_term, whose own recursion happens inside erl_interface and cannot be
-   // bounded from here.
+   // with glz::depth_guard, bounding the descent at max_recursive_depth_limit. (skip_term, used
+   // for unknown keys and const targets, recurses once per nesting level and is not bounded this way.)
    template <readable_array_t T>
    struct from<EETF, T> final
    {
@@ -258,14 +245,10 @@ namespace glz
             return;
          }
 
-         auto [fields_count, index] = decode_tuple_header(ctx, it);
+         const auto fields_count = decode_tuple_header(ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-
-         if (check_invalid_offset(ctx, it, end, index)) return;
-
-         it += index;
 
          using V = std::decay_t<T>;
          constexpr auto N = glz::tuple_size_v<V>;

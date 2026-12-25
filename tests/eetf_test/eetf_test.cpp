@@ -5,17 +5,24 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <format>
+#include <limits>
 #include <map>
 #include <string>
+#include <tuple>
 #include <variant>
+
+#include <ei.h>
 
 #include "glaze/eetf/eetf_to_json.hpp"
 #include "glaze/eetf/read.hpp"
 #include "glaze/eetf/wrappers.hpp"
 #include "glaze/eetf/write.hpp"
+#include "glaze/eetf/tags.hpp"
 #include "glaze/json/read.hpp"
 #include "glaze/trace/trace.hpp"
+#include "erlis/erlis.h"
 #include "scratch_directory.hpp"
 #include "ut/ut.hpp"
 
@@ -31,6 +38,38 @@ glz::trace trace{};
 const glz_test::scratch_directory scratch{"eetf_test"};
 
 suite start_trace = [] { trace.begin("eetf_test", "Full test suite duration."); };
+
+suite erlang_protocol = [] {
+   "erlang writes protocol version 131"_test = [] {
+      // The protocol version is the very first byte of every term, and this library supports
+      // only 131 (glz::eetf_magic_version). This suite is declared before every other
+      // real-Erlang test on purpose: if the version Erlang writes no longer matches, that is
+      // the one thing to report, and nothing after it can pass.
+      const auto res = erlis::try_binary_terms({"0"});
+      expect(res.ok) << "erl unavailable: " << res.error;
+      if (!res.ok) {
+         return;
+      }
+      expect(res.terms.size() == 1 && !res.terms[0].empty()) << "erl produced no term";
+      if (res.terms.size() != 1 || res.terms[0].empty()) {
+         return;
+      }
+
+      const auto version = static_cast<unsigned>(res.terms[0].front());
+      expect(version == glz::eetf_magic_version)
+         << std::format("Erlang writes protocol version {} - this library supports only {}", version,
+                        glz::eetf_magic_version);
+      if (version != glz::eetf_magic_version) {
+         std::cerr << std::format(
+            "FATAL: the Erlang external term format protocol version is now {}, but this library "
+            "supports only {}.\n"
+            "The protocol changed - every other EETF test would fail for that reason alone, so "
+            "the run stops here.\n",
+            version, glz::eetf_magic_version);
+         std::exit(1);
+      }
+   };
+};
 
 /*
 T = #{a => atom_term, arr => [9,8,7], d => 3.1415926, hello => "Hello Erlang Term", i => 1}.
@@ -63,6 +102,7 @@ struct my_struct
    std::string hello = "Hello World";
    glz::eetf::atom a = "elang_atom_field"_atom;
    std::array<uint64_t, 3> arr = {1, 2, 3};
+   bool b = false;
 };
 
 struct my_struct_meta
@@ -200,7 +240,7 @@ suite etf_tests = [] {
 
    "write_term"_test = [] {
       trace.begin("write_term");
-      my_struct sw{.i = 123, .d = 2.71827, .hello = "Hello write", .a = "qwe"_atom, .arr = {45, 67, 89}};
+      my_struct sw{.i = 123, .d = 2.71827, .hello = "Hello write", .a = "qwe"_atom, .arr = {45, 67, 89}, .b = true};
       std::vector<std::uint8_t> buff;
       auto ec = glz::write_term(sw, buff);
       trace.end("write_term");
@@ -216,6 +256,7 @@ suite etf_tests = [] {
       expect(s.i == 123);
       expect(s.arr == decltype(s.arr){45, 67, 89});
       expect(s.hello == "Hello write");
+      expect(s.b == true);
    };
 
    "write_term_meta"_test = [] {
@@ -239,7 +280,7 @@ suite etf_tests = [] {
 
    "write_proplist_term"_test = [] {
       trace.begin("write_term");
-      my_struct sw{.i = 123, .d = 2.71827, .hello = "Hello write", .a = "qwe"_atom, .arr = {45, 67, 89}};
+      my_struct sw{.i = 123, .d = 2.71827, .hello = "Hello write", .a = "qwe"_atom, .arr = {45, 67, 89}, .b = true};
       std::vector<std::uint8_t> buff;
       auto ec = glz::write_term<glz::eetf::proplist_layout>(sw, buff);
       trace.end("write_term");
@@ -255,6 +296,7 @@ suite etf_tests = [] {
       expect(s.i == 123);
       expect(s.arr == decltype(s.arr){45, 67, 89});
       expect(s.hello == "Hello write");
+      expect(s.b == true);
    };
 
    "write_proplist_term_meta"_test = [] {
@@ -276,6 +318,19 @@ suite etf_tests = [] {
       expect(s.hello == "Hello write meta");
    };
 
+   "write_empty_proplist"_test = [] {
+      struct p {
+         std::map<std::string, int> empty;
+         int last;
+      } empty;
+      std::vector<std::uint8_t> buff;
+      auto ec = glz::write_term<glz::eetf::proplist_layout>(empty, buff);
+      expect(not ec) << glz::format_error(ec, "can't write");
+
+      ec = glz::read_term<glz::eetf::proplist_layout>(empty, buff);
+      expect(not ec) << glz::format_error(ec, "can't read");
+   };
+
    "read_write_string_as_atom"_test = [] {
       trace.begin("read_write_string_as_atom");
       atom_rw s{}, r{};
@@ -289,6 +344,34 @@ suite etf_tests = [] {
       expect(r.a == "qwe");
 
       trace.end("read_write_string_as_atom");
+   };
+
+   "write_read_long_string"_test = [] {
+      trace.begin("write_read_long_string");
+
+      // 66000 elements (more than uint16)
+      constexpr std::size_t items = 66000;
+
+      std::vector<int> term_src;
+      term_src.reserve(items);
+      for (auto i = items; i != 0; --i) {
+         term_src.push_back('0');
+      }
+
+      std::vector<std::uint8_t> out;
+      expect(not glz::write_term(term_src, out)) << "can't write";
+
+      std::string term_dst;
+      expect(not glz::read_term(term_dst, out)) << "can't read";
+      expect(std::equal(term_dst.begin(), term_dst.end(), term_src.begin(), term_src.end())) << "terms mismatch";
+
+      term_src.push_back(0xFFFF);
+      expect(not glz::write_term(term_src, out)) << "can't write";
+      const auto res = glz::read_term(term_dst, out);
+      expect(!!res);
+      expect(res.ec == glz::error_code::parse_error);
+
+      trace.end("write_read_long_string");
    };
 
    "roundtrip_map_as_proplist"_test = [] {
@@ -327,7 +410,7 @@ suite etf_tests = [] {
       // ERL_STRING_EXT "abc" with the buffer ending one byte early, inside a larger allocation the
       // way a frame cut out of a receive buffer would be. decode_token fails on it, and its scratch
       // string is then one byte longer than the sequence it would be copied into.
-      const std::array<char, 7> storage{char(glz::eetf_magic_version), char(ERL_STRING_EXT), 0, 3, 'a', 'b', 'c'};
+      const std::array<char, 7> storage{char(glz::eetf_magic_version), uint8_t(glz::eetf_tag::STRING), 0, 3, 'a', 'b', 'c'};
       const std::string_view truncated{storage.data(), storage.size() - 1};
 
       // Under AddressSanitizer the overrun shows as a heap-buffer-overflow WRITE.
@@ -341,6 +424,63 @@ suite etf_tests = [] {
       } fixed{};
       expect(glz::read_term(fixed.bytes, truncated).ec == glz::error_code::unexpected_end);
       expect(fixed.next == 0x55) << "the read wrote past the end of the array";
+   };
+
+   "non-numeric term into an integer is a controlled error"_test = [] {
+      // decode_number must reject a non-numeric term rather than silently leaving the value
+      // untouched and reporting success
+      const std::array<std::uint8_t, 7> buffer{uint8_t(glz::eetf_magic_version),
+                                               uint8_t(glz::eetf_tag::SMALL_ATOM_UTF8), 4,
+                                               't', 'r', 'u', 'e'};
+      int v = 41;
+      const auto ec = glz::read_term(v, buffer);
+      expect(ec.ec == glz::error_code::elements_not_convertible_to_design);
+      expect(v == 41);
+   };
+
+   "tuple term into a std::tuple"_test = [] {
+      const std::array<std::uint8_t, 10> buffer{uint8_t(glz::eetf_magic_version),
+                                                uint8_t(glz::eetf_tag::SMALL_TUPLE), 2,
+                                                uint8_t(glz::eetf_tag::SMALL_ATOM_UTF8), 3, 'a', 't', 'o',
+                                                uint8_t(glz::eetf_tag::SMALL_INTEGER), 7};
+      std::tuple<glz::eetf::atom, int> t{};
+      const auto ec = glz::read_term(t, buffer);
+      expect(not ec) << glz::format_error(ec, "can't read tuple");
+      expect(std::get<0>(t) == "ato");
+      expect(std::get<1>(t) == 7);
+   };
+
+   "read-binary"_test = [] {
+      std::vector<std::uint8_t> term = {
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0x0, 0x0, 0x1, 0x0};
+
+      term.reserve(0x100);
+      for (int i = 0; i < 0x100; ++i) term.push_back(1);
+
+      std::vector<std::uint8_t> bin;
+      const auto ec = glz::read_term(bin, term);
+      expect(not ec) << glz::format_error(ec, "can't read binary");
+      expect(0x100 == bin.size());
+   };
+
+   "read signed into unsigned"_test = [] {
+      std::vector<std::uint8_t> buff;
+      auto ec = glz::write_term(-5, buff);
+      expect(not ec) << glz::format_error(ec, "can't write");
+
+      std::uint32_t u;
+      ec = glz::read_term(u, buff);
+      expect(ec) << glz::format_error(ec, "has to be error");
+   };
+
+   "read unsigned into signed"_test = [] {
+      std::vector<std::uint8_t> buff;
+      auto ec = glz::write_term((std::numeric_limits<std::uint32_t>::max)(), buff);
+      expect(not ec) << glz::format_error(ec, "can't write");
+
+      std::int32_t u;
+      ec = glz::read_term(u, buff);
+      expect(ec) << glz::format_error(ec, "has to be error");
    };
 };
 
@@ -494,7 +634,7 @@ suite eetf_to_json_tests = [] {
    };
 
    "eetf_to_json small big integer"_test = [] {
-      const std::array<std::uint8_t, 5> buffer{uint8_t(glz::eetf_magic_version), uint8_t(ERL_SMALL_BIG_EXT), 1, 0, 42};
+      const std::array<std::uint8_t, 5> buffer{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::SMALL_BIG), 1, 0, 42};
 
       std::string json{};
       expect(!glz::eetf_to_json(buffer, json));
@@ -502,12 +642,12 @@ suite eetf_to_json_tests = [] {
    };
 
    "eetf_to_json truncated small big integer"_test = [] {
-      const std::array<std::uint8_t, 2> missing_size{uint8_t(glz::eetf_magic_version), uint8_t(ERL_SMALL_BIG_EXT)};
-      const std::array<std::uint8_t, 3> missing_sign{uint8_t(glz::eetf_magic_version), uint8_t(ERL_SMALL_BIG_EXT), 1};
-      const std::array<std::uint8_t, 4> missing_digits{uint8_t(glz::eetf_magic_version), uint8_t(ERL_SMALL_BIG_EXT), 8,
+      const std::array<std::uint8_t, 2> missing_size{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::SMALL_BIG)};
+      const std::array<std::uint8_t, 3> missing_sign{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::SMALL_BIG), 1};
+      const std::array<std::uint8_t, 4> missing_digits{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::SMALL_BIG), 8,
                                                        0};
       const std::array<std::uint8_t, 6> partial_digits{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_SMALL_BIG_EXT), 3, 0, 1, 2};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::SMALL_BIG), 3, 0, 1, 2};
 
       expect_unexpected_end(missing_size);
       expect_unexpected_end(missing_sign);
@@ -526,11 +666,11 @@ suite eetf_to_json_tests = [] {
    "eetf_to_json truncated map"_test = [] {
       // ERL_MAP_EXT declares arity 1 but the buffer ends before any key/value entry.
       const std::array<std::uint8_t, 6> missing_entries{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_MAP_EXT), 0, 0, 0, 1};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::MAP), 0, 0, 0, 1};
       // ERL_MAP_EXT arity 1 with a key tag (ERL_ATOM_EXT) as the final byte: the tag must be
       // classified without ei_get_type reading its 2-byte length header past the end.
       const std::array<std::uint8_t, 7> truncated_key{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_MAP_EXT), 0, 0, 0, 1, uint8_t(ERL_ATOM_EXT)};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::MAP), 0, 0, 0, 1, uint8_t(glz::eetf_tag::ATOM)};
 
       expect_unexpected_end(missing_entries);
       expect_unexpected_end(truncated_key);
@@ -539,21 +679,21 @@ suite eetf_to_json_tests = [] {
    "eetf_to_json list missing tail"_test = [] {
       // ERL_LIST_EXT, one element (small integer 5), but the ERL_NIL_EXT tail is missing.
       const std::array<std::uint8_t, 8> missing_tail{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_LIST_EXT), 0, 0, 0, 1, uint8_t(ERL_SMALL_INTEGER_EXT), 5};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::LIST), 0, 0, 0, 1, uint8_t(glz::eetf_tag::SMALL_INTEGER), 5};
       std::string json{};
       const auto ec = glz::eetf_to_json(missing_tail, json);
       expect(ec.ec == glz::error_code::unexpected_end);
 
       // The same list with the NIL tail present parses cleanly: the tail guard must not reject it.
       const std::array<std::uint8_t, 9> with_tail{uint8_t(glz::eetf_magic_version),
-                                                  uint8_t(ERL_LIST_EXT),
+                                                  uint8_t(glz::eetf_tag::LIST),
                                                   0,
                                                   0,
                                                   0,
                                                   1,
-                                                  uint8_t(ERL_SMALL_INTEGER_EXT),
+                                                  uint8_t(glz::eetf_tag::SMALL_INTEGER),
                                                   5,
-                                                  uint8_t(ERL_NIL_EXT)};
+                                                  uint8_t(glz::eetf_tag::NIL)};
       json.clear();
       expect(!glz::eetf_to_json(with_tail, json));
       expect(json == "[5]") << json;
@@ -564,14 +704,14 @@ suite eetf_to_json_tests = [] {
       // tail must be classified from its single tag byte without ei_get_type reading the 4-byte
       // length header past the end of the buffer.
       const std::array<std::uint8_t, 9> buffer{uint8_t(glz::eetf_magic_version),
-                                               uint8_t(ERL_LIST_EXT),
+                                               uint8_t(glz::eetf_tag::LIST),
                                                0,
                                                0,
                                                0,
                                                1,
-                                               uint8_t(ERL_SMALL_INTEGER_EXT),
+                                               uint8_t(glz::eetf_tag::SMALL_INTEGER),
                                                5,
-                                               uint8_t(ERL_MAP_EXT)};
+                                               uint8_t(glz::eetf_tag::MAP)};
       std::string json{};
       const auto ec = glz::eetf_to_json(buffer, json);
       expect(ec.ec == glz::error_code::array_element_not_found);
@@ -580,12 +720,12 @@ suite eetf_to_json_tests = [] {
    "eetf_to_json truncated scalar"_test = [] {
       // Numeric tags whose fixed payload is cut off after the tag: ei_decode_long/double must not
       // read it off the raw pointer before the bounds check.
-      const std::array<std::uint8_t, 2> small_int{uint8_t(glz::eetf_magic_version), uint8_t(ERL_SMALL_INTEGER_EXT)};
-      const std::array<std::uint8_t, 2> integer{uint8_t(glz::eetf_magic_version), uint8_t(ERL_INTEGER_EXT)};
-      const std::array<std::uint8_t, 4> integer_partial{uint8_t(glz::eetf_magic_version), uint8_t(ERL_INTEGER_EXT), 0,
+      const std::array<std::uint8_t, 2> small_int{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::SMALL_INTEGER)};
+      const std::array<std::uint8_t, 2> integer{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::INTEGER)};
+      const std::array<std::uint8_t, 4> integer_partial{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::INTEGER), 0,
                                                         0};
-      const std::array<std::uint8_t, 2> new_float{uint8_t(glz::eetf_magic_version), uint8_t(NEW_FLOAT_EXT)};
-      const std::array<std::uint8_t, 2> old_float{uint8_t(glz::eetf_magic_version), uint8_t(ERL_FLOAT_EXT)};
+      const std::array<std::uint8_t, 2> new_float{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::FLOAT_NEW)};
+      const std::array<std::uint8_t, 2> old_float{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::FLOAT)};
 
       expect_unexpected_end(small_int);
       expect_unexpected_end(integer);
@@ -597,11 +737,11 @@ suite eetf_to_json_tests = [] {
    "eetf_to_json truncated container header"_test = [] {
       // Container tags whose 1- or 4-byte arity is cut off after the tag: decode_*_header must not
       // read it off the raw pointer before the bounds check.
-      const std::array<std::uint8_t, 2> list{uint8_t(glz::eetf_magic_version), uint8_t(ERL_LIST_EXT)};
-      const std::array<std::uint8_t, 4> list_partial{uint8_t(glz::eetf_magic_version), uint8_t(ERL_LIST_EXT), 0, 0};
-      const std::array<std::uint8_t, 2> map{uint8_t(glz::eetf_magic_version), uint8_t(ERL_MAP_EXT)};
-      const std::array<std::uint8_t, 2> small_tuple{uint8_t(glz::eetf_magic_version), uint8_t(ERL_SMALL_TUPLE_EXT)};
-      const std::array<std::uint8_t, 2> large_tuple{uint8_t(glz::eetf_magic_version), uint8_t(ERL_LARGE_TUPLE_EXT)};
+      const std::array<std::uint8_t, 2> list{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::LIST)};
+      const std::array<std::uint8_t, 4> list_partial{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::LIST), 0, 0};
+      const std::array<std::uint8_t, 2> map{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::MAP)};
+      const std::array<std::uint8_t, 2> small_tuple{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::SMALL_TUPLE)};
+      const std::array<std::uint8_t, 2> large_tuple{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::LARGE_TUPLE)};
 
       expect_unexpected_end(list);
       expect_unexpected_end(list_partial);
@@ -614,12 +754,12 @@ suite eetf_to_json_tests = [] {
       // List header declares 2^32-1 elements but only one is present. The sequence loop must stop
       // on the first exhausted read rather than spinning through the declared arity.
       const std::array<std::uint8_t, 8> buffer{uint8_t(glz::eetf_magic_version),
-                                               uint8_t(ERL_LIST_EXT),
+                                               uint8_t(glz::eetf_tag::LIST),
                                                0xFF,
                                                0xFF,
                                                0xFF,
                                                0xFF,
-                                               uint8_t(ERL_SMALL_INTEGER_EXT),
+                                               uint8_t(glz::eetf_tag::SMALL_INTEGER),
                                                1};
       std::string json{};
       const auto ec = glz::eetf_to_json(buffer, json);
@@ -662,7 +802,7 @@ suite eetf_to_json_tests = [] {
 
    "eetf_to_json empty binary"_test = [] {
       const std::array<std::uint8_t, 6> buffer{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT), 0x0, 0x0, 0x0, 0x0};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0x0, 0x0, 0x0, 0x0};
 
       std::string json{};
       expect(!glz::eetf_to_json(buffer, json));
@@ -671,7 +811,7 @@ suite eetf_to_json_tests = [] {
 
    "eetf_to_json 1-byte binary"_test = [] {
       std::array<std::uint8_t, 7> buffer{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT), 0x0, 0x0, 0x0, 0x1, 0};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0x0, 0x0, 0x0, 0x1, 0};
 
       std::string json{};
       expect(!glz::eetf_to_json<glz::eetf::eetf_opts{.binary_as_base64 = true}>(buffer, json));
@@ -685,7 +825,7 @@ suite eetf_to_json_tests = [] {
    "eetf_to_json check big-endian size"_test = [] {
       // 0x03E8 == 1000, and the payload is 1000 zero bytes.
       constexpr std::array<std::uint8_t, 1006> buffer{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT), 0, 0, 0x03, 0xE8};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0, 0, 0x03, 0xE8};
 
       // A binary of NULs is the case the default exists for. Before, this converted "successfully"
       // to 1995 bytes of which 1993 were NUL: not JSON, and reported as a success.
@@ -704,11 +844,11 @@ suite eetf_to_json_tests = [] {
    };
 
    "eetf_to_json truncated binary"_test = [] {
-      constexpr std::array<std::uint8_t, 2> no_size{uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT)};
-      constexpr std::array<std::uint8_t, 3> truncated_size{uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT),
+      constexpr std::array<std::uint8_t, 2> no_size{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY)};
+      constexpr std::array<std::uint8_t, 3> truncated_size{uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY),
                                                            0x1};
       constexpr std::array<std::uint8_t, 6> truncated_body{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT), 0x0, 0x0, 0x0, 0x1};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0x0, 0x0, 0x0, 0x1};
 
       expect_unexpected_end(no_size);
       expect_unexpected_end(truncated_size);
@@ -717,18 +857,18 @@ suite eetf_to_json_tests = [] {
 
    "eetf_to_json binary key map"_test = [] {
       constexpr std::array<std::uint8_t, 18> buffer{uint8_t(glz::eetf_magic_version),
-                                                    uint8_t(ERL_MAP_EXT),
+                                                    uint8_t(glz::eetf_tag::MAP),
                                                     0,
                                                     0,
                                                     0,
                                                     1,
-                                                    uint8_t(ERL_BINARY_EXT),
+                                                    uint8_t(glz::eetf_tag::BINARY),
                                                     0,
                                                     0,
                                                     0,
                                                     1,
                                                     'a',
-                                                    uint8_t(ERL_BINARY_EXT),
+                                                    uint8_t(glz::eetf_tag::BINARY),
                                                     0,
                                                     0,
                                                     0,
@@ -742,18 +882,18 @@ suite eetf_to_json_tests = [] {
 
    "eetf_to_json binary key map explicit convert"_test = [] {
       constexpr std::array<std::uint8_t, 18> buffer{uint8_t(glz::eetf_magic_version),
-                                                    uint8_t(ERL_MAP_EXT),
+                                                    uint8_t(glz::eetf_tag::MAP),
                                                     0,
                                                     0,
                                                     0,
                                                     1,
-                                                    uint8_t(ERL_BINARY_EXT),
+                                                    uint8_t(glz::eetf_tag::BINARY),
                                                     0,
                                                     0,
                                                     0,
                                                     1,
                                                     '0',
-                                                    uint8_t(ERL_BINARY_EXT),
+                                                    uint8_t(glz::eetf_tag::BINARY),
                                                     0,
                                                     0,
                                                     0,
@@ -774,18 +914,18 @@ suite eetf_to_json_tests = [] {
       // A JSON object key must be a string. The true/false atoms emit as bare literals in value
       // position, which is right, but as a key that produced `{true:1}` and reported success.
       constexpr std::array<std::uint8_t, 14> buffer{uint8_t(glz::eetf_magic_version),
-                                                    ERL_MAP_EXT,
+                                                    std::uint8_t(glz::eetf_tag::MAP),
                                                     0,
                                                     0,
                                                     0,
                                                     1,
-                                                    uint8_t(ERL_SMALL_ATOM_UTF8_EXT),
+                                                    uint8_t(glz::eetf_tag::SMALL_ATOM_UTF8),
                                                     4,
                                                     't',
                                                     'r',
                                                     'u',
                                                     'e',
-                                                    uint8_t(ERL_SMALL_INTEGER_EXT),
+                                                    uint8_t(glz::eetf_tag::SMALL_INTEGER),
                                                     1};
 
       std::string json{};
@@ -802,7 +942,7 @@ suite eetf_to_json_tests = [] {
       // string. Its bytes are arbitrary, so a control byte among them is entirely possible, and
       // it cannot be written as JSON without \uXXXX. Refused rather than mangled.
       constexpr std::array<std::uint8_t, 9> buffer{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT), 0, 0, 0, 3, 'a', 1, 'b'};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0, 0, 0, 3, 'a', 1, 'b'};
 
       std::string json{};
       expect(glz::eetf_to_json(buffer, json).ec == glz::error_code::invalid_control_character);
@@ -821,7 +961,7 @@ suite eetf_to_json_tests = [] {
       // tab, newline, form feed and carriage return have one, so they keep converting normally.
       // The reject sits in the else of the escape table lookup and cannot see them.
       constexpr std::array<std::uint8_t, 11> tail{
-         uint8_t(glz::eetf_magic_version), uint8_t(ERL_BINARY_EXT), 0, 0, 0, 5, '\b', '\t', '\n', '\f', '\r'};
+         uint8_t(glz::eetf_magic_version), uint8_t(glz::eetf_tag::BINARY), 0, 0, 0, 5, '\b', '\t', '\n', '\f', '\r'};
 
       std::string tail_json{};
       expect(!glz::eetf_to_json(tail, tail_json)) << tail_json;
@@ -832,7 +972,7 @@ suite eetf_to_json_tests = [] {
       const std::string payload = std::string(64, 'a') + "\b\t\n\f\r" + std::string(64, 'b');
       std::string buffer{};
       buffer.push_back(char(glz::eetf_magic_version));
-      buffer.push_back(char(ERL_BINARY_EXT));
+      buffer.push_back(char(glz::eetf_tag::BINARY));
       for (int shift = 24; shift >= 0; shift -= 8) {
          buffer.push_back(char(uint8_t(payload.size() >> shift)));
       }
@@ -844,6 +984,266 @@ suite eetf_to_json_tests = [] {
       std::string round_trip{};
       expect(!glz::read_json(round_trip, json)) << json;
       expect(round_trip == payload);
+   };
+
+   "eetf_to_json rejects a changed protocol version"_test = [] {
+      // 132 where 131 is expected: the conversion must say so before it looks at the term
+      const std::array<std::uint8_t, 3> buffer{132, uint8_t(glz::eetf_tag::SMALL_INTEGER), 1};
+      std::string json{};
+      expect(glz::eetf_to_json(buffer, json).ec == glz::error_code::version_mismatch);
+   };
+};
+
+suite etf_from_erlang = [] {
+   "terms encoded by real Erlang convert to the documented JSON forms"_test = [] {
+      const auto build_seq = [](int n) {
+         std::string s = "[";
+         for (int i = 1; i <= n; ++i) {
+            if (i > 1) {
+               s += ',';
+            }
+            s += std::to_string(i);
+         }
+         s += ']';
+         return s;
+      };
+
+      struct ok_case
+      {
+         std::string name;
+         std::string_view term;
+         std::string expected;
+         // compare by parsed value, not raw string: Erlang serializes map entries in
+         // arbitrary order, so the key order in the wire form is not stable
+         bool semantic = false;
+      };
+      const std::vector<ok_case> ok_cases = {
+         // integers: every encoding the writers are known to emit
+         {"small integer", "0", "0"},
+         {"small integer max", "255", "255"},
+         {"integer", "256", "256"},
+         {"signed integer min", "-2147483648", "-2147483648"},
+         {"small big unsigned", "4294967295", "4294967295"},
+         // the largest magnitude the 8-byte SMALL_BIG digit array can hold; 2^64 itself
+         // needs 9 bytes and is a controlled error below
+         {"small big uint64 max", "(1 bsl 64) - 1", "18446744073709551615"},
+         {"small big -2^32", "-(1 bsl 32)", "-4294967296"},
+         // floats
+         {"float", "1.25", "1.25"},
+         {"negative float", "-0.5", "-0.5"},
+         // atoms
+         {"atom", "hello", "\"hello\""},
+         // a non-Latin-1 atom arrives as SMALL_ATOM_UTF8 with a UTF-8 payload; built at runtime,
+         // because erl_parse (used by -eval) does not accept quoted atom literals
+         {"unicode atom", "list_to_atom(\"hëllo\")", "\"hëllo\""},
+         // booleans
+         {"true", "true", "true"},
+         {"false", "false", "false"},
+         // lists, strings and tuples. A value over 255 keeps each list out of the
+         // charlist encoding: real Erlang writes a proper list of integers 0..255 as
+         // ERL_STRING_EXT, which this library maps to a JSON string, not a JSON array.
+         {"empty list", "[]", "[]"},
+         {"list", "[1, 300, 3]", "[1,300,3]"},
+         {"nested list", "[1, [300, [500]]]", "[1,[300,[500]]]"},
+         {"charlist is a string", "[104,101,108,108,111]", "\"hello\""},
+         {"small tuple", "{1,2,3}", "[1,2,3]"},
+         {"large tuple", "list_to_tuple(lists:seq(1,300))", build_seq(300)},
+         // binaries
+         {"binary", "<<\"hello\">>", "\"hello\""},
+         {"empty binary", "<<>>", "\"\""},
+         // maps
+         {"atom keys", "#{a => 1, b => [104,101,108,108,111]}", "{\"a\":1,\"b\":\"hello\"}", true},
+         {"charlist keys", "#{\"k\" => 1}", "{\"k\":1}"},
+         {"binary keys", "#{<<\"k\">> => <<\"v\">>}", "{\"k\":\"v\"}"},
+         {"true as a key", "#{true => 1}", "{\"true\":1}"},
+         // everything at once
+         {"mixed nesting", "[{a, [#{b => c}]}]", "[[\"a\",[{\"b\":\"c\"}]]]"},
+      };
+
+      struct bad_case
+      {
+         std::string name;
+         std::string_view term;
+         glz::error_code ec;
+         std::string_view escaped; // expected with eetf_escape_opts, when the term is worth converting
+      };
+      const std::vector<bad_case> bad_cases = {
+         // no JSON form this library promises to produce
+         {"reference", "make_ref()", glz::error_code::syntax_error, ""},
+         {"pid", "self()", glz::error_code::syntax_error, ""},
+         {"port", "erlang:open_port({spawn, [\"true\"]}, [])", glz::error_code::syntax_error, ""},
+         {"local function", "(fun() -> ok end)", glz::error_code::syntax_error, ""},
+         {"remote function", "fun lists:reverse/1", glz::error_code::syntax_error, ""},
+         {"bit binary", "<<101:3>>", glz::error_code::syntax_error, ""},
+         {"large big 2^2041", "(1 bsl 2041)", glz::error_code::syntax_error, ""},
+         {"integer map key", "#{1 => 2}", glz::error_code::syntax_error, ""},
+         // fits in no variant alternative
+         {"small big 2^64", "(1 bsl 64)", glz::error_code::no_matching_variant_type, ""},
+         {"small big 2^100", "(1 bsl 100)", glz::error_code::no_matching_variant_type, ""},
+         // has a JSON form, but not one a sequence target or a JSON string can carry
+         {"improper list", "[1,2|3]", glz::error_code::array_element_not_found, ""},
+         {"binary with control character",
+          "<<\"a\",1,\"b\">>",
+          glz::error_code::invalid_control_character,
+          "\"a\\u0001b\""},
+         // a charlist of control bytes takes the same ERL_STRING_EXT path as the binary above
+         {"charlist of control bytes",
+          "[1,2,3]",
+          glz::error_code::invalid_control_character,
+          "\"\\u0001\\u0002\\u0003\""},
+      };
+
+      std::vector<std::string_view> literals;
+      literals.reserve(ok_cases.size() + bad_cases.size());
+      for (const auto& c : ok_cases) {
+         literals.push_back(c.term);
+      }
+      for (const auto& c : bad_cases) {
+         literals.push_back(c.term);
+      }
+
+      const auto res = erlis::try_binary_terms(literals);
+      expect(res.ok) << "erl failed: " << res.error;
+      if (!res.ok) {
+         return;
+      }
+      expect(res.terms.size() == literals.size())
+         << std::format("expected {} terms, got {}", literals.size(), res.terms.size());
+      if (res.terms.size() != literals.size()) {
+         return;
+      }
+
+      std::size_t idx = 0;
+      for (const auto& c : ok_cases) {
+         std::string json{};
+         const auto ec = glz::eetf_to_json(res.terms[idx++], json);
+         expect(not ec) << std::format("{}: {}", c.name, glz::format_error(ec));
+         if (c.semantic) {
+            // parse both sides into a key-sorted object so entry order cannot affect the result
+            std::map<std::string, std::variant<int64_t, std::string>> got{};
+            std::map<std::string, std::variant<int64_t, std::string>> want{};
+            const auto eg = glz::read_json(got, json);
+            const auto ew = glz::read_json(want, c.expected);
+            expect(not eg && not ew && got == want)
+               << std::format("{}: expected {}, got {}", c.name, c.expected, json);
+         }
+         else {
+            expect(json == c.expected)
+               << std::format("{}: expected {}, got {}", c.name, c.expected, json);
+         }
+      }
+      for (const auto& c : bad_cases) {
+         const auto& term = res.terms[idx++];
+         std::string json{};
+         const auto ec = glz::eetf_to_json(term, json);
+         expect(ec.ec == c.ec)
+            << std::format("{}: expected {}, got {}", c.name, glz::format_error(c.ec), glz::format_error(ec));
+         if (not c.escaped.empty()) {
+            std::string escaped{};
+            const auto e2 = glz::eetf_to_json<eetf_escape_opts{}>(term, escaped);
+            expect(not e2) << std::format("{}: {}", c.name, glz::format_error(e2));
+            expect(escaped == c.escaped) << std::format("{}: expected {}, got {}", c.name, c.escaped, escaped);
+         }
+      }
+   };
+
+   "unknown fields skip over every term kind"_test = [] {
+      // One field per term kind the skipper must get past: a pid, a reference, a port, a list
+      // with a nested list, a map holding an improper list, and a tuple.
+      const auto res = erlis::try_binary_terms({
+         "#{i => 42, d => 3.5, hello => \"Hello skip\", a => \"extra_atom\", arr => [9,8,7], "
+         "unused_pid => self(), "
+         "unused_ref => make_ref(), "
+         "unused_port => erlang:open_port({spawn, [\"true\"]}, []), "
+         "unused_list => [1,[2,3]], "
+         "unused_map => #{x => [1|2]}, "
+         "unused_tuple => {1, 2}}",
+      });
+      expect(res.ok) << "erl failed: " << res.error;
+      if (!res.ok) {
+         return;
+      }
+
+      my_struct s{};
+      const auto ec =
+         glz::read<glz::eetf::eetf_opts{.format = glz::EETF, .error_on_unknown_keys = false}>(s, res.terms[0]);
+      expect(not ec) << glz::format_error(ec, "can't read");
+      expect(s.i == 42);
+      expect(s.d == 3.5);
+      expect(s.hello == "Hello skip");
+      expect(s.a == "extra_atom");
+      expect(s.arr == decltype(s.arr){9, 8, 7});
+      expect(s.b == false);
+   };
+};
+
+suite etf_to_erlang = [] {
+   "terms written by glaze decode in a real Erlang interpreter"_test = [] {
+      struct case_t
+      {
+         std::string name;
+         std::vector<std::uint8_t> bytes;
+      };
+      std::vector<case_t> cases;
+
+      const auto add = [&](std::string name, auto&& value) {
+         std::vector<std::uint8_t> bytes{};
+         const auto ec = glz::write_term(value, bytes);
+         expect(not ec) << std::format("{}: {}", name, glz::format_error(ec));
+         if (ec) {
+            return;
+         }
+         cases.push_back({std::move(name), std::move(bytes)});
+      };
+
+      const auto add_proplist = [&](std::string name, auto&& value) {
+         std::vector<std::uint8_t> bytes{};
+         const auto ec = glz::write_term<glz::eetf::proplist_layout>(value, bytes);
+         expect(not ec) << std::format("{}: {}", name, glz::format_error(ec));
+         if (ec) {
+            return;
+         }
+         cases.push_back({std::move(name), std::move(bytes)});
+      };
+
+      add("small integer", 255);
+      add("negative integer", -123456);
+      add("unsigned 64 max", std::numeric_limits<std::uint64_t>::max());
+      add("signed 64 min", std::numeric_limits<std::int64_t>::min());
+      add("double", 3.14);
+      add("negative zero", -0.0);
+      add("large double", 1.0e300);
+      add("true", true);
+      add("false", false);
+      add("string", std::string{"Hello World"});
+      add("empty string", std::string{});
+      add("string with control byte", std::string{"a\1b", 3});
+      add("utf-8 string", std::string{"h\xc3\xa9llo"});
+      {
+         // long enough to leave ERL_STRING_EXT (65535 bytes) and take the list encoding
+         constexpr int n = 65537;
+         add("string over 65535 bytes", std::string(n, 'a'));
+      }
+      add("atom", "hola"_atom);
+      add("list", std::vector<int>{1, 2, 3});
+      add("empty list", std::vector<int>{});
+      add("list of strings", std::vector<std::string>{"one", "two"});
+      add("tuple", std::tuple<int, std::string>{99, "spiders"});
+      // std::string keys take the string path and encode as ERL_STRING_EXT, which
+      // Erlang reads back as a charlist (struct keys go through the atom path instead)
+      add("map", std::map<std::string, int>{{"first", 1}, {"second", 2}, {"third", 3}});
+      add("empty map", std::map<std::string, int>{});
+      {
+         my_struct ms{.i = 123, .d = 2.71827, .hello = "Hello write", .a = "qwe"_atom, .arr = {45, 67, 89},
+                      .b = true};
+         add("struct as map", ms);
+         add_proplist("struct as proplist", ms);
+      }
+
+      for (const auto & c : cases) {
+         auto res = erlis::text_term(c.bytes);
+         expect(res.ok) << "failed " << c.name;
+      }
    };
 };
 
