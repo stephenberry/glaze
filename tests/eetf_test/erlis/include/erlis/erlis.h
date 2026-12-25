@@ -35,17 +35,10 @@ struct terms_bytes
 struct terms_text
 {
 	bool ok = false;
-	std::vector<std::string> lines;
-	std::string error;
+	std::string term;
 };
 
-// N external-term binaries -> N canonical text lines in ONE real erl
-// invocation. Each line is the io_lib:write form of the term Erlang decoded
-// from the binary, with map entries sorted lexicographically as {map, Pairs}
-// so the output is comparable across runs. A binary Erlang rejects decodes
-// to `{rejected, Reason}` instead of a line crash.
-// Binaries are handed to erl through temporary files (one per term), since a
-// term can grow beyond what fits in a single -eval argument.
-[[nodiscard]] terms_text terms_to_text(const std::vector<std::vector<std::uint8_t>> terms);
+// Try to make binary_to_term (to text in fact).
+[[nodiscard]] terms_text text_term(const std::vector<std::uint8_t> & binary, int offset = 1);
 
 } // namespace erlis

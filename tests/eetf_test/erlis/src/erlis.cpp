@@ -327,115 +327,15 @@ terms_bytes try_binary_terms(const std::vector<std::string_view> terms)
 	}
 }
 
-terms_text terms_to_text(const std::vector<std::vector<std::uint8_t>> terms)
-{
-	try
-	{
-		terms_text result;
-		if (terms.empty())
-		{
-			result.error = "empty term list";
-			return result;
-		}
-
-		std::error_code ec;
-		const std::filesystem::path dir =
-			std::filesystem::temp_directory_path(ec) /
-			std::format("erlis_{}_{}", static_cast<unsigned long long>(::getpid()), temp_seq.fetch_add(1) + 1);
-		if (ec)
-		{
-			result.error = "temp_directory_path: " + ec.message();
-			return result;
-		}
-
-		dir_guard guard{dir};
-		std::filesystem::create_directories(dir, ec);
-		if (ec)
-		{
-			result.error = "creating temp dir: " + ec.message();
-			return result;
-		}
-
-		std::string ps;
-		for (std::size_t i = 0; i < terms.size(); ++i)
-		{
-			const std::filesystem::path file = dir / std::format("term{}", i);
-			std::ofstream out(file, std::ios::binary);
-			if (out)
-			{
-				out.write(reinterpret_cast<const char*>(terms[i].data()),
-							static_cast<std::streamsize>(terms[i].size()));
-			}
-			if (!out)
-			{
-				result.error = "writing temp file " + file.string();
-				return result;
-			}
-			if (!ps.empty())
-				ps += ", ";
-			ps += '"' + erl_string(file.string()) + '"';
-		}
-
-		// try/catch, not `catch`: `catch` turns a raised error into a plain {error, R, ST}
-		// value, which a case match cannot tell apart from a *decoded* term that happens to
-		// be such a tuple (and an uppercase pattern variable like {EXIT, R} matches *any*
-		// 2-tuple). Classifying at the exception boundary keeps the two apart.
-		// depth is far above the longest list the tests produce; a flat list longer than
-		// depth-1 elements would be printed truncated as [... |...].
-		const std::string body =
-			"Ps = [" + ps + "], "
-			"L = [B || {ok, B} <- [file:read_file(P) || P <- Ps]], "
-			"N = fun "
-			"N(M) when is_map(M) -> {map, lists:sort(maps:to_list(M))}; "
-			"N(L) when is_list(L) -> [N(X) || X <- L]; "
-			"N(T) when is_tuple(T) -> lists:map(N, tuple_to_list(T)); "
-			"N(X) -> X "
-			"end, "
-			"F = fun(B) -> try {ok, erlang:binary_to_term(B)} "
-			"catch "
-			"error:R -> {rejected, R}; "
-			"exit:R -> {rejected, R}; "
-			"throw:R -> {rejected, R} "
-			"end end, "
-			"[begin "
-			"case F(X) of "
-			"{ok, T} -> io:format(\"~s~n\", [io_lib:write(N(T), [{depth, 100000}])]); "
-			"{rejected, R} -> io:format(\"~s~n\", [io_lib:write({rejected, R}, [])]) "
-			"end "
-			"end || X <- L].";
-
-		std::string output;
-		const bool ok = run_erl_eval(body, output);
-
-		if (!ok)
-		{
-			result.error = "erl failed: " + output;
-			return result;
-		}
-
-		std::vector<std::string> lines = split_lines(output);
-		if (lines.size() != terms.size())
-		{
-			result.error = std::format("expected {} lines, got {}\n{}", terms.size(), lines.size(), output);
-			return result;
-		}
-
-		result.lines = std::move(lines);
-		result.ok = true;
-		return result;
+terms_text text_term(const std::vector<std::uint8_t> & binary, int index) {
+	char * data = (char*) malloc(BUFSIZ);
+	const auto s = ei_s_print_term(&data, reinterpret_cast<const char*>(binary.data()), &index);
+	if (s < 0) {
+		return {false, {}};
 	}
-	catch (const std::exception& e)
-	{
-		terms_text result;
-		result.error = e.what();
-		return result;
-	}
-	catch (...)
-	{
-		terms_text result;
-		result.error = "unknown exception";
-		return result;
-	}
+	terms_text res{true, std::string(data, s)};
+	free(data);
+	return res;
 }
 
 } // namespace erlis

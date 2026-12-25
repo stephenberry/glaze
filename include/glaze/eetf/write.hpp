@@ -243,7 +243,7 @@ namespace glz
             }
          }
 
-         if constexpr (Opts.layout == eetf::proplist_layout) {
+         if (Opts.layout == eetf::proplist_layout && !value.empty()) {
             encode_list_tail(ctx, b, ix);
          }
       }
