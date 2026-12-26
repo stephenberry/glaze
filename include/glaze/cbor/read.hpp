@@ -650,8 +650,15 @@ namespace glz
                      std::memcpy(value.data() + offset, it, chunk_len);
                      offset += static_cast<size_t>(chunk_len);
                   }
-                  else {
+                  else if constexpr (requires {
+                                        value.append(reinterpret_cast<const char*>(it), chunk_len);
+                                     }) {
                      value.append(reinterpret_cast<const char*>(it), chunk_len);
+                  }
+                  else {
+                     // Char containers such as std::vector<char> have no append(const char*, size).
+                     const char* first = reinterpret_cast<const char*>(it);
+                     value.insert(value.end(), first, first + chunk_len);
                   }
                   it += chunk_len;
                }
@@ -703,8 +710,13 @@ namespace glz
                               value.size() - static_cast<size_t>(length));
                }
             }
-            else {
+            else if constexpr (requires { value.assign(reinterpret_cast<const char*>(it), length); }) {
                value.assign(reinterpret_cast<const char*>(it), length);
+            }
+            else {
+               // Char containers such as std::vector<char> assign from an iterator pair.
+               const char* first = reinterpret_cast<const char*>(it);
+               value.assign(first, first + length);
             }
             it += length;
          }
