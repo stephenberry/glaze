@@ -81,12 +81,25 @@ namespace glz
             return;
          }
 
-         if (it == end) [[unlikely]] {
-            ctx.error = error_code::unexpected_end;
+         using V = decay_keep_volatile_t<decltype(value)>;
+         const auto ends_field = [](const char c) {
+            return c == csv_delimiter<Opts>() || c == '\n' || c == '\r';
+         };
+
+         // An empty numeric field has the default value, regardless of its position.
+         // Leave the separator for the surrounding row reader to consume.
+         if (it == end || ends_field(*it)) [[unlikely]] {
+            value = V{};
+            return;
+         }
+         // A quoted empty field represents the same value. Only accept it when
+         // the closing quote is followed by a field boundary.
+         if (*it == '"' && (end - it >= 2) && it[1] == '"' && (it + 2 == end || ends_field(it[2]))) [[unlikely]] {
+            value = V{};
+            it += 2;
             return;
          }
 
-         using V = decay_keep_volatile_t<decltype(value)>;
          if constexpr (int_t<V>) {
             if constexpr (std::is_unsigned_v<V>) {
                uint64_t i{};
@@ -118,9 +131,6 @@ namespace glz
             if (ec != std::errc()) [[unlikely]] {
                // from_chars requires a digit after an optional '-', so it rejects inf and nan without
                // consuming input. Checking for them here keeps finite numbers on the fast path.
-               const auto ends_field = [](const char c) {
-                  return c == csv_delimiter<Opts>() || c == '\n' || c == '\r';
-               };
                if (detail::parse_non_finite_float(value, it, end, ends_field)) {
                   return;
                }
@@ -1087,6 +1097,10 @@ namespace glz
                   if (it != end && *it == csv_delimiter<Opts>()) {
                      ++it;
                   }
+                  else if (i + 1 < n_keys) [[unlikely]] {
+                     ctx.error = error_code::syntax_error;
+                     return;
+                  }
                }
 
                if (it == end) break;
@@ -1560,6 +1574,10 @@ namespace glz
                      if (!at_end && *it == csv_delimiter<Opts>()) {
                         ++it;
                         at_end = it == end;
+                     }
+                     else if (i + 1 < n_keys) [[unlikely]] {
+                        ctx.error = error_code::syntax_error;
+                        return;
                      }
                   }
                   if (!at_end) [[likely]] {
