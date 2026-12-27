@@ -2761,4 +2761,94 @@ suite csv_context_reuse = [] {
    };
 };
 
+struct csv_empty_numeric_row
+{
+   int a{9};
+   double b{9.0};
+   unsigned c{9};
+
+   bool operator==(const csv_empty_numeric_row&) const = default;
+};
+
+struct csv_empty_numeric_columns
+{
+   std::vector<int> a{};
+   std::vector<double> b{};
+   std::vector<unsigned> c{};
+};
+
+suite csv_empty_numeric_field_tests = [] {
+   "empty numeric matrix fields in either layout"_test = [] {
+      const std::string csv = ",2,3\r\n4,,6\r\n7,8,\r\n,,\r\n10,\"\",12";
+      const auto check = [&]<class T>() {
+         const std::vector<std::vector<T>> rows{{0, 2, 3}, {4, 0, 6}, {7, 8, 0}, {0, 0, 0}, {10, 0, 12}};
+         const std::vector<std::vector<T>> columns{{0, 4, 7, 0, 10}, {2, 0, 8, 0, 0}, {3, 6, 0, 0, 12}};
+         std::vector<std::vector<T>> result;
+         const auto row_ec = glz::read<glz::opts_csv{.use_headers = false}>(result, csv);
+         expect(!row_ec) << glz::format_error(row_ec, csv);
+         expect(result == rows);
+
+         result.clear();
+         const auto col_ec = glz::read<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(result, csv);
+         expect(!col_ec) << glz::format_error(col_ec, csv);
+         expect(result == columns);
+      };
+      check.template operator()<int>();
+      check.template operator()<unsigned>();
+      check.template operator()<float>();
+      check.template operator()<double>();
+   };
+
+   "empty numeric fields honor the configured delimiter"_test = [] {
+      const std::string csv = ";2;\"\"\r\n3;;5";
+      std::vector<std::vector<int>> result;
+      expect(!glz::read<glz::opts_csv{.use_headers = false, .delimiter = ';'}>(result, csv));
+      expect(result == std::vector<std::vector<int>>{{0, 2, 0}, {3, 0, 5}});
+   };
+
+   "empty numeric fields in reflected records"_test = [] {
+      const std::string csv = ",2,3\n4,\"\",6\n7,8,";
+      const std::vector<csv_empty_numeric_row> expected{{0, 2, 3}, {4, 0, 6}, {7, 8, 0}};
+      std::vector<csv_empty_numeric_row> result;
+      expect(!glz::read<glz::opts_csv{.use_headers = false}>(result, csv));
+      expect(result == expected);
+
+      result.clear();
+      expect(!glz::read_csv<glz::colwise>(result, std::string("a,b,c\n") + csv));
+      expect(result == expected);
+   };
+
+   "empty numeric fields in header columns"_test = [] {
+      const std::string csv = "a,b,c\n,2,3\n4,,6\n7,8,";
+      std::map<std::string, std::vector<int>> map;
+      expect(!glz::read_csv<glz::colwise>(map, csv));
+      expect(map["a"] == std::vector<int>{0, 4, 7});
+      expect(map["b"] == std::vector<int>{2, 0, 8});
+      expect(map["c"] == std::vector<int>{3, 6, 0});
+
+      csv_empty_numeric_columns columns;
+      expect(!glz::read_csv<glz::colwise>(columns, csv));
+      expect(columns.a == std::vector<int>{0, 4, 7});
+      expect(columns.b == std::vector<double>{2, 0, 8});
+      expect(columns.c == std::vector<unsigned>{3, 6, 0});
+
+      // A missing column is not an empty field: its separator must be present.
+      for (const std::string bad : {"a,b,c\n1,2\n", "a,b,c\n1,2"}) {
+         map.clear();
+         columns = {};
+         expect(bool(glz::read_csv<glz::colwise>(map, bad)));
+         expect(bool(glz::read_csv<glz::colwise>(columns, bad)));
+      }
+   };
+
+   "malformed numeric fields still fail"_test = [] {
+      for (const std::string csv : {"1,\"\"x,2", "1, ,2", "1,\"3\",2", "1,abc,2", "1,-,2"}) {
+         std::vector<std::vector<int>> ints;
+         std::vector<std::vector<double>> floats;
+         expect(bool(glz::read<glz::opts_csv{.use_headers = false}>(ints, csv))) << csv;
+         expect(bool(glz::read<glz::opts_csv{.use_headers = false}>(floats, csv))) << csv;
+      }
+   };
+};
+
 int main() { return 0; }
