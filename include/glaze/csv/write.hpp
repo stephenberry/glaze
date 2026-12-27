@@ -479,6 +479,17 @@ namespace glz
       requires((glaze_object_t<T> || reflectable<T>) && not custom_write<T>)
    struct to<CSV, T>
    {
+      static constexpr size_t column_count(auto&& member)
+      {
+         using element = std::decay_t<decltype(member[0])>;
+         if constexpr (has_fixed_size_container<element> || (is_span<element> && !is_dynamic_span<element>)) {
+            return get_size<element>();
+         }
+         else {
+            return member.size() ? member[0].size() : 0;
+         }
+      }
+
       template <auto Opts, class B>
       static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
@@ -507,7 +518,10 @@ namespace glz
                if constexpr (writable_array_t<value_type>) {
                   decltype(auto) member = get_member(value, mem);
                   const auto count = member.size();
-                  const auto size = member[0].size();
+                  if (!check_use_headers(Opts) && count == 0) {
+                     return;
+                  }
+                  const auto size = column_count(member);
                   for (size_t i = 0; i < size; ++i) {
                      if constexpr (check_use_headers(Opts)) {
                         if (!ensure_space(ctx, b, ix + key.size() + 32 + write_padding_bytes)) [[unlikely]] {
@@ -533,7 +547,7 @@ namespace glz
                         }
                      }
 
-                     if (i != size - 1) {
+                     if (i != size - 1 || I != N - 1) {
                         if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                            return;
                         }
@@ -574,7 +588,7 @@ namespace glz
                   decltype(auto) member = reflected_element<T, I>(t);
 
                   if constexpr (fixed_array_value_t<X>) {
-                     const auto size = get_member(value, member)[0].size();
+                     const auto size = column_count(get_member(value, member));
                      for (size_t i = 0; i < size; ++i) {
                         if (!ensure_space(ctx, b, ix + key.size() + 32 + write_padding_bytes)) [[unlikely]] {
                            return;
