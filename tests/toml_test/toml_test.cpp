@@ -6743,6 +6743,23 @@ suite toml_control_character_reader_tests = [] {
       expect(not glz::read_toml(obj, "v = \"a\\tb\\u0041\""));
       expect(obj.v == "a\tbA");
    };
+
+   // Up to two quotes may directly precede the closing delimiter.
+   "multiline strings may end in quotes"_test = [] {
+      control_value_t obj{};
+      expect(not glz::read_toml(obj, "v = \"\"\"say \"hi\"\"\"\""));
+      expect(obj.v == "say \"hi\"");
+      expect(not glz::read_toml(obj, "v = \"\"\"a\"\"\"\"\" # comment\n"));
+      expect(obj.v == "a\"\"");
+      expect(not glz::read_toml(obj, "v = \"\"\"\"\"\"\"\""));
+      expect(obj.v == "\"\"");
+      expect(not glz::read_toml(obj, "v = '''it's 'a''''\n"));
+      expect(obj.v == "it's 'a'");
+      expect(not glz::read_toml(obj, "v = '''a'''''"));
+      expect(obj.v == "a''");
+      expect(bool(glz::read_toml(obj, "v = \"\"\"a\"\"\"\"\"\"")));
+      expect(bool(glz::read_toml(obj, "v = '''a''''''")));
+   };
 };
 
 suite toml_skipped_string_line_endings = [] {
@@ -6754,6 +6771,19 @@ suite toml_skipped_string_line_endings = [] {
       expect(obj.v == "x");
       expect(not glz::read<skip_unknown>(obj, "u = '''a\r\nb'''\nv = \"y\""));
       expect(obj.v == "y");
+   };
+
+   "skipped multiline strings may end in quotes"_test = [] {
+      control_value_t obj{};
+      expect(not glz::read<skip_unknown>(obj, "u = \"\"\"a\"\"\"\"\nv = \"w\""));
+      expect(obj.v == "w");
+      expect(not glz::read<skip_unknown>(obj, "u = [\"\"\"a\"\"\"\"\"]\nv = \"x\""));
+      expect(obj.v == "x");
+      expect(not glz::read<skip_unknown>(obj, "u = '''a''''\nv = \"y\""));
+      expect(obj.v == "y");
+      expect(not glz::read<skip_unknown>(obj, "u = ['''a''''']\nv = \"z\""));
+      expect(obj.v == "z");
+      expect(bool(glz::read<skip_unknown>(obj, "u = \"\"\"a\"\"\"\"\"\"\nv = \"x\"")));
    };
 
    "skipped multiline strings reject bare carriage return"_test = [] {

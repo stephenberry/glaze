@@ -40,7 +40,7 @@ namespace glz::toml
                return;
             }
             if (*it == '"' && *(it + 1) == '"' && *(it + 2) == '"') {
-               it += 3;
+               skip_multiline_close(it, end, '"');
                break;
             }
             if (forbidden_control_multiline_table[uint8_t(*it)] || is_bare_carriage_return(it, end)) [[unlikely]] {
@@ -116,7 +116,7 @@ namespace glz::toml
                return;
             }
             if (*it == '\'' && *(it + 1) == '\'' && *(it + 2) == '\'') {
-               it += 3;
+               skip_multiline_close(it, end, '\'');
                break;
             }
             if (forbidden_control_multiline_table[uint8_t(*it)] || is_bare_carriage_return(it, end)) [[unlikely]] {

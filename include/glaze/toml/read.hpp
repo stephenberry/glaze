@@ -881,7 +881,7 @@ namespace glz
                ctx.error = error_code::syntax_error; // Unterminated multiline string
                return;
             }
-            it += 3; // Skip closing """
+            value.append(toml::skip_multiline_close(it, end, '"'), '"');
          }
          else if (*it == '"') {
             // Basic string
@@ -961,7 +961,7 @@ namespace glz
                ctx.error = error_code::syntax_error; // Unterminated multiline literal string
                return;
             }
-            it += 3; // Skip closing '''
+            value.append(toml::skip_multiline_close(it, end, '\''), '\'');
          }
          else if (*it == '\'') {
             // Literal string
