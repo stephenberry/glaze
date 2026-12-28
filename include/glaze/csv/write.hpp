@@ -744,7 +744,7 @@ namespace glz
                }
             });
          };
-         static constexpr size_t last = detail::csv_last_written<Opts, U>;
+         [[maybe_unused]] static constexpr size_t last = detail::csv_last_written<Opts, U>;
 
          // Write headers (field names) if enabled
          if constexpr (check_use_headers(Opts)) {
