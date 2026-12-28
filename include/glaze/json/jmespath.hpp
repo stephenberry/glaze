@@ -491,6 +491,20 @@ namespace glz
             return false;
          };
 
+         // Moves past the whitespace and the comma after an element, onto the next element or ']'.
+         // Returns true when the slice cannot go on.
+         const auto finish_element = [&]() -> bool {
+            if (skip_ws<Opts>(ctx, it, end)) return true;
+            if (at_end()) return true;
+            if (*it == ']') return false;
+            if (*it != ',') [[unlikely]] {
+               ctx.error = error_code::parse_error;
+               return true;
+            }
+            ++it;
+            return skip_ws<Opts>(ctx, it, end);
+         };
+
          // Indices are 64-bit so start_idx + I cannot wrap for a start near INT32_MAX, and an
          // omitted end is unbounded so such a start reports a missing element like any other.
          const int64_t start_idx = decomposed_key.start.value_or(0);
@@ -529,14 +543,8 @@ namespace glz
                }
                skip_value<JSON>::op<Opts>(ctx, it, end);
                if (bool(ctx.error)) return;
-               if (at_end()) return;
-               if (*it == ',') {
-                  ++it;
-                  skip_ws<Opts>(ctx, it, end);
-               }
-               else if (*it == ']') {
-                  return;
-               }
+               if (finish_element()) return;
+               if (*it == ']') return;
                current_index++;
             }
 
@@ -554,12 +562,7 @@ namespace glz
                parse<Opts.format>::template op<Opts>(glz::get<I>(value), ctx, it, end);
             }
             if (bool(ctx.error)) return;
-
-            if (at_end()) return;
-            if (*it == ',') {
-               ++it;
-               skip_ws<Opts>(ctx, it, end);
-            }
+            if (finish_element()) return;
             current_index++;
          });
 
@@ -571,11 +574,7 @@ namespace glz
             if (*it == ']') break;
             skip_value<JSON>::op<Opts>(ctx, it, end);
             if (bool(ctx.error)) return;
-            if (at_end()) return;
-            if (*it == ',') {
-               ++it;
-               skip_ws<Opts>(ctx, it, end);
-            }
+            if (finish_element()) return;
          }
          ++it; // consume ']'
       }
