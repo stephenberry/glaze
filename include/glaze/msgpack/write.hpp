@@ -713,6 +713,25 @@ namespace glz
       }
    };
 
+   // A pair is a map with one entry
+   template <pair_t T>
+   struct to<MSGPACK, T>
+   {
+      template <auto Opts, class Value, is_context Ctx, class B, class IX>
+      GLZ_ALWAYS_INLINE static void op(Value&& value, Ctx&& ctx, B&& b, IX&& ix)
+      {
+         if (!msgpack::detail::write_map_header(ctx, 1, b, ix)) [[unlikely]] {
+            return;
+         }
+         const auto& [k, v] = value;
+         serialize<MSGPACK>::op<Opts>(k, ctx, b, ix);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         serialize<MSGPACK>::op<Opts>(v, ctx, b, ix);
+      }
+   };
+
    template <writable_map_t T>
    struct to<MSGPACK, T>
    {

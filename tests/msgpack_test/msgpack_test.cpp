@@ -2684,6 +2684,22 @@ int main()
 
    // Bounded buffer overflow tests for MessagePack
    {
+      "msgpack pair is a map with one entry"_test = [] {
+         const std::vector<std::pair<std::string, int>> original{{"a", 1}, {"b", 2}};
+         std::string buffer{};
+         expect(!glz::write_msgpack(original, buffer));
+         // fixarray of 2, then two fixmaps of 1
+         expect(buffer == std::string("\x92\x81\xa1" "a" "\x01\x81\xa1" "b" "\x02"));
+
+         std::vector<std::pair<std::string, int>> decoded{};
+         expect(!glz::read_msgpack(decoded, buffer));
+         expect(decoded == original);
+
+         std::pair<std::string, int> one{};
+         const std::string two_entries{"\x82\xa1" "a" "\x01\xa1" "b" "\x02"};
+         expect(glz::read_msgpack(one, two_entries).ec == glz::error_code::syntax_error);
+      };
+
       "msgpack write to std::array with sufficient space succeeds"_test = [] {
          simple_msgpack_obj obj{};
          std::array<char, 512> buffer{};

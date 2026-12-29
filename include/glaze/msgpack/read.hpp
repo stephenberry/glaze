@@ -938,6 +938,35 @@ namespace glz
       }
    };
 
+   // A pair is a map with one entry
+   template <pair_t T>
+   struct from<MSGPACK, T>
+   {
+      template <auto Opts, class Value, is_context Ctx, class It, class End>
+      GLZ_ALWAYS_INLINE static void op(Value&& value, uint8_t tag, Ctx&& ctx, It& it, const End& end) noexcept
+      {
+         depth_guard guard{ctx};
+         if (!guard) [[unlikely]] {
+            return;
+         }
+
+         size_t len{};
+         if (!msgpack::read_map_length(ctx, tag, it, end, len)) {
+            return;
+         }
+         if (len != 1) [[unlikely]] {
+            ctx.error = error_code::syntax_error;
+            return;
+         }
+
+         parse<MSGPACK>::template op<Opts>(value.first, ctx, it, end);
+         if (ctx.error != error_code::none) {
+            return;
+         }
+         parse<MSGPACK>::template op<Opts>(value.second, ctx, it, end);
+      }
+   };
+
    // for set-like containers (emplaceable but not emplace_backable)
    template <class T>
       requires(writable_array_t<T> && !emplace_backable<T> && emplaceable<T>)
