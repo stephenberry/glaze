@@ -47,8 +47,9 @@ namespace glz
                      ++count;
                   }
 
-                  if (count < prev_count) {
-                     numbering.clear();
+                  if (count > 0 && count < prev_count) {
+                     // Restart only the levels below this one
+                     std::erase_if(numbering, [count](const auto& level) { return level.first >= count; });
                   }
 
                   if (count == 1) {
