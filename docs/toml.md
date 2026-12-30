@@ -872,6 +872,8 @@ auto ec = glz::read_toml(c, toml);
 
 `glz::generic` members and variants with a map alternative work the same way.
 
+The key type must own its text, as `std::string` does. Keys are decoded into temporary strings, so reading into a map keyed by `std::string_view` is rejected at compile time.
+
 ### Limitations
 
 - **Null values**: TOML has no native null type. A struct field or map entry holding null (an empty `std::optional`, a null pointer, or a variant or `glz::generic` holding null) is omitted along with its key. In an array or tuple, the null alternative of a variant (such as a `glz::generic` null) is written as an empty string `""`, while an empty typed nullable such as `std::optional<int>` fails the write with `glz::error_code::feature_not_supported`. The reader never produces a null: a missing value (`a =`, `{u = }`, `[1, , 2]`) is a `syntax_error`.

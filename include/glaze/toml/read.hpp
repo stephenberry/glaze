@@ -2718,6 +2718,17 @@ namespace glz
          }
       }
 
+      // The entry a map holds for a key segment, created if it is missing. Every segment is decoded into a
+      // string that lives only until its line has been read, so the map has to copy it.
+      template <class T>
+      decltype(auto) toml_map_entry(T& map, const std::string& key)
+      {
+         static_assert(!string_view_t<typename T::key_type>,
+                       "TOML cannot be read into a map keyed by std::string_view. Keys are decoded into temporary "
+                       "strings, so the stored views would dangle. Use an owning key such as std::string.");
+         return map[key];
+      }
+
       // Resolve a dotted key path into a map, creating entries as needed, and read the value it names
       // Note: Not inline because this function is recursive
       template <auto Opts, class T>
@@ -2749,7 +2760,8 @@ namespace glz
             }
 
             // Last key in path - parse the value directly.
-            from<TOML, Value>::template op<toml::is_internal_on<Opts>()>(root[path.front()], ctx, it, end);
+            from<TOML, Value>::template op<toml::is_internal_on<Opts>()>(toml_map_entry(root, path.front()), ctx, it,
+                                                                         end);
             return !bool(ctx.error);
          }
 
@@ -2758,8 +2770,8 @@ namespace glz
             ctx.error = error_code::syntax_error;
             return false;
          }
-         return resolve_nested<Opts>(exists ? map_it->second : root[path.front()], path.subspan(1), ctx, it, end, node,
-                                     true);
+         return resolve_nested<Opts>(exists ? map_it->second : toml_map_entry(root, path.front()), path.subspan(1), ctx,
+                                     it, end, node, true);
       }
 
       // Resolve a header path into a map, creating entries as needed, and read the lines under the header
@@ -2798,7 +2810,7 @@ namespace glz
             return false;
          }
 
-         auto& value = exists ? map_it->second : root[path.front()];
+         auto& value = exists ? map_it->second : toml_map_entry(root, path.front());
          if (names_target) {
             return is_array ? read_table_array_element<Opts>(value, ctx, it, end, node)
                             : read_table_body<Opts>(value, ctx, it, end, node);
