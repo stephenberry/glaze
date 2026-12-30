@@ -1016,6 +1016,72 @@ suite etf_untrusted_input_tests = [] {
    };
 };
 
+// "secret" is excluded by key, "token" by value
+struct eetf_skipped
+{
+   int a = 1;
+   std::string secret = "secret";
+   std::string token = "hidden";
+   int b = 2;
+};
+
+template <>
+struct glz::meta<eetf_skipped>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return ctx.op == operation::serialize && key == "secret";
+   }
+
+   template <class T>
+   static constexpr bool skip_if(T&& value, const std::string_view key, const meta_context&)
+   {
+      if constexpr (std::same_as<std::decay_t<T>, std::string>) {
+         return key == "token" && value == "hidden";
+      }
+      else {
+         return false;
+      }
+   }
+};
+
+struct eetf_skipped_mirror
+{
+   int a = -1;
+   std::string secret = "unread";
+   std::string token = "unread";
+   int b = -1;
+};
+
+// The arity precedes the members, so it has to leave out the same ones
+suite eetf_skip_tests = [] {
+   const auto check = []<uint8_t Layout>(const std::string_view layout) {
+      const auto mirror_of = [&](const eetf_skipped& value) {
+         std::string buffer{};
+         expect(not glz::write_term<Layout>(value, buffer)) << layout;
+         eetf_skipped_mirror mirror{};
+         const auto ec = glz::read_term<Layout>(mirror, buffer);
+         expect(not ec) << layout << ": " << glz::format_error(ec, "");
+         return mirror;
+      };
+
+      const auto skipped = mirror_of({});
+      expect(skipped.a == 1) << layout;
+      expect(skipped.secret == "unread") << layout << ": a key skip excludes was written";
+      expect(skipped.token == "unread") << layout << ": a value skip_if excludes was written";
+      expect(skipped.b == 2) << layout;
+
+      const auto kept = mirror_of({.token = "shown"});
+      expect(kept.a == 1) << layout;
+      expect(kept.secret == "unread") << layout;
+      expect(kept.token == "shown") << layout;
+      expect(kept.b == 2) << layout;
+   };
+
+   "skip_and_skip_if_map_layout"_test = [&] { check.template operator()<glz::eetf::map_layout>("map"); };
+   "skip_and_skip_if_proplist_layout"_test = [&] { check.template operator()<glz::eetf::proplist_layout>("proplist"); };
+};
+
 int main()
 {
    trace.end("eetf_test");

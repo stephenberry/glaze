@@ -1320,11 +1320,7 @@ namespace glz
                }();
 
                // Skip fields based on meta::skip_if (runtime)
-               if constexpr (meta_has_skip_if<V>) {
-                  static constexpr auto k = glz::get<I>(reflect<V>::keys);
-                  static constexpr meta_context mctx{.op = operation::serialize};
-                  if (meta<V>::skip_if(member, k, mctx)) return;
-               }
+               if (skipped_by_skip_if<V, I>(member)) return;
 
                // Skip null members if configured
                if constexpr (nullable_like<val_t>) {
@@ -1482,6 +1478,9 @@ namespace glz
                      return get<I>(to_tie(value));
                   }
                }();
+
+               // Skip fields based on meta::skip_if (runtime)
+               if (skipped_by_skip_if<V, I>(member)) return;
 
                // Skip null members if configured
                if constexpr (nullable_like<val_t>) {
