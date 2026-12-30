@@ -6,6 +6,7 @@
 // RFC 6902 JSON Patch implementation
 // https://datatracker.ietf.org/doc/html/rfc6902
 
+#include <algorithm>
 #include <cmath>
 #include <concepts>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <optional>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "glaze/json/generic.hpp"
 
@@ -82,7 +84,29 @@ namespace glz
       // Default: true (atomic application)
       // Note: Requires O(n) space and time for backup copy of large documents
       bool atomic = true;
+
+      // How many bytes copy operations may add to the document before the patch is refused with
+      // exceeded_max_expansion. Only copy duplicates a subtree, and a copy whose source an earlier
+      // copy already grew turns geometric: `copy /a -> /a/k1`, `copy /a -> /a/k2`, ... doubles the
+      // document with every operation, so a patch of a few hundred bytes reaches gigabytes and the
+      // depth guard sees nothing unusual on the way. A copy is charged the length of every string
+      // and key in its source plus patch_node_cost per value. 0 seeds the budget from what the call
+      // was handed: the larger of min_patch_expansion_bytes and max_patch_expansion_factor times
+      // the cost of the document and the operation values.
+      size_t max_expansion_bytes = 0;
    };
+
+   // What each value costs the budget on top of its own text. A nominal figure rather than a sizeof,
+   // so that a patch is accepted or refused alike on every platform.
+   inline constexpr size_t patch_node_cost = 64;
+   // How many times over what it was handed a patch may grow the document. Deliberately loose, since
+   // replaying a subtree is the copy feature working as intended and a generated patch that clones a
+   // large template into hundreds of entries is ordinary; growth that does not track the input at all
+   // is caught by the floor below, not by this factor.
+   inline constexpr size_t max_patch_expansion_factor = 64;
+   // ...plus a floor, because the factor alone would refuse ordinary patches to small documents. It
+   // admits 65536 small values, which cost tens of megabytes in memory rather than gigabytes.
+   inline constexpr size_t min_patch_expansion_bytes = 65536 * patch_node_cost;
 }
 
 template <>
@@ -518,6 +542,71 @@ namespace glz
 
    namespace detail
    {
+      // What a deep copy of value costs the expansion budget: patch_node_cost for every value, plus the
+      // bytes of every string and key. Counting values alone would let one long string through at the
+      // price of a null. Iterative, since a document that earlier copies deepened can nest further than
+      // the readers would have let it.
+      template <class GenericType>
+         requires is_generic_json<GenericType>
+      [[nodiscard]] size_t expansion_cost(const GenericType& value)
+      {
+         size_t cost = 0;
+         std::vector<const GenericType*> stack{&value};
+         while (!stack.empty()) {
+            const auto* v = stack.back();
+            stack.pop_back();
+            cost += patch_node_cost;
+            if (v->is_string()) {
+               cost += v->get_string().size();
+            }
+            else if (v->is_array()) {
+               for (const auto& element : v->get_array()) {
+                  stack.push_back(&element);
+               }
+            }
+            else if (v->is_object()) {
+               for (const auto& [key, element] : v->get_object()) {
+                  cost += key.size();
+                  stack.push_back(&element);
+               }
+            }
+         }
+         return cost;
+      }
+
+      // What copy operations may still add to the document
+      struct expansion_budget
+      {
+         size_t left{};
+
+         [[nodiscard]] bool charge(const size_t cost) noexcept
+         {
+            if (cost > left) {
+               return false;
+            }
+            left -= cost;
+            return true;
+         }
+      };
+
+      // The budget of a call that names none, seeded from everything it was handed: the document and
+      // every operation value, since either may be what a copy duplicates.
+      template <class GenericType>
+         requires is_generic_json<GenericType>
+      [[nodiscard]] size_t default_expansion_bytes(const GenericType& document,
+                                                   const patch_document_t<GenericType>& ops)
+      {
+         size_t given = expansion_cost(document);
+         for (const auto& op : ops) {
+            if (op.value) {
+               given += expansion_cost(*op.value);
+            }
+         }
+         constexpr size_t limit = (std::numeric_limits<size_t>::max)();
+         const size_t scaled = given > limit / max_patch_expansion_factor ? limit : given * max_patch_expansion_factor;
+         return (std::max)(scaled, min_patch_expansion_bytes);
+      }
+
       // Add operation
       template <class GenericType>
          requires is_generic_json<GenericType>
@@ -584,11 +673,17 @@ namespace glz
       template <class GenericType>
          requires is_generic_json<GenericType>
       [[nodiscard]] error_ctx apply_copy(GenericType& doc, std::string_view from, std::string_view path,
-                                         const patch_opts& opts)
+                                         const patch_opts& opts, expansion_budget& budget)
       {
          const GenericType* source = navigate_to(&doc, from);
          if (!source) {
             return error_ctx{0, error_code::nonexistent_json_ptr};
+         }
+
+         // Charged before the insert deep copies the source, so that a source which earlier copies grew
+         // is not duplicated once more on the way to being refused.
+         if (!budget.charge(expansion_cost(*source))) {
+            return error_ctx{0, error_code::exceeded_max_expansion};
          }
 
          return insert_at(doc, path, *source, opts.create_intermediate);
@@ -622,7 +717,7 @@ namespace glz
       template <class GenericType>
          requires is_generic_json<GenericType>
       [[nodiscard]] error_ctx apply_operation(GenericType& doc, const patch_op_t<GenericType>& op,
-                                              const patch_opts& opts)
+                                              const patch_opts& opts, expansion_budget& budget)
       {
          switch (op.op) {
          case patch_op_type::add:
@@ -650,7 +745,7 @@ namespace glz
             if (!op.from) {
                return error_ctx{0, error_code::missing_key};
             }
-            return apply_copy(doc, *op.from, op.path, opts);
+            return apply_copy(doc, *op.from, op.path, opts, budget);
 
          case patch_op_type::test:
             if (!op.value) {
@@ -776,12 +871,15 @@ namespace glz
       requires is_generic_json<GenericType>
    [[nodiscard]] error_ctx patch(GenericType& document, const patch_document_t<GenericType>& ops, patch_opts opts = {})
    {
+      detail::expansion_budget budget{opts.max_expansion_bytes ? opts.max_expansion_bytes
+                                                               : detail::default_expansion_bytes(document, ops)};
+
       if (opts.atomic) {
          // Deep copy for rollback
          GenericType backup = document;
 
          for (const auto& op : ops) {
-            auto ec = detail::apply_operation(document, op, opts);
+            auto ec = detail::apply_operation(document, op, opts, budget);
             if (ec) {
                document = std::move(backup); // Rollback
                return ec;
@@ -790,7 +888,7 @@ namespace glz
       }
       else {
          for (const auto& op : ops) {
-            auto ec = detail::apply_operation(document, op, opts);
+            auto ec = detail::apply_operation(document, op, opts, budget);
             if (ec) {
                return ec;
             }

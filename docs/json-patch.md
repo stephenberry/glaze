@@ -164,8 +164,14 @@ struct patch_opts {
    // Default: true (atomic application)
    // Note: Requires O(n) space and time for backup copy of large documents
    bool atomic = true;
+
+   // How many bytes copy operations may add to the document
+   // Default: 0 (derived from the size of the document and the patch)
+   size_t max_expansion_bytes = 0;
 };
 ```
+
+`max_expansion_bytes` bounds how far `copy` can grow a document. Repeatedly copying a value into itself doubles it each time, so without a limit a patch of a few hundred bytes could exhaust memory. Each copy is charged the length of the strings and keys it duplicates plus 64 bytes per value, and a patch that goes over the limit fails with `exceeded_max_expansion`. The default allows 64 times the size of the document and the operation values, and never less than 4 MiB. Set it explicitly for patches that clone large templates many times.
 
 Example with `create_intermediate`:
 
@@ -198,6 +204,7 @@ struct diff_opts {
 |------------|-------------|
 | `nonexistent_json_ptr` | Path does not exist (for remove/replace/test/move/copy) |
 | `patch_test_failed` | Test operation value mismatch |
+| `exceeded_max_expansion` | Copy operations grew the document past `max_expansion_bytes` |
 | `missing_key` | Required field (value/from) missing in patch operation |
 | `syntax_error` | Invalid operation or move into self |
 | `invalid_json_pointer` | Malformed JSON pointer syntax |
