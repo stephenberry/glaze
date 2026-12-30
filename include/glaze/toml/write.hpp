@@ -840,6 +840,10 @@ namespace glz
          using val_t = field_t<Type, I>;
 
          if constexpr (!skipped_on_write<Options, Type, I>) {
+            if (skipped_by_skip_if<Type, I>(value, t)) {
+               return;
+            }
+
             // Check if nullable and null
             if constexpr (null_t<val_t>) {
                if constexpr (always_null_t<val_t>) {
@@ -1376,6 +1380,10 @@ namespace glz
          using val_t = field_t<T, I>;
 
          if constexpr (!skipped_on_write<Options, T, I>) {
+            if (skipped_by_skip_if<T, I>(value, t)) {
+               return;
+            }
+
             // Skip null fields
             if (is_null_field.template operator()<I>()) {
                return;
@@ -1428,6 +1436,10 @@ namespace glz
          using val_t = field_t<T, I>;
 
          if constexpr (!skipped_on_write<Options, T, I>) {
+            if (skipped_by_skip_if<T, I>(value, t)) {
+               return;
+            }
+
             // Skip null fields
             if (is_null_field.template operator()<I>()) {
                return;

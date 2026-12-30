@@ -593,72 +593,13 @@ namespace glz
          }();
 
          if constexpr (maybe_skipped<Opts, T>) {
-            // Dynamic path: count members at runtime to handle skip_null_members
+            // Dynamic path: count at runtime the members that skipped_at_runtime keeps
             size_t member_count = 0;
 
             // First pass: count members that will be written
             for_each<N>([&]<size_t I>() {
-               if constexpr (should_skip_field<Opts, I>()) {
-                  return;
-               }
-               else {
-                  using val_t = field_t<T, I>;
-
-                  if constexpr (null_t<val_t> && Opts.skip_null_members) {
-                     if constexpr (always_null_t<val_t>) {
-                        return;
-                     }
-                     else {
-                        const auto is_null = [&]() {
-                           decltype(auto) element = [&]() -> decltype(auto) {
-                              if constexpr (reflectable<T>) {
-                                 return get<I>(t);
-                              }
-                              else {
-                                 return get<I>(reflect<T>::values);
-                              }
-                           };
-
-                           if constexpr (nullable_wrapper<val_t>) {
-                              return !bool(element()(value).val);
-                           }
-                           else if constexpr (nullable_value_t<val_t>) {
-                              return !get_member(value, element()).has_value();
-                           }
-                           else {
-                              return !bool(get_member(value, element()));
-                           }
-                        }();
-                        if (!is_null) {
-                           ++member_count;
-                        }
-                     }
-                  }
-                  else if constexpr (is_specialization_v<val_t, custom_t> && Opts.skip_null_members &&
-                                     custom_getter_returns_nullable<val_t>()) {
-                     if (!is_custom_field_null<T, I>(value, t, ctx)) {
-                        ++member_count;
-                     }
-                  }
-                  else if constexpr (Opts.skip_null_members && glaze_value_is_nullable<val_t>()) {
-                     if (!is_glaze_value_field_null<T, I>(value, t)) {
-                        ++member_count;
-                     }
-                  }
-                  else if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
-                     decltype(auto) member = [&]() -> decltype(auto) {
-                        if constexpr (reflectable<T>) {
-                           return get_member(value, get<I>(t));
-                        }
-                        else {
-                           return get_member(value, get<I>(reflect<T>::values));
-                        }
-                     }();
-                     if (!is_default_value(member)) {
-                        ++member_count;
-                     }
-                  }
-                  else {
+               if constexpr (!should_skip_field<Opts, I>()) {
+                  if (!skipped_at_runtime<Opts, T, I>(value, t, ctx)) {
                      ++member_count;
                   }
                }
@@ -684,62 +625,8 @@ namespace glz
                   return;
                }
                else {
-                  using val_t = field_t<T, I>;
-
-                  if constexpr (null_t<val_t> && Opts.skip_null_members) {
-                     if constexpr (always_null_t<val_t>) {
-                        return;
-                     }
-                     else {
-                        const auto is_null = [&]() {
-                           decltype(auto) element = [&]() -> decltype(auto) {
-                              if constexpr (reflectable<T>) {
-                                 return get<I>(t);
-                              }
-                              else {
-                                 return get<I>(reflect<T>::values);
-                              }
-                           };
-
-                           if constexpr (nullable_wrapper<val_t>) {
-                              return !bool(element()(value).val);
-                           }
-                           else if constexpr (nullable_value_t<val_t>) {
-                              return !get_member(value, element()).has_value();
-                           }
-                           else {
-                              return !bool(get_member(value, element()));
-                           }
-                        }();
-                        if (is_null) {
-                           return;
-                        }
-                     }
-                  }
-                  else if constexpr (is_specialization_v<val_t, custom_t> && Opts.skip_null_members &&
-                                     custom_getter_returns_nullable<val_t>()) {
-                     if (is_custom_field_null<T, I>(value, t, ctx)) {
-                        return;
-                     }
-                  }
-                  else if constexpr (Opts.skip_null_members && glaze_value_is_nullable<val_t>()) {
-                     if (is_glaze_value_field_null<T, I>(value, t)) {
-                        return;
-                     }
-                  }
-
-                  if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
-                     decltype(auto) member_val = [&]() -> decltype(auto) {
-                        if constexpr (reflectable<T>) {
-                           return get_member(value, get<I>(t));
-                        }
-                        else {
-                           return get_member(value, get<I>(reflect<T>::values));
-                        }
-                     }();
-                     if (is_default_value(member_val)) {
-                        return;
-                     }
+                  if (skipped_at_runtime<Opts, T, I>(value, t, ctx)) {
+                     return;
                   }
 
                   static constexpr sv key = reflect<T>::keys[I];

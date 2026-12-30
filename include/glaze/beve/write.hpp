@@ -1418,33 +1418,24 @@ namespace glz
       requires is_specialization_v<T, glz::merge>
    struct to<BEVE, T>
    {
-      template <auto Opts, class Value, size_t I>
-      static consteval bool should_skip_field()
-      {
-         return skipped_on_write<Opts, Value, I>;
-      }
-
-      template <auto Opts, class Value>
-      static consteval size_t count_fields_for_type()
-      {
-         constexpr auto N = reflect<Value>::size;
-         return []<size_t... I>(std::index_sequence<I...>) {
-            return (size_t{} + ... + (should_skip_field<Opts, Value, I>() ? size_t{} : size_t{1}));
-         }(std::make_index_sequence<N>{});
-      }
-
+      // Members the merged objects write between them. An object that can skip members at runtime is
+      // asked for the count its own writer will honor, so the shared header matches what follows it.
       template <auto Opts>
-      static consteval size_t merge_element_count()
+      static size_t merged_member_count(auto&& value, is_context auto&& ctx)
       {
+         using Tuple = std::decay_t<decltype(value.value)>;
          size_t count{};
-         using Tuple = std::decay_t<decltype(std::declval<T>().value)>;
-         for_each<glz::tuple_size_v<Tuple>>([&]<auto I>() constexpr {
+         for_each<glz::tuple_size_v<Tuple>>([&]<auto I>() {
             using Value = std::decay_t<glz::tuple_element_t<I, Tuple>>;
             if constexpr (is_specialization_v<Value, glz::obj> || is_specialization_v<Value, glz::obj_copy>) {
                count += glz::tuple_size_v<decltype(std::declval<Value>().value)> / 2;
             }
             else {
-               count += count_fields_for_type<Opts, Value>();
+               static_assert((glaze_object_t<Value> || reflectable<Value>) && not custom_write<Value>,
+                             "glz::merge can only be written to BEVE from reflected objects, glz::obj and "
+                             "glz::obj_copy: the merged object is prefixed with its member count, and anything "
+                             "else writes a header of its own in the middle of it.");
+               count += to<BEVE, Value>::template written_member_count<Opts>(glz::get<I>(value.value), ctx);
             }
          });
          return count;
@@ -1462,7 +1453,7 @@ namespace glz
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
-         dump_compressed_int<merge_element_count<Opts>()>(ctx, b, ix);
+         dump_compressed_int(ctx, merged_member_count<Opts>(value, ctx), b, ix);
          if (bool(ctx.error)) [[unlikely]] {
             return;
          }
@@ -1503,10 +1494,10 @@ namespace glz
       }
 
       // Number of members this object will actually write under Opts for the given value.
-      // Equals the compile-time count_to_write() unless runtime skipping (skip_null_members /
-      // skip_default_members / meta skip) is in play, in which case the members are counted at
-      // runtime exactly as the write pass decides. Shared by the object writer's dynamic header
-      // count, the merged-object variant writer, and size calculation, so all three agree.
+      // Equals the compile-time count_to_write() unless runtime skipping (see skipped_at_runtime) is in
+      // play, in which case the members are counted at runtime exactly as the write pass decides. Every
+      // header that covers this object's members uses it: the object's own, a tagged variant's, and
+      // glz::merge's.
       template <auto Options>
       static size_t written_member_count(auto&& value, is_context auto&& ctx)
       {
@@ -1527,67 +1518,8 @@ namespace glz
 
             size_t member_count = 0;
             for_each<N>([&]<size_t I>() {
-               if constexpr (should_skip_field<Options, I>()) {
-                  return;
-               }
-               else {
-                  using val_t = field_t<T, I>;
-
-                  if constexpr (null_t<val_t> && Options.skip_null_members) {
-                     if constexpr (always_null_t<val_t>) {
-                        return;
-                     }
-                     else {
-                        const auto is_null = [&]() {
-                           decltype(auto) element = [&]() -> decltype(auto) {
-                              if constexpr (reflectable<T>) {
-                                 return get<I>(t);
-                              }
-                              else {
-                                 return get<I>(reflect<T>::values);
-                              }
-                           };
-
-                           if constexpr (nullable_wrapper<val_t>) {
-                              return !bool(element()(value).val);
-                           }
-                           else if constexpr (nullable_value_t<val_t>) {
-                              return !get_member(value, element()).has_value();
-                           }
-                           else {
-                              return !bool(get_member(value, element()));
-                           }
-                        }();
-                        if (!is_null) {
-                           ++member_count;
-                        }
-                     }
-                  }
-                  else if constexpr (is_specialization_v<val_t, custom_t> && Options.skip_null_members &&
-                                     custom_getter_returns_nullable<val_t>()) {
-                     if (!is_custom_field_null<T, I>(value, t, ctx)) {
-                        ++member_count;
-                     }
-                  }
-                  else if constexpr (Options.skip_null_members && glaze_value_is_nullable<val_t>()) {
-                     if (!is_glaze_value_field_null<T, I>(value, t)) {
-                        ++member_count;
-                     }
-                  }
-                  else if constexpr (check_skip_default_members(Options) && has_skippable_default<val_t>) {
-                     decltype(auto) member = [&]() -> decltype(auto) {
-                        if constexpr (reflectable<T>) {
-                           return get_member(value, get<I>(t));
-                        }
-                        else {
-                           return get_member(value, get<I>(reflect<T>::values));
-                        }
-                     }();
-                     if (!is_default_value(member)) {
-                        ++member_count;
-                     }
-                  }
-                  else {
+               if constexpr (!should_skip_field<Options, I>()) {
+                  if (!skipped_at_runtime<Options, T, I>(value, t, ctx)) {
                      ++member_count;
                   }
                }
@@ -1652,7 +1584,7 @@ namespace glz
          }();
 
          if constexpr (maybe_skipped<Options, T>) {
-            // Dynamic path: count members at runtime to handle skip_null_members
+            // Dynamic path: count at runtime the members that skipped_at_runtime keeps
             const size_t member_count = written_member_count<Options>(value, ctx);
 
             // Write header with dynamic count
@@ -1683,62 +1615,8 @@ namespace glz
                   return;
                }
                else {
-                  using val_t = field_t<T, I>;
-
-                  if constexpr (null_t<val_t> && Options.skip_null_members) {
-                     if constexpr (always_null_t<val_t>) {
-                        return;
-                     }
-                     else {
-                        const auto is_null = [&]() {
-                           decltype(auto) element = [&]() -> decltype(auto) {
-                              if constexpr (reflectable<T>) {
-                                 return get<I>(t);
-                              }
-                              else {
-                                 return get<I>(reflect<T>::values);
-                              }
-                           };
-
-                           if constexpr (nullable_wrapper<val_t>) {
-                              return !bool(element()(value).val);
-                           }
-                           else if constexpr (nullable_value_t<val_t>) {
-                              return !get_member(value, element()).has_value();
-                           }
-                           else {
-                              return !bool(get_member(value, element()));
-                           }
-                        }();
-                        if (is_null) {
-                           return;
-                        }
-                     }
-                  }
-                  else if constexpr (is_specialization_v<val_t, custom_t> && Options.skip_null_members &&
-                                     custom_getter_returns_nullable<val_t>()) {
-                     if (is_custom_field_null<T, I>(value, t, ctx)) {
-                        return;
-                     }
-                  }
-                  else if constexpr (Options.skip_null_members && glaze_value_is_nullable<val_t>()) {
-                     if (is_glaze_value_field_null<T, I>(value, t)) {
-                        return;
-                     }
-                  }
-
-                  if constexpr (check_skip_default_members(Options) && has_skippable_default<val_t>) {
-                     decltype(auto) member_val = [&]() -> decltype(auto) {
-                        if constexpr (reflectable<T>) {
-                           return get_member(value, get<I>(t));
-                        }
-                        else {
-                           return get_member(value, get<I>(reflect<T>::values));
-                        }
-                     }();
-                     if (is_default_value(member_val)) {
-                        return;
-                     }
+                  if (skipped_at_runtime<Options, T, I>(value, t, ctx)) {
+                     return;
                   }
 
                   static constexpr sv key = reflect<T>::keys[I];

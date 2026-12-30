@@ -389,40 +389,9 @@ namespace glz
                return;
             }
             else {
-               using val_t = field_t<DT, I>;
+               if (skipped_at_runtime<Opts, DT, I>(value, t, ctx)) return;
 
                decltype(auto) member = reflected_element<DT, I>(t);
-
-               if constexpr (Opts.skip_null_members && null_t<val_t>) {
-                  if constexpr (always_null_t<val_t>) {
-                     return;
-                  }
-                  else {
-                     const auto is_null = [&]() {
-                        if constexpr (nullable_wrapper<val_t>) {
-                           return !bool(member(value).val);
-                        }
-                        else if constexpr (nullable_value_t<val_t>) {
-                           return !get_member(value, member).has_value();
-                        }
-                        else {
-                           return !bool(get_member(value, member));
-                        }
-                     }();
-                     if (is_null) return;
-                  }
-               }
-               else if constexpr (is_specialization_v<val_t, custom_t> && Opts.skip_null_members &&
-                                  custom_getter_returns_nullable<val_t>()) {
-                  if (is_custom_field_null<DT, I>(value, t, ctx)) return;
-               }
-               else if constexpr (Opts.skip_null_members && glaze_value_is_nullable<val_t>()) {
-                  if (is_glaze_value_field_null<DT, I>(value, t)) return;
-               }
-
-               if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
-                  if (is_default_value(get_member(value, member))) return;
-               }
 
                static constexpr sv key = reflect<DT>::keys[I];
                jsonb_detail::write_scalar(ctx, jsonb::type::text, key.data(), key.size(), b, ix);

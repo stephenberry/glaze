@@ -2,7 +2,7 @@
 
 The `skip` functionality in Glaze allows you to conditionally skip struct members during serialization and parsing at compile time. This feature operates at compile time and can differentiate between serialize and parse operations.
 
-`skip` applies to every format that writes structs as keyed objects: JSON, YAML, TOML, BEVE, CBOR, MessagePack, BSON, JSONB, and CSV with headers. The examples below use JSON. Positional layouts (`structs_as_arrays` in BEVE and MessagePack, CSV with `use_headers = false`) have no keys to skip, so they keep every member.
+`skip` applies to every format that writes structs as keyed objects: JSON, YAML, TOML, BEVE, CBOR, MessagePack, BSON, JSONB, EETF, and CSV with headers. The examples below use JSON. Positional layouts (`structs_as_arrays` in BEVE and MessagePack, CSV with `use_headers = false`) have no keys to skip, so they keep every member.
 
 ## Overview
 
@@ -275,6 +275,9 @@ glz::write_json(settings3, buffer3);
 - `skip_if` is evaluated at **runtime** during serialization, unlike `skip` which is **compile-time**
 - The template method allows type-safe inspection of field values using `if constexpr`
 - `skip_if` is primarily for **serialization** (writing); during parsing, all present fields are read
+- `skip_if` applies to every format that writes structs as keyed objects: JSON, YAML, TOML, BEVE, CBOR, MessagePack, BSON, JSONB, and EETF. As with `skip`, positional layouts keep every member
+- CSV does **not** use `skip_if`: all rows share one set of columns, so a column cannot be left out of some rows. Use `skip` to exclude a column
+- `skip_if` must return the same answer each time it is given the same value. Formats that write a member count ahead of the members (BEVE, CBOR, MessagePack, EETF) call it once to count and again to write
 - You **can** use both `skip` and `skip_if` together: `skip` is checked first (compile-time), and if a field isn't skipped, `skip_if` is then evaluated (runtime)
 - Use `std::decay_t` to get the underlying type without references and cv-qualifiers
 

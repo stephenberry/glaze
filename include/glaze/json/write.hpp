@@ -2616,66 +2616,7 @@ namespace glz
                      return;
                   }
                   else {
-                     if constexpr (meta_has_skip_if<T>) {
-                        static constexpr auto skip_if_key = glz::get<I>(reflect<T>::keys);
-                        static constexpr meta_context mctx{.op = operation::serialize};
-                        decltype(auto) field_value = [&]() -> decltype(auto) {
-                           if constexpr (reflectable<T>) {
-                              return get<I>(t);
-                           }
-                           else {
-                              return get_member(value, glz::get<I>(reflect<T>::values));
-                           }
-                        }();
-                        if (meta<T>::skip_if(field_value, skip_if_key, mctx)) return;
-                     }
-
-                     if constexpr (null_t<val_t> && Opts.skip_null_members) {
-                        if constexpr (always_null_t<val_t>)
-                           return;
-                        else {
-                           const auto is_null = [&]() {
-                              decltype(auto) element = [&]() -> decltype(auto) {
-                                 if constexpr (reflectable<T>) {
-                                    return get<I>(t);
-                                 }
-                                 else {
-                                    return get<I>(reflect<T>::values);
-                                 }
-                              };
-
-                              if constexpr (nullable_wrapper<val_t>) {
-                                 return !bool(element()(value).val);
-                              }
-                              else if constexpr (nullable_value_t<val_t>) {
-                                 return !get_member(value, element()).has_value();
-                              }
-                              else {
-                                 return !bool(get_member(value, element()));
-                              }
-                           }();
-                           if (is_null) return;
-                        }
-                     }
-                     else if constexpr (is_specialization_v<val_t, custom_t> && Opts.skip_null_members &&
-                                        custom_getter_returns_nullable<val_t>()) {
-                        if (is_custom_field_null<T, I>(value, t, ctx)) return;
-                     }
-                     else if constexpr (Opts.skip_null_members && glaze_value_is_nullable<val_t>()) {
-                        if (is_glaze_value_field_null<T, I>(value, t)) return;
-                     }
-
-                     if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
-                        decltype(auto) member = [&]() -> decltype(auto) {
-                           if constexpr (reflectable<T>) {
-                              return get_member(value, get<I>(t));
-                           }
-                           else {
-                              return get_member(value, get<I>(reflect<T>::values));
-                           }
-                        }();
-                        if (is_default_value(member)) return;
-                     }
+                     if (skipped_at_runtime<Opts, T, I>(value, t, ctx)) return;
 
                      if constexpr (Opts.prettify) {
                         if (!ensure_space(ctx, b, ix + padding + ctx.depth)) [[unlikely]] {
