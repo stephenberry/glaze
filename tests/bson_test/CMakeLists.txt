@@ -21,4 +21,5 @@ add_test(
 )
 set_tests_properties(bson_rejects_cast_member PROPERTIES
     PASS_REGULAR_EXPRESSION "BSON can only encode a document"
-    RESOURCE_LOCK glz_build_tree)
+    RESOURCE_LOCK glz_build_tree
+    LABELS compile_rejection)

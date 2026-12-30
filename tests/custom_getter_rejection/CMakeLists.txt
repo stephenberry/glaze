@@ -22,7 +22,8 @@ function(glz_add_custom_getter_rejection format position)
     )
     set_tests_properties(${target} PROPERTIES
         PASS_REGULAR_EXPRESSION "expected invocable function"
-        RESOURCE_LOCK glz_build_tree)
+        RESOURCE_LOCK glz_build_tree
+        LABELS compile_rejection)
 endfunction()
 
 foreach(format IN ITEMS TOML YAML)

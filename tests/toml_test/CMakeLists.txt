@@ -44,4 +44,5 @@ add_test(
 
 set_tests_properties(toml_rejects_view_keys PROPERTIES
     PASS_REGULAR_EXPRESSION "TOML cannot be read into a map keyed by std::string_view"
-    RESOURCE_LOCK glz_build_tree)
+    RESOURCE_LOCK glz_build_tree
+    LABELS compile_rejection)

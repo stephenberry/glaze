@@ -29,7 +29,7 @@ concurrency:
 jobs:
   build:
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 75
 
     strategy:
       # A failure on one architecture says nothing about the other, so let both finish.
@@ -49,12 +49,16 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
+    # Release spends most of its time in the optimizer, so it builds only what Debug cannot check for it.
+    # Debug compiles the fuzz targets, which are never run here, and runs the JSON tests both ways.
     - name: Configure CMake
-      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{matrix.build_type}} -DCMAKE_CXX_STANDARD=${{matrix.cpp_version}}
+      run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=${{matrix.build_type}} -DCMAKE_CXX_STANDARD=${{matrix.cpp_version}} ${{ matrix.build_type == 'Release' && '-Dglaze_ENABLE_FUZZING=OFF -Dglaze_BUILD_NON_NULL_TERMINATED_TESTS=OFF' || '' }}
 
     - name: Build
       run: cmake --build build --config ${{matrix.build_type}} --parallel
 
+    # Each compile_rejection test starts a build of its own to check that a static_assert fires, which
+    # depends on neither the optimizer nor the architecture. The x64 Debug job runs them for all four.
     - name: Test
       working-directory: build
-      run: ctest --output-on-failure --build-config ${{matrix.build_type}} --timeout 300
+      run: ctest --output-on-failure --build-config ${{matrix.build_type}} --timeout 300 --parallel $env:NUMBER_OF_PROCESSORS ${{ (matrix.build_type == 'Release' || contains(matrix.runner, 'arm')) && '-LE compile_rejection' || '' }}

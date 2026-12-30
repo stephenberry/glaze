@@ -41,7 +41,12 @@ foreach(case IN LISTS glz_rejection_cases)
     # the only tests that write to the build tree, and if the build system is stale each one starts
     # its own regeneration of the same tree -- which races on shared state and can damage what the
     # other tests link against, not just this one.
+    #
+    # The compile_rejection label covers every test of this kind. A static_assert gives the same answer
+    # whatever the optimization level, so a CI job that repeats another's compiler can leave them out
+    # with `ctest -LE compile_rejection`.
     set_tests_properties(${target} PROPERTIES
         PASS_REGULAR_EXPRESSION "fills a non-owning view"
-        RESOURCE_LOCK glz_build_tree)
+        RESOURCE_LOCK glz_build_tree
+        LABELS compile_rejection)
 endforeach()

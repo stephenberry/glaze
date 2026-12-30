@@ -25,7 +25,8 @@ function(glz_add_invoke_rejection direction format message)
     )
     set_tests_properties(${target} PROPERTIES
         PASS_REGULAR_EXPRESSION "${message}"
-        RESOURCE_LOCK glz_build_tree)
+        RESOURCE_LOCK glz_build_tree
+        LABELS compile_rejection)
 endfunction()
 
 foreach(format IN ITEMS JSON BEVE CBOR MSGPACK TOML YAML JSONB BSON)
