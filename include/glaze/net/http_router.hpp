@@ -901,7 +901,11 @@ namespace glz
 
          // Value exhausted but pattern remains
          if (v_pos >= value.size()) {
-            if (p_pos < pattern.size() && pattern[p_pos] == '*' && p_pos == pattern.size() - 1) return true;
+            bool rest_matches_empty = state == State::Literal;
+            for (size_t i = p_pos; rest_matches_empty && i < pattern.size(); ++i) {
+               rest_matches_empty = pattern[i] == '*' || (pattern[i] == '$' && i == pattern.size() - 1);
+            }
+            if (rest_matches_empty) return true;
 
             if (backtrack_pattern && *backtrack_value < value.size()) {
                p_pos = *backtrack_pattern;
