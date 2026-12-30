@@ -3,7 +3,7 @@
 
 #include <string>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/json/patch.hpp"
 #include "glaze/yaml.hpp"
 #include "ut/ut.hpp"

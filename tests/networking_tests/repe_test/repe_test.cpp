@@ -12,7 +12,7 @@
 #include <variant>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/rpc/registry.hpp"
 #include "glaze/rpc/repe/buffer.hpp"
 #include "glaze/thread/async_string.hpp"

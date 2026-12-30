@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/net/http_client.hpp"
 #include "glaze/net/http_server.hpp"
 #include "glaze/net/websocket_connection.hpp"

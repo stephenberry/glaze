@@ -22,7 +22,7 @@
 #include <thread>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/util/glaze_fast_float.hpp"
 #include "glaze/util/zmij.hpp"
 #include "ut/ut.hpp"

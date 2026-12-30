@@ -4,12 +4,12 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 
-#include "glaze/core/write_chars.hpp"
 #include "glaze/util/dump.hpp"
 
 namespace glz
@@ -144,6 +144,13 @@ namespace glz
          return get_source_info(sv{buffer}, index);
       }
 
+      inline void append_size(std::string& b, size_t& ix, const size_t value)
+      {
+         char buf[24];
+         const auto* const end = std::to_chars(buf, buf + sizeof(buf), value).ptr;
+         dump(std::string_view{buf, size_t(end - buf)}, b, ix);
+      }
+
       inline std::string generate_error_string(const std::string_view error, const source_info& info,
                                                const std::string_view filename = "")
       {
@@ -156,23 +163,21 @@ namespace glz
             dump(':', b, ix);
          }
 
-         glz::context ctx{};
-
-         // Diagnostic numbers (index/line/column) are always formatted with size-optimized
-         // integer conversion: error formatting is never a throughput path, and this keeps
-         // glz::format_error from pulling in the 40 KB integer table regardless of the
-         // optimization level used elsewhere in the program.
+         // Diagnostic numbers (index/line/column) are always formatted with std::to_chars:
+         // error formatting is never a throughput path, and this avoids pulling in
+         // write_chars.hpp and its integer table/float formatting stack from the core
+         // headers (validate.hpp is included by core/common.hpp).
          // Line numbers start at 1, so line 0 means the location is unknown.
          if (info.line == 0) {
             dump("index ", b, ix);
-            write_chars::op<opts_size{}>(info.index, ctx, b, ix);
+            append_size(b, ix, info.index);
             dump(": ", b, ix);
             dump_maybe_empty(error, b, ix);
          }
          else {
-            write_chars::op<opts_size{}>(info.line, ctx, b, ix);
+            append_size(b, ix, info.line);
             dump(':', b, ix);
-            write_chars::op<opts_size{}>(info.column, ctx, b, ix);
+            append_size(b, ix, info.column);
             dump(": ", b, ix);
             dump_maybe_empty(error, b, ix);
             dump('\n', b, ix);

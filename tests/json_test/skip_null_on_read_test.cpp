@@ -1,7 +1,7 @@
 // Tests for skip_null_members_on_read option
 // This option allows reading JSON with null values without requiring std::optional
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

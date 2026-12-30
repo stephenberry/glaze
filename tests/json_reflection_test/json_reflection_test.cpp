@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "glaze/core/feature_test.hpp"
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

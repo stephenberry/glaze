@@ -6,7 +6,7 @@
 #include <random>
 #include <set>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/net/http_router.hpp"
 #include "glaze/net/http_server.hpp"
 #include "glaze/rpc/registry.hpp"

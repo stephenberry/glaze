@@ -13,7 +13,7 @@
 #define GLZ_ENABLE_SSL
 #endif
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/net/http_server.hpp"
 #include "glaze/net/websocket_client.hpp"
 #include "scratch_directory.hpp"

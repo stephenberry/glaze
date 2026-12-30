@@ -1,7 +1,7 @@
 // Separated from json_reflection_test.cpp to work around GCC compiler bug
 // with large translation units and DISABLE_ALWAYS_INLINE
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

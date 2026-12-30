@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/rpc/registry.hpp"
 #include "ut/ut.hpp"
 

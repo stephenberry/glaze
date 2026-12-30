@@ -66,9 +66,6 @@
 #else
 #define ZMIJ_USE_SSE 0
 #endif
-#if ZMIJ_USE_SSE
-#include <immintrin.h>
-#endif
 
 #ifdef ZMIJ_USE_SSE4_1
 static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE);
@@ -76,6 +73,20 @@ static_assert(!ZMIJ_USE_SSE4_1 || ZMIJ_USE_SSE);
 #define ZMIJ_USE_SSE4_1 ZMIJ_USE_SSE
 #else
 #define ZMIJ_USE_SSE4_1 0
+#endif
+
+#if ZMIJ_USE_SSE
+// Avoid the full <immintrin.h> (which drags in every AVX-512 intrinsic header):
+// this file only needs SSE2, plus SSSE3/SSE4.1 when enabled.
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif ZMIJ_USE_SSE4_1
+#include <smmintrin.h>
+#elif defined(__SSSE3__)
+#include <tmmintrin.h>
+#else
+#include <emmintrin.h>
+#endif
 #endif
 
 #ifdef __aarch64__
@@ -845,7 +856,9 @@ namespace glz::zmij
             __m128i mask128 = _mm_cmpgt_epi8(bcd, _mm_setzero_si128());
             uint64_t mask = _mm_movemask_epi8(mask128);
 #if defined(__LZCNT__) && !defined(ZMIJ_NO_BUILTINS)
-            int len = 32 - _lzcnt_u32(mask);
+            // Use the builtin instead of _lzcnt_u32 so this header does not need
+            // <immintrin.h> just for the LZCNT intrinsic on non-AVX targets.
+            int len = mask ? 32 - __builtin_clz(static_cast<uint32_t>(mask)) : 0;
 #else
             int len = 63 - clz((mask << 1) | 1);
 #endif

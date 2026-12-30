@@ -8,7 +8,7 @@
 #include "glaze/beve.hpp"
 #include "glaze/bson.hpp"
 #include "glaze/cbor.hpp"
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/jsonb.hpp"
 #include "glaze/msgpack.hpp"
 #include "glaze/toml.hpp"

@@ -17,7 +17,8 @@
 #include <string_view>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
+#include "glaze/simd/backends.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

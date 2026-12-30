@@ -17,7 +17,7 @@
 #include <random>
 #include <string>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/util/zmij.hpp"
 
 static int failures = 0;

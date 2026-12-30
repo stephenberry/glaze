@@ -2,7 +2,7 @@
 // For the license information refer to glaze.hpp
 
 #include "glaze/compare/approx.hpp"
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

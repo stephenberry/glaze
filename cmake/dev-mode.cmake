@@ -21,7 +21,9 @@ source_group(TREE "${PROJECT_SOURCE_DIR}/include" PREFIX headers FILES ${headers
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/*.cpp")
 source_group(TREE "${PROJECT_SOURCE_DIR}/src" PREFIX sources FILES ${sources})
 
-add_executable(glaze_ide ${sources} ${headers})
+# Only built when requested: compiling src/main.cpp to populate the IDE target
+# is not part of the normal build/test critical path.
+add_executable(glaze_ide EXCLUDE_FROM_ALL ${sources} ${headers})
 
 target_link_libraries(glaze_ide PRIVATE glaze::glaze)
 

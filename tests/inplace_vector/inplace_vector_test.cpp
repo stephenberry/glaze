@@ -9,7 +9,7 @@
 
 #include "glaze/beve.hpp"
 #include "glaze/cbor.hpp"
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "glaze/msgpack.hpp"
 #include "ut/ut.hpp"
 

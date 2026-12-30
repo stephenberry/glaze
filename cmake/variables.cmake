@@ -11,8 +11,10 @@ if(PROJECT_IS_TOP_LEVEL)
     glaze_DEVELOPER_MODE "Enable developer mode" ON
     "PROJECT_IS_TOP_LEVEL" OFF
   )
+  # Fuzzers are opt-in: they add ~25 extra compilations to every default build
+  # (and CI test jobs), while quickfuzz.yml enables them explicitly.
   cmake_dependent_option(
-    glaze_ENABLE_FUZZING "Enable building fuzzers" ON
+    glaze_ENABLE_FUZZING "Enable building fuzzers" OFF
     "PROJECT_IS_TOP_LEVEL" OFF
   )
 endif()

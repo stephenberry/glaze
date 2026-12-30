@@ -18,7 +18,7 @@
 #include <string_view>
 #include <vector>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 
 int main(int argc, char**)
 {

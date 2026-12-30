@@ -4,7 +4,7 @@
 #include <random>
 #include <unordered_map>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
 using namespace ut;

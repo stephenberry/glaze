@@ -6,7 +6,7 @@
 
 #include <string>
 
-#include "glaze/glaze.hpp"
+#include "glaze/json.hpp"
 #include "ut/ut.hpp"
 #include "wide_variant_types.hpp"
 

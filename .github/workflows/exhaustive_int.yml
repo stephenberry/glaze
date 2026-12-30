@@ -57,7 +57,8 @@ jobs:
           -DCMAKE_C_COMPILER=${{env.CC}} \
           -DCMAKE_CXX_COMPILER=${{env.CXX}} \
           -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
-          -DBUILD_TESTING=Off
+          -DBUILD_TESTING=Off \
+          -Dglaze_ENABLE_FUZZING=ON
 
     - name: Build
       run: cmake --build build -j $(nproc)
