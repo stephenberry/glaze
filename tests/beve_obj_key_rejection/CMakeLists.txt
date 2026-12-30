@@ -18,7 +18,8 @@ function(glz_add_beve_obj_key_rejection case message)
     )
     set_tests_properties(${target} PROPERTIES
         PASS_REGULAR_EXPRESSION "${message}"
-        RESOURCE_LOCK glz_build_tree)
+        RESOURCE_LOCK glz_build_tree
+        LABELS compile_rejection)
 endfunction()
 
 foreach(case IN ITEMS INT_KEY FLOAT_KEY CHAR_KEY MIXED_KEYS OBJ_COPY_INT_KEY MERGE_INT_KEY SIZE_INT_KEY)

@@ -5,6 +5,10 @@ enable_language(CXX)
 
 set_property(GLOBAL PROPERTY USE_FOLDERS YES)
 
+# From C++20 on, CMake scans every source for module dependencies before compiling it. Nothing here
+# uses modules.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)

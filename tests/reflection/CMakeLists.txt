@@ -41,4 +41,5 @@ add_test(
    COMMAND "${CMAKE_COMMAND}" --build "${CMAKE_BINARY_DIR}" --target duplicate_key_rejection --config
            $<CONFIG>)
 set_tests_properties(duplicate_key_rejection PROPERTIES PASS_REGULAR_EXPRESSION "glz::meta contains a duplicate key"
-                                                         RESOURCE_LOCK glz_build_tree)
+                                                         RESOURCE_LOCK glz_build_tree
+                                                         LABELS compile_rejection)

@@ -10,6 +10,9 @@ set(JSON_TEST_SOURCES
 )
 set(JSON_VARIANT_SUPPORT_SOURCES json_variant_support_test.cpp)
 
+# Builds each test added below a second time, with GLZ_NULL_TERMINATED=false
+option(glaze_BUILD_NON_NULL_TERMINATED_TESTS "Also build the JSON tests for buffers that are not null terminated" ON)
+
 function(add_glz_json_test target)
     add_executable(${target} ${ARGN})
     target_link_libraries(${target} PRIVATE glz_test_common)
@@ -21,6 +24,10 @@ function(add_glz_json_test target)
     add_test(NAME ${target} COMMAND ${target})
 
     target_code_coverage(${target} AUTO ALL)
+
+    if (NOT glaze_BUILD_NON_NULL_TERMINATED_TESTS)
+        return()
+    endif ()
 
     set(non_null_target ${target}_non_null)
     add_executable(${non_null_target} ${ARGN})
@@ -38,7 +45,10 @@ add_glz_json_test(${PROJECT_NAME} ${JSON_TEST_SOURCES})
 add_glz_json_test(json_variant_support_test ${JSON_VARIANT_SUPPORT_SOURCES})
 add_glz_json_test(bounded_tuple_test bounded_tuple_test.cpp)
 
-set_tests_properties(json_test json_test_non_null PROPERTIES TIMEOUT 60)
+set_tests_properties(json_test PROPERTIES TIMEOUT 60)
+if (glaze_BUILD_NON_NULL_TERMINATED_TESTS)
+    set_tests_properties(json_test_non_null PROPERTIES TIMEOUT 60)
+endif ()
 
 ## glz::generic test
 

@@ -17,5 +17,6 @@ foreach(format IN ITEMS BEVE CBOR MSGPACK JSONB BSON)
     )
     set_tests_properties(${target} PROPERTIES
         PASS_REGULAR_EXPRESSION "cannot be read from a null-terminated C string"
-        RESOURCE_LOCK glz_build_tree)
+        RESOURCE_LOCK glz_build_tree
+        LABELS compile_rejection)
 endforeach()
