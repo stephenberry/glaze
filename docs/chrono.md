@@ -271,6 +271,8 @@ Event parsed{};
 auto ec = glz::read_json(parsed, json);           // parsed.start == e.start
 ```
 
+A nullable member such as `std::optional<std::chrono::system_clock::time_point>` works too: the pattern applies to the value inside, and an empty member is skipped or written as `null` as usual (see [Nullable members](wrappers.md#nullable-members)).
+
 The member pointer and pattern are passed as ordinary arguments (not template parameters), so fields that share a member type but differ in format do not each spin up a fresh set of template instantiations. The pattern is still a compile-time literal and is validated at compile time.
 
 Supported conversion specifiers (locale-independent by design):
@@ -318,6 +320,8 @@ struct glz::meta<Reading> {
 ```
 
 Unlike `glz::epoch_time<Duration>` (a storage type you declare your member as), `glz::epoch_count` wraps an ordinary `system_clock` time-point member in place, so you can keep the field's native type. Like `date_format`, it routes through the JSON serializer (so it also works for NDJSON and stencil output) and is a compile error under the native-encoding backends (BEVE, CBOR, MsgPack, BSON, TOML).
+
+As with `date_format`, the member can be nullable.
 
 Unix time does not count leap seconds, so a `utc_clock` member is converted to Unix time and a leap second is written as the `:59` second before it. Use the default ISO 8601 form to preserve leap seconds.
 

@@ -857,7 +857,7 @@ namespace glz
 
                   bool is_null = false;
                   if constexpr (nullable_wrapper<val_t>)
-                     is_null = !bool(element()(value).val);
+                     is_null = wrapped_member_is_null(element()(value));
                   else
                      is_null = toml_value_is_null(get_member(value, element()));
 
@@ -1107,7 +1107,7 @@ namespace glz
                };
 
                if constexpr (nullable_wrapper<val_t>)
-                  return !bool(element()(value).val);
+                  return wrapped_member_is_null(element()(value));
                else
                   return toml_value_is_null(get_member(value, element()));
             }

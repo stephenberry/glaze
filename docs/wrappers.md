@@ -46,6 +46,36 @@ glz::epoch_count<std::chrono::milliseconds>(&T::time_point) // Write a system_cl
 > [!NOTE]
 > Unlike the wrappers above, `glz::date_format` and `glz::epoch_count` take the member pointer as a value argument rather than a non-type template parameter, and they live in `#include "glaze/chrono.hpp"`. See [std::chrono Support](chrono.md#per-field-format-customization) for the supported tokens, compile-time validation, and limitations.
 
+## Nullable members
+
+A wrapper on a nullable member (`std::optional`, `std::unique_ptr`, `std::shared_ptr`, a raw pointer, or your own [nullable type](./nullable-types.md)) applies to the value inside:
+
+```c++
+struct measurement
+{
+   std::optional<double> value{};
+   std::optional<std::chrono::system_clock::time_point> taken{};
+};
+
+template <>
+struct glz::meta<measurement>
+{
+   using T = measurement;
+   static constexpr auto value = object("value", glz::float_format<&T::value, "{:.2f}">, //
+                                        "taken", glz::date_format(&T::taken, "%F %T"));
+};
+```
+
+```c++
+measurement obj{.value = 3.14159};
+expect(glz::write_json(obj) == R"({"value":3.14})");
+```
+
+A null member behaves as it does without the wrapper. It is left out or written as `null`, depending on `skip_null_members`. The input can be `null`, and `error_on_missing_keys` does not require the key.
+
+- The function of a `glz::read_constraint` takes the nullable itself, so it can also decide about null.
+- `glz::quoted` writes the JSON of its member as a string, which is `"null"` for a null member that is not skipped. It reads both `"null"` and `null`.
+
 ## Associated glz::opts
 
 `glz::opts` is the compile time options struct passed to most of Glaze functions to configure read/write behavior. Many wrappers are associated with compile time options that can be set via a custom options struct inheriting from `glz::opts`.

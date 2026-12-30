@@ -392,6 +392,7 @@ namespace glz
    };
 
    template <nullable_wrapper T>
+      requires(!is_read_constraint<T>)
    struct from<MSGPACK, T>
    {
       template <auto Opts, class Value, is_context Ctx, class It, class End>

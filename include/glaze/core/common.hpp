@@ -515,6 +515,22 @@ namespace glz
    template <class T>
    concept nullable_like = nullable_t<T> && !is_expected<T> && !std::is_array_v<T>;
 
+   // Unwrap nested nullable types (e.g. std::optional<std::optional<std::string>> -> std::string)
+   template <class T>
+   struct unwrap_nullable
+   {
+      using type = T;
+   };
+
+   template <nullable_t T>
+   struct unwrap_nullable<T>
+   {
+      using type = typename unwrap_nullable<std::decay_t<decltype(*std::declval<T>())>>::type;
+   };
+
+   template <class T>
+   using unwrap_nullable_t = typename unwrap_nullable<T>::type;
+
    // For optional like types that cannot overload `operator bool()`
    template <class T>
    concept nullable_value_t = !meta_value_t<T> && requires(T t) {
@@ -745,6 +761,75 @@ namespace glz
    template <class T>
    array_variant(T) -> array_variant<T>; // Only needed on older compilers until we move to template alias deduction
 
+   // Whether the member behind a nullable_wrapper is null. glz::read_constraint holds the object rather than
+   // the member, because its constraint also takes the object, and reaches the member through its target.
+   template <nullable_wrapper T>
+   constexpr bool wrapped_member_is_null(const T& wrapper)
+   {
+      if constexpr (requires { wrapper.target; }) {
+         return !bool(get_member(wrapper.val, wrapper.target));
+      }
+      else {
+         return !bool(wrapper.val);
+      }
+   }
+
+   template <class T, class Bind>
+   constexpr auto wrap_member(T& member, Bind bind);
+
+   // A field wrapper (glz::as_array, glz::float_format, ...) applied to a nullable member. The view is null
+   // when the member is, and otherwise yields the wrapper bound to the value inside. The nullable reader and
+   // writer of each format thus handle null, and the wrapper only ever sees a value.
+   template <class T, class Bind>
+   struct nullable_view final
+   {
+      static constexpr auto glaze_reflect = false;
+      using value_type = decltype(wrap_member(*std::declval<T&>(), std::declval<Bind>()));
+
+      T& val;
+      Bind bind;
+
+      constexpr explicit operator bool() const { return bool(val); }
+      constexpr value_type operator*() const { return wrap_member(*val, bind); }
+
+      void reset() const
+      {
+         // As for an unwrapped member, null leaves a raw pointer where it points
+         if constexpr (requires { val.reset(); }) {
+            val.reset();
+         }
+      }
+
+      void emplace() const
+         requires requires(T& v) { v.emplace(); }
+      {
+         val.emplace();
+      }
+   };
+
+   // Applies a field wrapper to a member. `bind` makes the wrapper from a reference to the value.
+   template <class T, class Bind>
+   constexpr auto wrap_member(T& member, Bind bind)
+   {
+      if constexpr (nullable_like<T>) {
+         return nullable_view<T, Bind>{member, bind};
+      }
+      else {
+         return bind(member);
+      }
+   }
+
+   // The `bind` of a wrapper that needs nothing but the value
+   template <template <class> class Wrapper>
+   struct bind_wrapper
+   {
+      template <class T>
+      constexpr auto operator()(T& val) const
+      {
+         return Wrapper<T>{val};
+      }
+   };
+
    template <class T>
    struct as_array_wrapper final
    {
@@ -755,11 +840,7 @@ namespace glz
    template <auto MemPtr>
    constexpr auto as_array_impl() noexcept
    {
-      return [](auto&& value) {
-         using Value = std::decay_t<decltype(value)>;
-         using Member = std::decay_t<member_t<Value, decltype(MemPtr)>>;
-         return as_array_wrapper<Member>{get_member(value, MemPtr)};
-      };
+      return [](auto&& value) { return wrap_member(get_member(value, MemPtr), bind_wrapper<as_array_wrapper>{}); };
    }
 
    template <auto MemPtr>

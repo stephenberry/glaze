@@ -10,6 +10,7 @@
 
 #include "glaze/core/buffer_traits.hpp"
 #include "glaze/core/chrono.hpp"
+#include "glaze/core/constraint.hpp"
 #include "glaze/core/opts.hpp"
 #include "glaze/core/reflect.hpp"
 #include "glaze/core/seek.hpp"
@@ -468,6 +469,7 @@ namespace glz
    };
 
    template <nullable_wrapper T>
+      requires(!is_read_constraint<T>)
    struct to<MSGPACK, T>
    {
       template <auto Opts, class Value, is_context Ctx, class B, class IX>

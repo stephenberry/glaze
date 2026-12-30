@@ -220,6 +220,17 @@ namespace glz
       }
    }
 
+   struct bind_date_format
+   {
+      std::string_view fmt;
+
+      template <class T>
+      constexpr auto operator()(T& val) const
+      {
+         return date_format_t<T>{val, fmt};
+      }
+   };
+
    // The object element: an invocable value carrying the member pointer + format. When the
    // serializer iterates the meta object it calls this with the live instance (the same
    // std::invocable dispatch every glaze field wrapper uses) to bind the member by reference.
@@ -229,18 +240,14 @@ namespace glz
       MemPtr ptr;
       std::string_view fmt;
 
-      constexpr auto operator()(auto&& parent) const
-      {
-         using Mem = std::remove_reference_t<decltype(parent.*ptr)>;
-         return date_format_t<Mem>{parent.*ptr, fmt};
-      }
+      constexpr auto operator()(auto&& parent) const { return wrap_member(parent.*ptr, bind_date_format{fmt}); }
    };
 
    // Usage: glz::date_format(&T::member, "%Y-%m-%d %H:%M:%S")
    template <class MemPtr>
    consteval auto date_format(MemPtr ptr, const char* fmt)
    {
-      using Mem = std::remove_cvref_t<typename unwrap_pointer<MemPtr>::type>;
+      using Mem = unwrap_nullable_t<std::remove_cvref_t<typename unwrap_pointer<MemPtr>::type>>;
       const std::string_view sv{fmt};
       chrono_detail::validate_date_format<Mem>(sv);
       return date_format_spec<MemPtr>{ptr, sv};
@@ -314,23 +321,29 @@ namespace glz
       }
    };
 
+   template <class Duration>
+   struct bind_epoch_count
+   {
+      template <class T>
+      constexpr auto operator()(T& val) const
+      {
+         return epoch_count_t<Duration, T>{val};
+      }
+   };
+
    template <class Duration, class MemPtr>
    struct epoch_count_spec
    {
       MemPtr ptr;
 
-      constexpr auto operator()(auto&& parent) const
-      {
-         using Mem = std::remove_reference_t<decltype(parent.*ptr)>;
-         return epoch_count_t<Duration, Mem>{parent.*ptr};
-      }
+      constexpr auto operator()(auto&& parent) const { return wrap_member(parent.*ptr, bind_epoch_count<Duration>{}); }
    };
 
    // Usage: glz::epoch_count<std::chrono::milliseconds>(&T::member)
    template <class Duration, class MemPtr>
    constexpr auto epoch_count(MemPtr ptr)
    {
-      using Mem = std::remove_cvref_t<typename unwrap_pointer<MemPtr>::type>;
+      using Mem = unwrap_nullable_t<std::remove_cvref_t<typename unwrap_pointer<MemPtr>::type>>;
       static_assert(is_calendar_time_point<Mem>,
                     "glz::epoch_count requires a std::chrono::system_clock or utc_clock time_point member");
       static_assert(is_duration<Duration>,

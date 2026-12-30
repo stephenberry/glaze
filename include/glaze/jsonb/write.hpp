@@ -400,7 +400,7 @@ namespace glz
                   else {
                      const auto is_null = [&]() {
                         if constexpr (nullable_wrapper<val_t>) {
-                           return !bool(member(value).val);
+                           return wrapped_member_is_null(member(value));
                         }
                         else if constexpr (nullable_value_t<val_t>) {
                            return !get_member(value, member).has_value();

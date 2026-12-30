@@ -1549,7 +1549,7 @@ namespace glz
                            };
 
                            if constexpr (nullable_wrapper<val_t>) {
-                              return !bool(element()(value).val);
+                              return wrapped_member_is_null(element()(value));
                            }
                            else if constexpr (nullable_value_t<val_t>) {
                               return !get_member(value, element()).has_value();
@@ -1701,7 +1701,7 @@ namespace glz
                            };
 
                            if constexpr (nullable_wrapper<val_t>) {
-                              return !bool(element()(value).val);
+                              return wrapped_member_is_null(element()(value));
                            }
                            else if constexpr (nullable_value_t<val_t>) {
                               return !get_member(value, element()).has_value();

@@ -72,13 +72,13 @@ namespace glz
    template <auto MemPtr>
    GLZ_ALWAYS_INLINE constexpr decltype(auto) raw_string_impl() noexcept
    {
-      return [](auto&& val) { return raw_string_t<std::remove_reference_t<decltype(val.*MemPtr)>>{val.*MemPtr}; };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_wrapper<raw_string_t>{}); };
    }
 
    template <auto MemPtr>
    GLZ_ALWAYS_INLINE constexpr decltype(auto) escaped_impl() noexcept
    {
-      return [](auto&& val) { return escaped_t<std::remove_reference_t<decltype(val.*MemPtr)>>{val.*MemPtr}; };
+      return [](auto&& val) { return wrap_member(val.*MemPtr, bind_wrapper<escaped_t>{}); };
    }
 
    template <auto MemPtr>
