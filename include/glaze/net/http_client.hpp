@@ -537,6 +537,34 @@ namespace glz
          return result;
       }
 
+      // The chunk-size token of one chunked-body size line (RFC 9112 7.1):
+      //
+      //   chunk      = chunk-size [ chunk-ext ] CRLF
+      //   chunk-size = 1*HEXDIG
+      //   chunk-ext  = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
+      //
+      // `line` is one size line with its CRLF already removed. Extensions carry no framing
+      // information and an unrecognized one must be ignored (7.1.1), as must the BWS the
+      // grammar allows in front of it, which a recipient parses for and removes (RFC 9110
+      // 5.6.3). What is left has to be the chunk-size and nothing else.
+      //
+      // Every caller then checks that std::from_chars consumed the whole token, because it
+      // stops at the first byte it cannot use and still reports success. On an error code
+      // alone "0x10" reads as 0 - from_chars never takes an 0x prefix - and ends the body,
+      // where a strtol-based intermediary reads 16: the response is cut short at that line
+      // and handed back as a complete 200, and the octets the sender framed stay on the
+      // socket. The pool hands an HTTPS connection out without the peek that would notice
+      // them, since acquire() can only peek plaintext, so the next request on it reads
+      // those octets as its own status line.
+      [[nodiscard]] inline std::string_view chunk_size_token(std::string_view line) noexcept
+      {
+         if (const auto ext = line.find(';'); ext != std::string_view::npos) {
+            line = line.substr(0, ext);
+         }
+         const auto last = line.find_last_not_of(" \t");
+         return (last == std::string_view::npos) ? std::string_view{} : line.substr(0, last + 1);
+      }
+
       // Sets the Content-Type header to application/json if the Content-Type
       // header is not already set.
       inline glz::http_headers with_json_content_type(glz::http_headers headers)
@@ -2646,16 +2674,15 @@ namespace glz
                                                 bytes_transferred - 2}; // -2 to exclude CRLF
 
                      // Ignore chunk extensions
-                     auto semi_pos = line_view.find(';');
-                     if (semi_pos != std::string_view::npos) {
-                        line_view = line_view.substr(0, semi_pos);
-                     }
+                     line_view = detail::chunk_size_token(line_view);
 
                      size_t chunk_size;
                      auto [ptr, parse_ec] =
                         std::from_chars(line_view.data(), line_view.data() + line_view.size(), chunk_size, 16);
 
-                     if (parse_ec != std::errc{}) {
+                     // A size line with a trailing remainder is a malformed message, so the
+                     // end pointer is checked as well (RFC 9112 7.1).
+                     if (parse_ec != std::errc{} || ptr != line_view.data() + line_view.size()) {
                         if (on_error) on_error(std::make_error_code(std::errc::protocol_error));
                         if (on_disconnect) on_disconnect();
                         return;
@@ -3114,15 +3141,14 @@ namespace glz
                   std::string_view chunk_size_str = size_line.substr(0, crlf_pos);
 
                   // Ignore chunk extensions
-                  auto semi_pos = chunk_size_str.find(';');
-                  if (semi_pos != std::string_view::npos) {
-                     chunk_size_str = chunk_size_str.substr(0, semi_pos);
-                  }
+                  chunk_size_str = detail::chunk_size_token(chunk_size_str);
 
                   size_t chunk_size = 0;
                   auto [ptr, parse_ec] = std::from_chars(chunk_size_str.data(),
                                                          chunk_size_str.data() + chunk_size_str.size(), chunk_size, 16);
-                  if (parse_ec != std::errc{}) {
+                  // A size line with a trailing remainder is a malformed message, so the end
+                  // pointer is checked as well (RFC 9112 7.1).
+                  if (parse_ec != std::errc{} || ptr != chunk_size_str.data() + chunk_size_str.size()) {
                      r.outcome = std::unexpected(std::make_error_code(std::errc::protocol_error));
                      return r;
                   }
@@ -3601,15 +3627,14 @@ namespace glz
                                                 bytes_transferred - 2}; // exclude CRLF
 
                      // Ignore chunk extensions
-                     auto semi_pos = size_line.find(';');
-                     if (semi_pos != std::string_view::npos) {
-                        size_line = size_line.substr(0, semi_pos);
-                     }
+                     size_line = detail::chunk_size_token(size_line);
 
                      size_t chunk_size = 0;
                      auto [ptr, parse_ec] =
                         std::from_chars(size_line.data(), size_line.data() + size_line.size(), chunk_size, 16);
-                     if (parse_ec != std::errc{}) {
+                     // A size line with a trailing remainder is a malformed message, so the
+                     // end pointer is checked as well (RFC 9112 7.1).
+                     if (parse_ec != std::errc{} || ptr != size_line.data() + size_line.size()) {
                         handler(std::unexpected(std::make_error_code(std::errc::protocol_error)));
                         return;
                      }

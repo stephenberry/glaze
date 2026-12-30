@@ -1651,6 +1651,104 @@ suite chunked_raw_socket_tests = [] {
       expect(!result.has_value()) << "Malformed chunk size should return an error";
    };
 
+   // RFC 9112 7.1: chunk-size = 1*HEXDIG. std::from_chars stops at the first byte it cannot
+   // use and still reports success, so a size line whose leading hex digits parse was accepted
+   // with its remainder ignored. "0x10" reads as 0 (from_chars never takes an 0x prefix) and
+   // ends the message, while a strtol-based intermediary reads 16: the body is cut short at
+   // that line and handed back as a complete 200, and the octets the sender framed stay on the
+   // socket for whatever reads it next.
+   "raw_chunk_size_trailing_junk_rejected"_test = [&] {
+      uint16_t port = 0;
+      std::string raw =
+         "HTTP/1.1 200 OK\r\n"
+         "Transfer-Encoding: chunked\r\n"
+         "\r\n"
+         "0x10\r\n"
+         "AAAAAAAAAAAAAAAA\r\n"
+         "0\r\n"
+         "\r\n";
+
+      auto server_thread = start_raw_server(port, raw);
+
+      glz::http_client client;
+      auto result = client.get("http://127.0.0.1:" + std::to_string(port) + "/test");
+
+      server_thread.join();
+
+      expect(!result.has_value()) << "A chunk size with a trailing remainder should return an error";
+      if (result) {
+         expect(result->response_body == "AAAAAAAAAAAAAAAA")
+            << "truncated body reported as a complete response: [" << result->response_body << "]";
+      }
+   };
+
+   // Same size line on the streaming path, which parses chunk sizes in read_chunk_size.
+   "raw_chunk_size_trailing_junk_streaming_rejected"_test = [&] {
+      uint16_t port = 0;
+      std::string raw =
+         "HTTP/1.1 200 OK\r\n"
+         "Transfer-Encoding: chunked\r\n"
+         "\r\n"
+         "5junk\r\n"
+         "Hello\r\n"
+         "0\r\n"
+         "\r\n";
+
+      auto server_thread = start_raw_server(port, raw);
+
+      glz::http_client client;
+      std::atomic<bool> error_fired{false};
+      std::promise<void> done;
+      auto done_future = done.get_future();
+      std::atomic<bool> done_set{false};
+      auto finish = [&] {
+         if (!done_set.exchange(true)) done.set_value();
+      };
+
+      auto conn = client.stream_request_v2({
+         .url = "http://127.0.0.1:" + std::to_string(port) + "/test",
+         .body = {},
+         .headers = {},
+         .on_data = [](std::string_view) {},
+         .on_error = [&](std::error_code) { error_fired = true; },
+         .on_connect = {},
+         .on_disconnect = [&] { finish(); },
+      });
+
+      done_future.wait_for(std::chrono::seconds(5));
+      server_thread.join();
+
+      expect(error_fired.load()) << "a chunk size with a trailing remainder should surface an error";
+   };
+
+   // The grammar allows BWS in front of a chunk extension, so trimming it is not the same as
+   // accepting a trailing remainder. These lines must keep parsing.
+   "raw_chunk_size_bws_before_extension"_test = [&] {
+      uint16_t port = 0;
+      std::string raw =
+         "HTTP/1.1 200 OK\r\n"
+         "Transfer-Encoding: chunked\r\n"
+         "\r\n"
+         "5 ;ext=val\r\n"
+         "Hello\r\n"
+         "6\t;another\r\n"
+         " World\r\n"
+         "0 ;done\r\n"
+         "\r\n";
+
+      auto server_thread = start_raw_server(port, raw);
+
+      glz::http_client client;
+      auto result = client.get("http://127.0.0.1:" + std::to_string(port) + "/test");
+
+      server_thread.join();
+
+      expect(result.has_value()) << "BWS before a chunk extension should still parse";
+      if (result) {
+         expect(result->response_body == "Hello World");
+      }
+   };
+
    // A malicious server can send a chunk-size line near SIZE_MAX. chunk_size + 2 then wraps
    // in the chunk-body reader, the buffered-size check passes with a tiny length, and the
    // streaming reader would hand on_data a string_view of chunk_size bytes over a few-byte
