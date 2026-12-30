@@ -789,6 +789,57 @@ struct glz::meta<ConfigService>
    static constexpr auto value = object(&T::getAllConfigs);
 };
 
+suite trailing_dot_or_space_capture_tests = [] {
+   "wildcard_rejects_parent_with_trailing_space"_test = [] {
+      glz::http_router router;
+      router.get("/files/*path", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      auto [handler, params] = router.match(glz::http_method::GET, "/files/..%20");
+      expect(handler == nullptr);
+   };
+
+   "wildcard_rejects_parent_with_trailing_space_and_dot"_test = [] {
+      glz::http_router router;
+      router.get("/files/*path", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      auto [handler, params] = router.match(glz::http_method::GET, "/files/..%20%2e");
+      expect(handler == nullptr);
+   };
+
+   "param_rejects_file_with_trailing_dot"_test = [] {
+      glz::http_router router;
+      router.get("/download/:name", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      auto [handler, params] = router.match(glz::http_method::GET, "/download/report.txt%2e");
+      expect(handler == nullptr);
+   };
+
+   "param_rejects_file_with_trailing_space"_test = [] {
+      glz::http_router router;
+      router.get("/download/:name", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      auto [handler, params] = router.match(glz::http_method::GET, "/download/report.txt%20");
+      expect(handler == nullptr);
+   };
+
+   "wildcard_rejects_nested_file_with_trailing_space_and_dot"_test = [] {
+      glz::http_router router;
+      router.get("/files/*path", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      auto [handler, params] = router.match(glz::http_method::GET, "/files/docs/report.txt%20%2e");
+      expect(handler == nullptr);
+      auto [control_handler, control_params] = router.match(glz::http_method::GET, "/files/docs/my%20report.txt");
+      expect(control_handler != nullptr);
+      expect(control_params.at("path") == "docs/my report.txt");
+   };
+
+   "match_pattern_unmatched_wildcard_terminates"_test = [] {
+      expect(!glz::match_pattern("aaaaaaaa", "*z"));
+      expect(!glz::match_pattern("aaaaaaaa", "*a*a*a*z"));
+      expect(glz::match_pattern("aaaaaaaa", "*a"));
+      expect(glz::match_pattern("aaaaaaaa", "*"));
+      expect(glz::match_pattern("a1", "*[0-9]"));
+      expect(glz::match_pattern("aa", "*a$"));
+      expect(glz::match_pattern("", "**"));
+      expect(glz::match_pattern("", "*$"));
+   };
+};
+
 suite route_replacement_tests = [] {
    "duplicate_direct_route_replaces_handler"_test = [] {
       glz::http_router router;
