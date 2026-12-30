@@ -1485,6 +1485,40 @@ suite patch_expansion_tests = [] {
       expect(doc->size() < 40u);
    };
 
+   // A budget that counted values alone would admit the same 15 doublings whatever the text weighs,
+   // turning these 2 KB documents into 65 MB.
+   "copy_amplification_of_long_text_is_bounded"_test = [] {
+      const std::string text(2000, 's');
+      for (const auto& json : {R"({"a": {"k": ")" + text + R"("}})", R"({"a": {")" + text + R"(": 1}})"}) {
+         auto doc = glz::read_json<glz::generic>(json);
+         expect(doc.has_value());
+
+         glz::patch_document ops{};
+         for (int i = 0; i < 40; ++i) {
+            ops.push_back({glz::patch_op_type::copy, "/a/k" + std::to_string(i), std::nullopt, "/a"});
+         }
+
+         const auto ec = glz::patch(*doc, ops, {.atomic = false});
+         expect(ec.ec == glz::error_code::exceeded_max_expansion) << glz::format_error(ec, "");
+         const auto size = glz::write_json(*doc).value_or("").size();
+         expect(size > text.size() && size < 2 * glz::min_patch_expansion_bytes) << size;
+      }
+   };
+
+   "copy_of_a_large_document_scales_with_the_input"_test = [] {
+      // Larger than the floor allows, but only a few times what was handed in
+      auto doc = glz::read_json<glz::generic>(R"({"a": ")" + std::string(1 << 20, 's') + R"("})");
+      expect(doc.has_value());
+
+      glz::patch_document ops{};
+      for (int i = 0; i < 8; ++i) {
+         ops.push_back({glz::patch_op_type::copy, "/c" + std::to_string(i), std::nullopt, "/a"});
+      }
+      const auto ec = glz::patch(*doc, ops);
+      expect(!ec) << glz::format_error(ec, "");
+      expect(doc->size() == 9u);
+   };
+
    "copy_within_budget_unchanged"_test = [] {
       auto doc = glz::read_json<glz::generic>(R"({"a": {"k": "v"}, "b": [1, 2, 3]})");
       expect(doc.has_value());
@@ -1503,15 +1537,16 @@ suite patch_expansion_tests = [] {
       auto doc = glz::read_json<glz::generic>(R"({"a": {"k": "v"}})");
       expect(doc.has_value());
 
-      // copying /a adds its two nodes
+      // copying /a adds an object and a string, with a one byte key and a one byte value
       glz::patch_document ops = {{glz::patch_op_type::copy, "/c", std::nullopt, "/a"}};
+      constexpr size_t cost = 2 * glz::patch_node_cost + 2;
 
       auto tight = *doc;
-      const auto refused = glz::patch(tight, ops, {.atomic = false, .max_expansion_nodes = 1});
+      const auto refused = glz::patch(tight, ops, {.atomic = false, .max_expansion_bytes = cost - 1});
       expect(refused.ec == glz::error_code::exceeded_max_expansion) << glz::format_error(refused, "");
 
       auto loose = *doc;
-      const auto allowed = glz::patch(loose, ops, {.atomic = false, .max_expansion_nodes = 1000});
+      const auto allowed = glz::patch(loose, ops, {.atomic = false, .max_expansion_bytes = cost});
       expect(!allowed) << glz::format_error(allowed, "");
       expect(loose.contains("c"));
 
@@ -1521,7 +1556,7 @@ suite patch_expansion_tests = [] {
       for (int i = 0; i < 40; ++i) {
          many.push_back({glz::patch_op_type::copy, "/a/k" + std::to_string(i), std::nullopt, "/a"});
       }
-      const auto bounded = glz::patch(seeded, many, {.atomic = false, .max_expansion_nodes = 0});
+      const auto bounded = glz::patch(seeded, many, {.atomic = false, .max_expansion_bytes = 0});
       expect(bounded.ec == glz::error_code::exceeded_max_expansion) << glz::format_error(bounded, "");
    };
 };
