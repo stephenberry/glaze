@@ -68,6 +68,145 @@ namespace glz
 
 // Glaze Feature Test Macros for breaking changes
 
+// v10.0.0 rejects C strings as input to binary formats
+//
+// Reading BEVE, CBOR, MessagePack, BSON, JSONB or EETF from a const char* is now a compile error.
+// Its length came from strlen, which stops at the first zero byte, and binary data may hold one
+// anywhere. Pass the buffer itself, or a std::string_view or std::span with an explicit size.
+#define glaze_v10_0_0_binary_c_string
+
+// v10.0.0 rejects duplicate keys in glz::meta
+//
+// Listing the same key twice for an object or an enum is now a compile error.
+#define glaze_v10_0_0_duplicate_keys
+
+// v10.0.0 rejects reading JSON into a variant whose alternatives cannot be told apart
+//
+// Alternatives with the same keys holding the same types always read as the first of them, so this
+// is now a compile error. Declare a `tag` in the variant's glz::meta. Writing is unaffected.
+#define glaze_v10_0_0_ambiguous_variants
+
+// v10.0.0 rejects BEVE keys that are not strings or integers
+//
+// These are now compile errors, where they used to write data that did not read back:
+// - a floating-point or std::complex map key, or first type of a std::pair
+// - a glz::obj or glz::obj_copy key that is not a string
+// - a map inside glz::merge, whose entries were written after the merged object instead of in it
+#define glaze_v10_0_0_beve_keys
+
+// v10.0.0 rejects map keys of type std::string_view that would dangle
+//
+// Reading TOML into a map keyed by std::string_view is now a compile error. JSONB still reads such a
+// map, but returns syntax_error for an escaped key. Use std::string keys.
+#define glaze_v10_0_0_string_view_keys
+
+// v10.0.0 validates JSON pointers
+//
+// A pointer is empty or starts with '/', and '~' appears only in "~0" and "~1" (RFC 6901). A
+// malformed pointer given as a template argument, as in glz::get_view_json<"a">, is now a compile
+// error. At runtime glz::get returns invalid_json_pointer for a malformed pointer and get_wrong_type
+// for a type mismatch. Both used to be nonexistent_json_ptr.
+#define glaze_v10_0_0_json_pointers
+
+// v10.0.0 bounds writes into char[N]
+//
+// A char[N] was written as a bare char*, so output that did not fit ran past the end. It is now a
+// bounded buffer like std::array<char, N>, and such a write returns buffer_overflow. The check reserves
+// room beyond the output, so an array only just large enough also fails: allow glz::write_padding_bytes
+// plus the length of the longest key, rounded up to a multiple of 16. A char* is still unchecked.
+#define glaze_v10_0_0_char_array_buffers
+
+// v10.0.0 honors meta<T>::skip and meta<T>::skip_if in the formats that ignored them
+//
+// - skip now applies to EETF, and to CSV with headers.
+// - skip_if now applies to every format that writes keyed objects except CSV. Only JSON and YAML
+//   block mappings used it.
+// - A data member that skip hides has no REPE, REST or JSON-RPC endpoint of its own. A skipped
+//   function can still be called.
+#define glaze_v10_0_0_skip_all_formats
+
+// v10.0.0 ends EETF property lists as Erlang requires
+//
+// This changes the wire format of proplist_layout, which Erlang could not decode. A property list
+// written by an earlier version returns unexpected_end. The default map layout is unchanged.
+#define glaze_v10_0_0_eetf_proplist
+
+// v10.0.0 enforces self_constraint in binary formats and YAML
+//
+// Only JSON checked it. BEVE, CBOR, MessagePack, BSON, JSONB and YAML now also return
+// constraint_violated. The skip_self_constraint option turns the check off.
+#define glaze_v10_0_0_self_constraint
+
+// v10.0.0 rejects malformed or unsafe input that readers used to accept
+//
+// - JSON: a missing value for an unknown key that is skipped, as in {"unknown":,"x":1}, and a name
+//   that is not one of a glz::flags type's
+// - NDJSON: records on the same line, as in {}{}
+// - glz::lazy_json: iterating a container with a missing separator or end yields an error element
+// - TOML: a dotted key that extends an inline table
+// - YAML: a sequence or mapping where a string is expected, a sequence longer than the std::array it
+//   is read into, and aliases that expand past the larger of 16 times the input (was 64) and 2 MiB
+//   (was 8). Set the max_alias_expansion_factor option for documents that need more.
+// - BEVE: a std::span read from a buffer that is not aligned for its element type
+#define glaze_v10_0_0_strict_readers
+
+// v10.0.0 limits how far copy operations in a JSON Patch may grow the document
+//
+// A patch over the limit returns exceeded_max_expansion. The default is the larger of 4 MiB and 64
+// times the size of the document and the operation values. Set patch_opts::max_expansion_bytes to change it.
+#define glaze_v10_0_0_json_patch_limit
+
+// v10.0.0 makes at() on a mutable glz::generic throw for a missing key
+//
+// It inserted a null instead. Use operator[] to insert.
+#define glaze_v10_0_0_generic_at
+
+// v10.0.0 changes generated JSON schemas and OpenAPI documents
+//
+// - A std::filesystem::path is a string, 64-bit integers carry an int64 or uint64 format, and a
+//   double has no minimum or maximum.
+// - OpenAPI documents are version 3.1.0 rather than 3.0.3, and hold each schema as a glz::generic_u64
+//   rather than a glz::schema.
+#define glaze_v10_0_0_json_schema
+
+// v10.0.0 follows the JSON-RPC 2.0 rules for responses
+//
+// A notification is never answered, even when it fails, and a batch of only notifications returns an
+// empty string rather than "[]". Parameters of the wrong type return -32602 (Invalid params) rather
+// than -32600 (Invalid request).
+#define glaze_v10_0_0_jsonrpc_responses
+
+// v10.0.0 makes writes through a registry all or nothing
+//
+// A REPE, REST or JSON-RPC write is read into a copy, which replaces the value only if the whole read
+// succeeds. Pointers, references and views into the old value do not survive a write. A type that
+// cannot be copied is still written in place.
+#define glaze_v10_0_0_registry_writes
+
+// v10.0.0 lets http_server middleware reject a request
+//
+// When middleware added with use() sets a status of 400 or above, the route handler no longer runs.
+// Middleware also runs for streaming and WebSocket routes now, which it did not before.
+#define glaze_v10_0_0_http_middleware
+
+// v10.0.0 stops the default CORS wildcard from overriding allowed_origins_validator
+//
+// allowed_origins defaults to "*", which allowed every origin the validator refused. With a validator
+// set, an origin must be accepted by it or be listed exactly.
+#define glaze_v10_0_0_cors_validator
+
+// v10.0.0 limits the headers an http_client accepts
+//
+// A response with more than 64 KiB of headers returns response_headers_too_large. Change the limit
+// with http_client::max_response_header_size.
+#define glaze_v10_0_0_http_client_headers
+
+// v10.0.0 includes base class members under C++26 P2996 reflection
+//
+// They were left out. The members of a base now come before those of the class itself. It is a compile
+// error if a base has its own glz::meta, or if two members share a name. Give the class a glz::meta.
+#define glaze_v10_0_0_p2996_base_members
+
 // v9.0.0 honors meta<T>::skip in every format that writes keyed objects
 //
 // meta<T>::skip was only consulted by JSON and YAML. BEVE, CBOR, MessagePack, TOML, BSON and
