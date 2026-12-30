@@ -235,6 +235,12 @@ namespace glz
                flush_buffer(b, ix);
             }
          }
+
+         if constexpr (Opts.layout == eetf::proplist_layout) {
+            if (n > 0) {
+               encode_list_tail(ctx, b, ix);
+            }
+         }
       }
    };
 
@@ -307,6 +313,12 @@ namespace glz
                }
             }
          });
+
+         if constexpr (Opts.layout == eetf::proplist_layout) {
+            if (member_count > 0) {
+               encode_list_tail(ctx, b, ix);
+            }
+         }
       }
    };
 

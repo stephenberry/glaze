@@ -25,6 +25,8 @@ namespace glz
                return;
             }
 
+            has_tail = has_list_tail(it);
+
             if (check_invalid_offset(ctx, it, end, term_header.second)) return;
             std::advance(it, term_header.second);
 
@@ -39,10 +41,15 @@ namespace glz
 
          field_iterator(error_code ec, Ctx&& ctx) : term_header{-1ull, -1ull} { ctx.error = ec; }
 
+         // Moves on to the next entry, or past the end of the term when there are none left
          template <auto Opts>
          bool next(Ctx&& ctx, It0&& it, It1&& end)
          {
             if (term_header.first == 0) {
+               if (has_tail) {
+                  has_tail = false;
+                  decode_list_tail(ctx, it, end);
+               }
                return false;
             }
 
@@ -66,10 +73,9 @@ namespace glz
             return true;
          }
 
-         bool empty() const { return term_header.first == 0; }
-
         private:
          header_pair term_header;
+         bool has_tail = false;
       };
 
       template <auto Opts, is_context Ctx, class It0, class It1>
@@ -321,11 +327,6 @@ namespace glz
             return;
          }
 
-         // empty term
-         if (term_it.empty()) [[unlikely]] {
-            return;
-         }
-
          static constexpr auto N = reflect<T>::size;
          while (term_it.template next<Opts>(ctx, it, end)) {
             if constexpr (N > 0) {
@@ -418,11 +419,6 @@ namespace glz
 
          auto term_it = detail::make_term_iterator<Opts>(ctx, it, end);
          if (bool(ctx.error)) [[unlikely]] {
-            return;
-         }
-
-         // empty term
-         if (term_it.empty()) [[unlikely]] {
             return;
          }
 

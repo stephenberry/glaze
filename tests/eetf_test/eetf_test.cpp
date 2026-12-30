@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <initializer_list>
 #include <map>
 #include <string>
 #include <tuple>
@@ -1080,6 +1081,184 @@ suite eetf_skip_tests = [] {
 
    "skip_and_skip_if_map_layout"_test = [&] { check.template operator()<glz::eetf::map_layout>("map"); };
    "skip_and_skip_if_proplist_layout"_test = [&] { check.template operator()<glz::eetf::proplist_layout>("proplist"); };
+};
+
+struct eetf_pair
+{
+   int a{};
+   int b{};
+   bool operator==(const eetf_pair&) const = default;
+};
+
+struct eetf_no_members
+{};
+
+// Every list here is followed by another member, which is read from the wrong place if the list's tail
+// is left behind
+struct eetf_lists
+{
+   eetf_pair first{};
+   std::vector<double> doubles{};
+   std::map<std::string, int> map{};
+   std::map<std::string, eetf_pair> pairs{};
+   std::vector<int> empty{};
+   int last{};
+   bool operator==(const eetf_lists&) const = default;
+};
+
+suite eetf_list_tail_tests = [] {
+   const auto bytes = [](const std::initializer_list<int> values) {
+      std::string result{};
+      for (const auto value : values) {
+         result.push_back(static_cast<char>(value));
+      }
+      return result;
+   };
+
+   // Without the final ERL_NIL_EXT these are not terms: Erlang's binary_to_term rejects them
+   "proplist_ends_with_a_tail"_test = [&] {
+      const auto expected = bytes({131,
+                                   ERL_LIST_EXT,
+                                   0,
+                                   0,
+                                   0,
+                                   2, //
+                                   ERL_SMALL_TUPLE_EXT,
+                                   2,
+                                   ERL_SMALL_ATOM_UTF8_EXT,
+                                   1,
+                                   'a',
+                                   ERL_SMALL_INTEGER_EXT,
+                                   1, //
+                                   ERL_SMALL_TUPLE_EXT,
+                                   2,
+                                   ERL_SMALL_ATOM_UTF8_EXT,
+                                   1,
+                                   'b',
+                                   ERL_SMALL_INTEGER_EXT,
+                                   2, //
+                                   ERL_NIL_EXT});
+      std::string buffer{};
+      expect(not glz::write_term<proplist_layout>(eetf_pair{1, 2}, buffer));
+      expect(buffer == expected);
+
+      const std::map<glz::eetf::atom, int> map{{"a"_atom, 1}, {"b"_atom, 2}};
+      buffer.clear();
+      expect(not glz::write_term<proplist_layout>(map, buffer));
+      expect(buffer == expected);
+   };
+
+   // The header of an empty list is already the whole list
+   "empty_proplist_is_a_single_nil"_test = [&] {
+      const auto expected = bytes({131, ERL_NIL_EXT});
+      std::string buffer{};
+      expect(not glz::write_term<proplist_layout>(eetf_no_members{}, buffer));
+      expect(buffer == expected);
+
+      buffer.clear();
+      expect(not glz::write_term<proplist_layout>(std::map<std::string, int>{}, buffer));
+      expect(buffer == expected);
+
+      eetf_pair value{3, 4};
+      expect(not glz::read_term<proplist_layout>(value, buffer));
+      expect(value == eetf_pair{3, 4});
+   };
+
+   "members_after_a_list_round_trip"_test = [] {
+      const eetf_lists value{.first = {1, 2},
+                             .doubles = {1.5, 2.5},
+                             .map = {{"k", 3}, {"l", 4}},
+                             .pairs = {{"m", {5, 6}}, {"n", {7, 8}}},
+                             .empty = {},
+                             .last = 9};
+      const auto check = [&]<uint8_t Layout>() {
+         std::string buffer{};
+         expect(not glz::write_term<Layout>(value, buffer));
+         eetf_lists result{};
+         const auto ec = glz::read_term<Layout>(result, buffer);
+         expect(not ec) << glz::format_error(ec, "");
+         expect(result == value);
+
+         // Every proper prefix is missing something, the last tail included
+         for (size_t n = 0; n < buffer.size(); ++n) {
+            const std::vector<char> prefix(buffer.begin(), buffer.begin() + n);
+            eetf_lists partial{};
+            expect(bool(glz::read_term<Layout>(partial, prefix))) << n;
+         }
+      };
+      check.template operator()<map_layout>();
+      check.template operator()<proplist_layout>();
+   };
+
+   "malformed_list_tails_are_errors"_test = [&] {
+      const auto list = [&](const std::initializer_list<int> tail) {
+         return bytes({131, ERL_LIST_EXT, 0, 0, 0, 1, ERL_SMALL_INTEGER_EXT, 7}) + bytes(tail);
+      };
+      const auto proplist = [&](const std::initializer_list<int> tail) {
+         return bytes({131, ERL_LIST_EXT, 0, 0, 0, 1, ERL_SMALL_TUPLE_EXT, 2, ERL_SMALL_ATOM_UTF8_EXT, 1, 'a',
+                       ERL_SMALL_INTEGER_EXT, 7}) +
+                bytes(tail);
+      };
+      std::vector<int> values{};
+      eetf_pair pair{};
+      std::map<std::string, int> map{};
+
+      expect(not glz::read_term(values, list({ERL_NIL_EXT})));
+      expect(values == std::vector<int>{7});
+      expect(not glz::read_term<proplist_layout>(pair, proplist({ERL_NIL_EXT})));
+      expect(pair.a == 7);
+      expect(not glz::read_term<proplist_layout>(map, proplist({ERL_NIL_EXT})));
+      expect(map.at("a") == 7);
+
+      // Truncated before the tail
+      expect(glz::read_term(values, list({})) == glz::error_code::unexpected_end);
+      expect(glz::read_term<proplist_layout>(pair, proplist({})) == glz::error_code::unexpected_end);
+      expect(glz::read_term<proplist_layout>(map, proplist({})) == glz::error_code::unexpected_end);
+
+      // An improper list, [7 | 8]
+      expect(glz::read_term(values, list({ERL_SMALL_INTEGER_EXT, 8})) == glz::error_code::syntax_error);
+      expect(glz::read_term<proplist_layout>(pair, proplist({ERL_SMALL_INTEGER_EXT, 8})) ==
+             glz::error_code::syntax_error);
+      expect(glz::read_term<proplist_layout>(map, proplist({ERL_SMALL_INTEGER_EXT, 8})) ==
+             glz::error_code::syntax_error);
+   };
+
+   // Erlang writes the empty list as ERL_NIL_EXT alone, but a list header with no elements is also a
+   // term, and unlike the short form it has a tail
+   "zero_length_list_header_has_a_tail"_test = [&] {
+      const auto buffer = bytes({131,
+                                 ERL_MAP_EXT,
+                                 0,
+                                 0,
+                                 0,
+                                 2, //
+                                 ERL_SMALL_ATOM_UTF8_EXT,
+                                 5,
+                                 'e',
+                                 'm',
+                                 'p',
+                                 't',
+                                 'y', //
+                                 ERL_LIST_EXT,
+                                 0,
+                                 0,
+                                 0,
+                                 0,
+                                 ERL_NIL_EXT, //
+                                 ERL_SMALL_ATOM_UTF8_EXT,
+                                 4,
+                                 'l',
+                                 'a',
+                                 's',
+                                 't',
+                                 ERL_SMALL_INTEGER_EXT,
+                                 9});
+      eetf_lists value{.empty = {1, 2}};
+      const auto ec = glz::read_term(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value.empty.empty());
+      expect(value.last == 9);
+   };
 };
 
 int main()

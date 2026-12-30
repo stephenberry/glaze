@@ -562,6 +562,28 @@ namespace glz
       return header_pair(static_cast<std::size_t>(arity), static_cast<std::size_t>(index));
    }
 
+   // Whether the list header at `it` is followed, after its elements, by a tail. ERL_NIL_EXT, the other
+   // header decode_list_header accepts, is the whole of the empty list. `it` must be readable.
+   [[nodiscard]] GLZ_ALWAYS_INLINE bool has_list_tail(auto&& it) noexcept { return uint8_t(*it) == ERL_LIST_EXT; }
+
+   // Consumes the tail of a list, which leaves `it` on whatever follows the list. Only a proper list is
+   // accepted: any other tail is a further term that a sequence of elements has no place for.
+   template <is_context Ctx, class It, class End>
+   GLZ_ALWAYS_INLINE void decode_list_tail(Ctx&& ctx, It&& it, End&& end) noexcept
+   {
+      if (it >= end) [[unlikely]] {
+         ctx.error = error_code::unexpected_end;
+         return;
+      }
+
+      if (uint8_t(*it) != ERL_NIL_EXT) [[unlikely]] {
+         ctx.error = error_code::syntax_error;
+         return;
+      }
+
+      ++it;
+   }
+
    template <auto Opts, class T>
    GLZ_ALWAYS_INLINE void decode_list(T&& value, is_context auto&& ctx, auto&& it, auto&& end)
    {
@@ -571,6 +593,7 @@ namespace glz
       if (bool(ctx.error)) {
          return;
       }
+      const bool has_tail = has_list_tail(it);
 
       // Every element is at least one byte on the wire, so an arity larger than what the buffer
       // holds is a truncated list. Checked before the resize below, which would otherwise hand
@@ -603,7 +626,9 @@ namespace glz
          value[idx] = std::move(v);
       }
 
-      // TODO handle elang list endings
+      if (has_tail) {
+         decode_list_tail(ctx, it, end);
+      }
    }
 
    template <auto Opts, class T, is_context Ctx, class It0, class It1>
@@ -780,6 +805,8 @@ namespace glz
          std::forward<Args>(args)...);
    }
 
+   // Ends a list that has elements. An empty one has no tail to write: encode_list_header already emits
+   // ERL_NIL_EXT, the whole of the empty list, for an arity of zero.
    template <class... Args>
    GLZ_ALWAYS_INLINE void encode_list_tail(Args&&... args)
    {
