@@ -104,14 +104,6 @@ endif()
 option(glaze_EETF_FORMAT "Enable Erlang external term format parsing" OFF)
 
 if(glaze_EETF_FORMAT)
-  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-  find_package(Erlang REQUIRED)
-  target_link_libraries(
-    glaze_glaze
-    INTERFACE
-      Erlang::EI
-      Erlang::Erlang
-  )
   target_compile_definitions(glaze_glaze INTERFACE GLZ_ENABLE_EETF)
 endif(glaze_EETF_FORMAT)
 

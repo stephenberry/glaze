@@ -61,7 +61,7 @@ jobs:
 
     - name: Install dependencies
       run: |
-        sudo apt-get install -y erlang-dev libeigen3-dev libssl-dev
+        sudo apt-get install -y libeigen3-dev libssl-dev
 
     - name: Install Clang
       if: startsWith(matrix.cxx, 'clang')

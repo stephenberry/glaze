@@ -52,13 +52,6 @@ jobs:
     steps:
     - uses: actions/checkout@v7
 
-    - uses: erlef/setup-beam@v1.24.1
-      env:
-        ImageOS: win25
-      with:
-        otp-version: '28.5.0.2'
-        version-type: strict
-
     - name: Install vcpkg dependencies
       run: '& "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install asio eigen3'
 
@@ -67,7 +60,6 @@ jobs:
         cmake -S "$env:GITHUB_WORKSPACE/cmake/ci/windows-header-compatibility" `
           -B "$env:GITHUB_WORKSPACE/build/windows-header-compatibility/build" `
           -DGLAZE_SOURCE_DIR="$env:GITHUB_WORKSPACE" `
-          -DERLANG_OTP_DIR="$env:INSTALL_DIR_FOR_OTP" `
           -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
 
     - name: Build

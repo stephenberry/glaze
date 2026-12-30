@@ -4,7 +4,7 @@
 # dependency first) but fails for a user who includes it directly. One generated
 # translation unit per header catches this; the build has no other purpose.
 #
-# Optional dependencies (Erlang ei, OpenSSL, Asio, Eigen) are required here so that the
+# Optional dependencies (OpenSSL, Asio, Eigen) are required here so that the
 # headers that use them are checked too.
 
 cmake_minimum_required(VERSION 3.31)
