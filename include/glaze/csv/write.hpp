@@ -33,6 +33,12 @@ namespace glz
       template <auto Opts, class T, size_t I>
       inline constexpr bool csv_skipped_on_write = check_use_headers(Opts) && skipped_on_write<Opts, T, I>;
 
+      // Whether a CSV object writer emits any field of T at all.
+      template <auto Opts, class T>
+      inline constexpr bool csv_writes_any = []<size_t... I>(std::index_sequence<I...>) {
+         return (!csv_skipped_on_write<Opts, T, I> || ...);
+      }(std::make_index_sequence<reflect<T>::size>{});
+
       // The last field a CSV object writer emits, the one that takes no trailing delimiter.
       template <auto Opts, class T>
       inline constexpr size_t csv_last_written = []<size_t... I>(std::index_sequence<I...>) {
@@ -596,7 +602,7 @@ namespace glz
          }
          else {
             // write titles
-            if constexpr (check_use_headers(Opts)) {
+            if constexpr (check_use_headers(Opts) && detail::csv_writes_any<Opts, T>) {
                for_each_written([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
@@ -648,9 +654,10 @@ namespace glz
             }
 
             size_t row = 0;
-            bool end = false;
+            // The columns are what end the loop, by running out of rows, so without any there are no rows
+            bool end = !detail::csv_writes_any<Opts, T>;
 
-            while (true) {
+            while (!end) {
                for_each_written([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
@@ -698,13 +705,13 @@ namespace glz
                      if (bool(ctx.error)) [[unlikely]] {
                         return;
                      }
+                  }
 
-                     if constexpr (I != last) {
-                        if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
-                           return;
-                        }
-                        dump(csv_delimiter<Opts>(), b, ix);
+                  if constexpr (I != last) {
+                     if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
+                        return;
                      }
+                     dump(csv_delimiter<Opts>(), b, ix);
                   }
                });
 

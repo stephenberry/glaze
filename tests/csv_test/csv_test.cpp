@@ -2792,7 +2792,62 @@ struct glz::meta<csv_accounts>
    }
 };
 
+// Nothing here is ever written
+struct csv_write_nothing
+{
+   std::vector<int> a{};
+   std::vector<int> b{};
+};
+
+template <>
+struct glz::meta<csv_write_nothing>
+{
+   static constexpr bool skip(const std::string_view, const meta_context& ctx)
+   {
+      return ctx.op == operation::serialize;
+   }
+};
+
+struct csv_array_then_scalars
+{
+   std::vector<std::array<int, 2>> v{};
+   std::vector<int> x{};
+   std::vector<int> hidden{};
+};
+
+template <>
+struct glz::meta<csv_array_then_scalars>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return key == "hidden" && ctx.op == operation::serialize;
+   }
+};
+
 suite csv_meta_skip = [] {
+   "struct with every column skipped writes nothing"_test = [] {
+      const csv_write_nothing value{{1, 2}, {3, 4}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(value, out));
+      expect(out.empty()) << out;
+
+      expect(not glz::write<glz::opts_csv{.layout = glz::rowwise}>(value, out));
+      expect(out.empty()) << out;
+   };
+
+   "column after a fixed array is delimited"_test = [] {
+      const csv_array_then_scalars value{{{1, 2}, {3, 4}}, {7, 8}, {9, 9}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(value, out));
+      expect(out == "v[0],v[1],x\n1,2,7\n3,4,8\n") << out;
+
+      csv_array_then_scalars parsed{};
+      const auto ec = glz::read<glz::opts_csv{.layout = glz::colwise}>(parsed, out);
+      expect(ec == glz::error_code::none) << glz::format_error(ec, out);
+      expect(parsed.v == value.v);
+      expect(parsed.x == value.x);
+   };
+
    "vector of structs leaves serialize-skipped columns out"_test = [] {
       const std::vector<csv_account> accounts{{1, "alice", "$2b$12$secret", true}, {2, "bob", "$2b$12$hunter2", false}};
       std::string out{};
