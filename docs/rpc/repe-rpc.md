@@ -25,6 +25,12 @@ A write to a registered value (a REPE call with a body, a REST `PUT`, or a JSON-
 - A value that cannot be copied (for example one holding a `std::mutex`, a `std::atomic`, or a container of `std::unique_ptr`) is read in place, and a rejected write can leave it partly updated. The same applies to `glz::custom` and `glz::manage` endpoints.
 - The copy is shallow through pointers: a write through a `std::shared_ptr` or raw pointer member reaches the shared object even if the write is later rejected.
 
+## Skipped members
+
+A member that `meta<T>::skip` hides from either serialization or parsing gets no endpoint of its own (REPE, REST, or JSON-RPC), so its path cannot read or write it around the skip. It is reached only through its object's endpoint, which applies the same rules as `glz::write_json` and `glz::read_json`. A member skipped only on parse is therefore read through its parent rather than at its own path.
+
+This applies to values. A skipped member function, function pointer, `std::function`, or other callable keeps its endpoint: the skip leaves it out of the object's output, and it can still be called. Leave a function out of `glz::meta` to keep it from being called.
+
 ## REPE registry locking and thread safety
 
 The `glz::repe::registry` allows users to expose C++ classes directly to the registry as an interface for network RPC calls and POST/GET calls.
