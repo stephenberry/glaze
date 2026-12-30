@@ -901,6 +901,41 @@ suite etf_untrusted_input_tests = [] {
       expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
    };
 
+   "short_terms_at_the_end_of_the_buffer_are_read"_test = [] {
+      // STRING_EXT and ATOM_EXT carry a two byte length, so a term holding one byte is four bytes
+      // long, shorter than the header of a term whose length takes four.
+      std::string buffer{};
+      expect(not glz::write_term(std::string{"a"}, buffer));
+      expect(buffer.size() == 5u);
+      std::string text{};
+      auto ec = glz::read_term(text, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(text == "a") << text;
+
+      // Erlang sends a list of small integers as a string: [5]
+      const std::array<uint8_t, 5> list{131, uint8_t(ERL_STRING_EXT), 0, 1, 5};
+      std::vector<int32_t> values{};
+      ec = glz::read_term(values, list);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(values == std::vector<int32_t>{5});
+
+      for (const auto tag : {ERL_ATOM_EXT, ERL_ATOM_UTF8_EXT}) {
+         const std::array<uint8_t, 5> term{131, uint8_t(tag), 0, 1, 'a'};
+         glz::eetf::atom atom{};
+         ec = glz::read_term(atom, term);
+         expect(not ec) << glz::format_error(ec, "");
+         expect(atom == "a");
+      }
+   };
+
+   "truncated_string_length_is_unexpected_end"_test = [] {
+      const std::array<uint8_t, 3> buffer{131, uint8_t(ERL_STRING_EXT), 0};
+      std::string value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
    "skip_over_references_lands_on_next_entry"_test = [] {
       // Two entries: an unknown key 'b' whose value is a reference term, then 'a' : 5. The skip
       // must consume exactly the reference (2 byte count, atom, creation, 4 bytes per id), so the

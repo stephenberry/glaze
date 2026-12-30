@@ -49,10 +49,13 @@ namespace glz
          case ERL_SMALL_BIG_EXT:
          case ERL_SMALL_TUPLE_EXT:
             return 1;
-         case ERL_INTEGER_EXT:
          case ERL_ATOM_EXT:
          case ERL_ATOM_UTF8_EXT:
          case ERL_STRING_EXT:
+         case ERL_NEW_REFERENCE_EXT:
+         case ERL_NEWER_REFERENCE_EXT:
+            return 2;
+         case ERL_INTEGER_EXT:
          case ERL_LARGE_BIG_EXT:
          case ERL_LIST_EXT:
          case ERL_LARGE_TUPLE_EXT:
@@ -63,9 +66,6 @@ namespace glz
             return 4;
          case ERL_BIT_BINARY_EXT:
             return 5;
-         case ERL_NEW_REFERENCE_EXT:
-         case ERL_NEWER_REFERENCE_EXT:
-            return 2;
          case ERL_FLOAT_EXT:
             return 31;
          case NEW_FLOAT_EXT:
