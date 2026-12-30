@@ -1407,8 +1407,81 @@ struct skipped_service
    skipped_account account{};
 };
 
+// A skip leaves these functions out of the object's output, which must not withdraw their endpoints
+struct skipped_functions
+{
+   int count = 1;
+   std::function<int()> ping = [] { return 42; };
+   std::function<int(int)> twice = [](int i) { return 2 * i; };
+   int next() { return ++count; }
+};
+
+template <>
+struct glz::meta<skipped_functions>
+{
+   using T = skipped_functions;
+   static constexpr auto value = object(&T::count, &T::ping, &T::twice, &T::next);
+   static constexpr bool skip(const std::string_view key, const meta_context&) { return key != "count"; }
+};
+
+// Skipped because no format can read or write it, so registering the object must not try to
+struct unserializable
+{
+   explicit unserializable(int) {}
+   unserializable(const unserializable&) = delete;
+};
+
+struct skipped_unserializable
+{
+   int count = 1;
+   unserializable handle{0};
+};
+
+template <>
+struct glz::meta<skipped_unserializable>
+{
+   using T = skipped_unserializable;
+   static constexpr auto value = object(&T::count, &T::handle);
+   static constexpr bool skip(const std::string_view key, const meta_context&) { return key == "handle"; }
+};
+
 suite skipped_member_tests = [] {
    using namespace test_helpers;
+
+   "skipped_function_keeps_its_endpoint"_test = [] {
+      glz::registry server{};
+      skipped_functions functions{};
+      server.on(functions);
+
+      auto response = call_json(server, {""});
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(response.body == R"({"count":1})") << response.body;
+
+      response = call_json(server, {"/ping"});
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(response.body == "42") << response.body;
+
+      response = call_json(server, {"/twice"}, 21);
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(response.body == "42") << response.body;
+
+      response = call_json(server, {"/next"});
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(response.body == "2") << response.body;
+   };
+
+   "skipped_member_need_not_be_serializable"_test = [] {
+      glz::registry server{};
+      skipped_unserializable object{};
+      server.on(object);
+
+      auto response = call_json(server, {""});
+      expect(response.header.ec == glz::error_code::none) << response.body;
+      expect(response.body == R"({"count":1})") << response.body;
+
+      response = call_json(server, {"/handle"});
+      expect(response.header.ec == glz::error_code::method_not_found) << response.body;
+   };
 
    "skipped_member_has_no_endpoint"_test = [] {
       glz::registry server{};
