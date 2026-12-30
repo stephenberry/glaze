@@ -451,12 +451,31 @@ namespace glz
       static bool has_embedded_nul(std::string_view path) noexcept { return path.find('\0') != std::string_view::npos; }
 
       /**
+    * @brief Detect a final component ending in a dot or space.
+    *
+    * Windows strips trailing dots and spaces from a path component, so ".. " and
+    * ".. ." name the parent directory and "report.txt." or "report.txt " alias
+    * "report.txt" there, even though none of them is a ".." component as written.
+    * Trailing separators are ignored so "report.txt./" is refused as well. This
+    * also refuses POSIX names that legitimately end in a dot or space.
+    */
+   static bool has_trailing_dot_or_space_final_component(std::string_view path) noexcept
+   {
+      while (!path.empty() && (path.back() == '/' || path.back() == '\\')) {
+         path.remove_suffix(1);
+      }
+      return !path.empty() && (path.back() == '.' || path.back() == ' ');
+   }
+
+   /**
        * @brief Whether a decoded capture may bind to a parameter: no ".." component, root or
-       * drive prefix, or NUL byte (see the three checks above).
+       * drive prefix, NUL byte, or a final component ending in a dot or space (see
+    * the four checks above).
        */
       static bool is_safe_capture(std::string_view capture) noexcept
       {
-         return !has_dot_dot_segment(capture) && !has_root_prefix(capture) && !has_embedded_nul(capture);
+         return !has_dot_dot_segment(capture) && !has_root_prefix(capture) && !has_embedded_nul(capture) &&
+             !has_trailing_dot_or_space_final_component(capture);
       }
 
       /**
@@ -872,7 +891,7 @@ namespace glz
       while (v_pos < value.size() || p_pos < pattern.size()) {
          // Pattern exhausted but value remains
          if (p_pos >= pattern.size()) {
-            if (backtrack_pattern) {
+            if (backtrack_pattern && *backtrack_value < value.size()) {
                p_pos = *backtrack_pattern;
                v_pos = ++(*backtrack_value);
                continue;
@@ -884,7 +903,7 @@ namespace glz
          if (v_pos >= value.size()) {
             if (p_pos < pattern.size() && pattern[p_pos] == '*' && p_pos == pattern.size() - 1) return true;
 
-            if (backtrack_pattern) {
+            if (backtrack_pattern && *backtrack_value < value.size()) {
                p_pos = *backtrack_pattern;
                v_pos = ++(*backtrack_value);
                continue;
@@ -914,6 +933,7 @@ namespace glz
                continue;
             }
             else if (pattern[p_pos] == '*') {
+               if (p_pos == pattern.size() - 1) return true;
                backtrack_pattern = p_pos;
                backtrack_value = v_pos;
                p_pos++;
@@ -929,11 +949,17 @@ namespace glz
                continue;
             }
             else if (pattern[p_pos] == '$' && p_pos == pattern.size() - 1) {
-               return v_pos == value.size();
+               if (v_pos == value.size()) return true;
+               if (backtrack_pattern && *backtrack_value < value.size()) {
+                  p_pos = *backtrack_pattern;
+                  v_pos = ++(*backtrack_value);
+                  continue;
+               }
+               return false;
             }
             else {
                if (pattern[p_pos] != value[v_pos]) {
-                  if (backtrack_pattern) {
+                  if (backtrack_pattern && *backtrack_value < value.size()) {
                      p_pos = *backtrack_pattern;
                      v_pos = ++(*backtrack_value);
                      continue;
@@ -947,7 +973,7 @@ namespace glz
 
          case State::Escape:
             if (p_pos >= pattern.size() || pattern[p_pos] != value[v_pos]) {
-               if (backtrack_pattern) {
+               if (backtrack_pattern && *backtrack_value < value.size()) {
                   p_pos = *backtrack_pattern;
                   v_pos = ++(*backtrack_value);
                   state = State::Literal;
@@ -965,13 +991,25 @@ namespace glz
                p_pos++;
                if (negate_class) {
                   if (char_class_match) {
-                     return false;
+                     if (backtrack_pattern && *backtrack_value < value.size()) {
+                     p_pos = *backtrack_pattern;
+                     v_pos = ++(*backtrack_value);
+                     state = State::Literal;
+                     continue;
+                  }
+                  return false;
                   }
                   v_pos++;
                }
                else {
                   if (!char_class_match) {
-                     return false;
+                     if (backtrack_pattern && *backtrack_value < value.size()) {
+                     p_pos = *backtrack_pattern;
+                     v_pos = ++(*backtrack_value);
+                     state = State::Literal;
+                     continue;
+                  }
+                  return false;
                   }
                   v_pos++;
                }
