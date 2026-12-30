@@ -318,27 +318,32 @@ namespace glz
          headers_.erase(to_remove.begin(), to_remove.end());
       }
 
-      // Disallow use on temporary objects
-      iterator begin() && = delete;
-      iterator end() && = delete;
-      const_iterator begin() const&& = delete;
-      const_iterator end() const&& = delete;
-      const_iterator cbegin() const&& = delete;
-      const_iterator cend() const&& = delete;
-      http_header& front() && = delete;
-      const http_header& front() const&& = delete;
-      http_header& back() && = delete;
-      const http_header& back() const&& = delete;
-      iterator find(std::string_view name) && = delete;
-      const_iterator find(std::string_view name) const&& = delete;
-      auto fields(std::string_view name) && = delete;
-      auto fields(std::string_view name) const&& = delete;
-      auto names() const&& = delete;
-      auto values() const&& = delete;
-      auto values(std::string_view name) const&& = delete;
-      std::optional<std::string_view> first_value(std::string_view name) const&& = delete;
-      iterator add(std::string name, std::string value) && = delete;
-      iterator set(std::string name, std::string value) && = delete;
+      iterator begin() && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      iterator end() && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      const_iterator begin() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      const_iterator end() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      const_iterator cbegin() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      const_iterator cend() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      http_header& front() && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      const http_header& front() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      http_header& back() && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      const http_header& back() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      iterator find(std::string_view name) && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      const_iterator find(std::string_view name) const&& =
+         GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      auto fields(std::string_view name) && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      auto fields(std::string_view name) const&& =
+         GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      auto names() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      auto values() const&& = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      auto values(std::string_view name) const&& =
+         GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      std::optional<std::string_view> first_value(std::string_view name) const&& =
+         GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      iterator add(std::string name,
+                   std::string value) && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
+      iterator set(std::string name,
+                   std::string value) && = GLZ_DELETE("result would dangle; keep the http_headers in a variable");
 
      private:
       std::vector<value_type> headers_;
