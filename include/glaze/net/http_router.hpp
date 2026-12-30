@@ -450,22 +450,22 @@ namespace glz
        */
       static bool has_embedded_nul(std::string_view path) noexcept { return path.find('\0') != std::string_view::npos; }
 
-      /**
-    * @brief Detect a final component ending in a dot or space.
-    *
-    * Windows strips trailing dots and spaces from a path component, so ".. " and
-    * ".. ." name the parent directory and "report.txt." or "report.txt " alias
-    * "report.txt" there, even though none of them is a ".." component as written.
-    * Trailing separators are ignored so "report.txt./" is refused as well. This
-    * also refuses POSIX names that legitimately end in a dot or space.
-    */
-   static bool has_trailing_dot_or_space_final_component(std::string_view path) noexcept
-   {
-      while (!path.empty() && (path.back() == '/' || path.back() == '\\')) {
-         path.remove_suffix(1);
+   /**
+       * @brief Detect a final component ending in a dot or space.
+       *
+       * Windows strips trailing dots and spaces from a path component, so ".. " and
+       * ".. ." name the parent directory and "report.txt." or "report.txt " alias
+       * "report.txt" there, even though none of them is a ".." component as written.
+       * Trailing separators are ignored so "report.txt./" is refused as well. This
+       * also refuses POSIX names that legitimately end in a dot or space.
+       */
+      static bool has_trailing_dot_or_space_final_component(std::string_view path) noexcept
+      {
+         while (!path.empty() && (path.back() == '/' || path.back() == '\\')) {
+            path.remove_suffix(1);
+         }
+         return !path.empty() && (path.back() == '.' || path.back() == ' ');
       }
-      return !path.empty() && (path.back() == '.' || path.back() == ' ');
-   }
 
    /**
        * @brief Whether a decoded capture may bind to a parameter: no ".." component, root or
