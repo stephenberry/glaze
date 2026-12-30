@@ -185,7 +185,7 @@ namespace glz
          case ERL_LIST_EXT: {
             // decode_list_header reads the tag plus a 4-byte arity off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, 5u)) return;
-            [[maybe_unused]] auto [arity, idx] = decode_list_header(ctx, it);
+            [[maybe_unused]] auto [arity, idx] = decode_list_header(ctx, it, end);
             if (bool(ctx.error)) {
                return;
             }
@@ -220,7 +220,7 @@ namespace glz
             // decode_tuple_header reads the tag plus the arity (1 byte for SMALL_TUPLE_EXT, 4 for
             // LARGE_TUPLE_EXT) off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, type == ERL_SMALL_TUPLE_EXT ? 2u : 5u)) return;
-            [[maybe_unused]] auto [arity, idx] = decode_tuple_header(ctx, it);
+            [[maybe_unused]] auto [arity, idx] = decode_tuple_header(ctx, it, end);
             if (bool(ctx.error)) {
                return;
             }
@@ -231,7 +231,7 @@ namespace glz
          case ERL_MAP_EXT: {
             // decode_map_header reads the tag plus a 4-byte arity off the raw pointer; bound it.
             if (check_invalid_offset(ctx, it, end, 5u)) return;
-            [[maybe_unused]] auto [arity, idx] = decode_map_header(ctx, it);
+            [[maybe_unused]] auto [arity, idx] = decode_map_header(ctx, it, end);
             if (bool(ctx.error)) {
                return;
             }
@@ -340,7 +340,7 @@ namespace glz
          if (it == end) [[unlikely]] {
             return {0, error_code::no_read_input};
          }
-         const auto version = decode_version(ctx, it);
+         const auto version = decode_version(ctx, it, end);
          if (eetf_magic_version != version) {
             return {0, error_code::version_mismatch};
          }
