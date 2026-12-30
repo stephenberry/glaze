@@ -50,6 +50,36 @@ server.bind(8443);
 server.start();
 ```
 
+### Serve over a Unix socket
+
+```cpp
+#include "glaze/net/http_server.hpp"
+#include <filesystem>
+#include <iostream>
+
+glz::unix_http_server server;
+
+// Configure routes
+server.get("/hello", [](const glz::request& /*req*/, glz::response& res) {
+    res.body("Hello, World!");
+});
+
+std::string path = "/tmp/socket";
+
+// Remove the socket if it already exists
+std::filesystem::remove(path);
+
+// Note: start() is non-blocking; block main until shutdown
+server.bind(path)
+      .with_signals(); // handle Ctrl+C (SIGINT)
+
+std::cout << "Server running on " << path << "\n";
+std::cout << "Press Ctrl+C to stop\n";
+
+server.start();
+server.wait_for_signal();
+```
+
 ## Server Configuration
 
 ### Binding and Ports
@@ -67,6 +97,23 @@ server.bind(8080);
 // IPv6 support
 server.bind("::1", 8080);  // localhost IPv6
 server.bind("::", 8080);   // all IPv6 interfaces
+```
+
+### Binding to a Unix socket
+
+```cpp
+// Only available for glz::unix_http_server and glz::unix_https_server.
+server.bind("/tmp/socket");
+
+// On POSIX, allow all users to connect to the socket...
+auto old_mask = umask(0111);
+server.bind("/tmp/socket");
+umask(old_mask);
+
+// ...or only the current user
+auto old_mask = umask(0177);
+server.bind("/tmp/socket");
+umask(old_mask);
 ```
 
 ### Thread Pool Configuration

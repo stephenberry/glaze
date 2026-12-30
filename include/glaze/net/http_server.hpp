@@ -1247,10 +1247,13 @@ namespace glz
       std::string remote_address() const override
       {
          if (socket_) {
-            try {
-               return socket_->lowest_layer().remote_endpoint().address().to_string();
-            }
-            catch (...) {
+            auto&& remote = socket_->lowest_layer().remote_endpoint();
+            if constexpr (requires { remote.address; }) {
+               try {
+                  return remote.address().to_string();
+               }
+               catch (...) {
+               }
             }
          }
          return "";
@@ -1259,10 +1262,13 @@ namespace glz
       uint16_t remote_port() const override
       {
          if (socket_) {
-            try {
-               return socket_->lowest_layer().remote_endpoint().port();
-            }
-            catch (...) {
+            auto&& remote = socket_->lowest_layer().remote_endpoint();
+            if constexpr (requires { remote.port; }) {
+               try {
+                  return remote.port();
+               }
+               catch (...) {
+               }
             }
          }
          return 0;
@@ -1598,17 +1604,29 @@ namespace glz
    };
 
    // Server implementation using non-blocking asio with WebSocket support
-   template <bool EnableTLS = false>
+   template <bool EnableTLS = false, bool Unix = false>
    struct http_server
    {
+      using protocol_type = std::conditional_t<Unix,
+#ifdef GLZ_HAS_UNIX_SOCKETS
+                                               asio::local::stream_protocol,
+#else
+                                               asio::ip::tcp,
+#endif
+                                               asio::ip::tcp>;
+
+      using acceptor_type = protocol_type::acceptor;
+      using endpoint_type = protocol_type::endpoint;
+      using underlying_socket_type = protocol_type::socket;
+
       // Socket type abstraction
       using socket_type = std::conditional_t<EnableTLS,
 #ifdef GLZ_ENABLE_SSL
-                                             asio::ssl::stream<asio::ip::tcp::socket>,
+                                             asio::ssl::stream<underlying_socket_type>,
 #else
-                                             asio::ip::tcp::socket,
+                                             underlying_socket_type,
 #endif
-                                             asio::ip::tcp::socket>;
+                                             underlying_socket_type>;
 
       /**
        * @brief Construct an HTTP server
@@ -1696,6 +1714,10 @@ namespace glz
 #else
             static_assert(!EnableTLS, "TLS support requires GLZ_ENABLE_SSL to be defined and OpenSSL to be available");
 #endif
+
+#ifndef GLZ_HAS_UNIX_SOCKETS
+            static_assert(!Unix, "Unix socket support is not available");
+#endif
          }
       }
 
@@ -1775,10 +1797,11 @@ namespace glz
       }
 
       inline http_server& bind(std::string_view address, uint16_t port)
+         requires(!Unix)
       {
          try {
-            asio::ip::tcp::endpoint endpoint(asio::ip::make_address(address), port);
-            acceptor = std::make_unique<asio::ip::tcp::acceptor>(io_executor, endpoint);
+            endpoint_type endpoint(asio::ip::make_address(address), port);
+            acceptor = std::make_unique<acceptor_type>(io_executor, endpoint);
          }
          catch (...) {
             error_handler(std::make_error_code(std::errc::address_in_use), std::source_location::current());
@@ -1786,9 +1809,29 @@ namespace glz
          return *this;
       }
 
-      inline http_server& bind(uint16_t port) { return bind("0.0.0.0", port); }
+      inline http_server& bind(uint16_t port)
+         requires(!Unix)
+      {
+         return bind("0.0.0.0", port);
+      }
+
+      inline http_server& bind(const std::string& path)
+         requires(Unix)
+      {
+#ifdef GLZ_HAS_UNIX_SOCKETS
+         try {
+            endpoint_type endpoint(path);
+            acceptor = std::make_unique<acceptor_type>(io_executor, endpoint);
+         }
+         catch (...) {
+            error_handler(std::make_error_code(std::errc::address_in_use), std::source_location::current());
+         }
+#endif
+         return *this;
+      }
 
       inline uint16_t port(asio::error_code& ec) const
+         requires(!Unix)
       {
          if (!acceptor) {
             ec = asio::error::not_connected;
@@ -1802,11 +1845,43 @@ namespace glz
       }
 
       inline uint16_t port() const
+         requires(!Unix)
       {
          if (!acceptor) {
             throw std::runtime_error("Server not bound");
          }
          return acceptor->local_endpoint().port();
+      }
+
+      inline std::optional<std::string> path(asio::error_code& ec) const
+         requires(Unix)
+      {
+#ifdef GLZ_HAS_UNIX_SOCKETS
+         if (!acceptor) {
+            ec = asio::error::not_connected;
+            return std::nullopt;
+         }
+         auto endpoint = acceptor->local_endpoint(ec);
+         if (ec) {
+            return std::nullopt;
+         }
+         return endpoint.path();
+#else
+         return std::nullopt;
+#endif
+      }
+
+      inline std::string path() const
+         requires(Unix)
+      {
+#ifdef GLZ_HAS_UNIX_SOCKETS
+         if (!acceptor) {
+            throw std::runtime_error("Server not bound");
+         }
+         return acceptor->local_endpoint().path();
+#else
+         return {};
+#endif
       }
 
       /**
@@ -2507,7 +2582,7 @@ namespace glz
      private:
       asio::any_io_executor io_executor;
       std::shared_ptr<asio::io_context> io_context;
-      std::unique_ptr<asio::ip::tcp::acceptor> acceptor;
+      std::unique_ptr<acceptor_type> acceptor;
       std::vector<std::thread> threads;
       http_router root_router;
       std::atomic<bool> running{false};
@@ -2532,14 +2607,14 @@ namespace glz
          size_t buf_len = 0; // Valid data in read_buf[0..buf_len)
          size_t buf_consumed = 0; // Bytes consumed for current request (shifted on next request)
          request request_;
-         asio::ip::tcp::endpoint remote_endpoint;
+         endpoint_type remote_endpoint;
          asio::steady_timer idle_timer;
          uint32_t request_count = 0;
          bool should_close = false;
          response response_; // Persists across keep-alive requests to reuse capacity
          std::string header_buf; // Persists across keep-alive requests to reuse capacity
 
-         connection_state(socket_type sock, asio::ip::tcp::endpoint endpoint)
+         connection_state(socket_type sock, endpoint_type endpoint)
             : socket(std::move(sock)),
               remote_endpoint(std::move(endpoint)),
               idle_timer(socket.lowest_layer().get_executor())
@@ -2592,7 +2667,7 @@ namespace glz
       // Called with shutdown_mutex held, so arming the acceptor never overlaps stop() closing it
       inline void do_accept()
       {
-         acceptor->async_accept([this](std::error_code ec, asio::ip::tcp::socket socket) {
+         acceptor->async_accept([this](std::error_code ec, underlying_socket_type socket) {
             // Accept the next connection before setting this one up. Setup can throw (an
             // allocation, the TLS stream's constructor); re-arming first means a failure there
             // loses this connection only, never the accept loop.
@@ -2659,7 +2734,7 @@ namespace glz
                // Timer expired - send FIN and cancel the pending read, so conn is released even
                // if the peer never closes its side; socket closed via RAII when conn is destroyed
                asio::error_code close_ec;
-               conn->socket.lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_send, close_ec);
+               conn->socket.lowest_layer().shutdown(underlying_socket_type::shutdown_send, close_ec);
                conn->socket.lowest_layer().cancel(close_ec);
             }
             // If ec is operation_aborted, the timer was cancelled (new request arrived)
@@ -3085,10 +3160,12 @@ namespace glz
          // Create the request object
          request& request = conn->request_;
 
-         // Lazy remote IP resolution (deferred from accept to avoid syscall + allocation per connection)
-         if (request.remote_ip.empty()) {
-            request.remote_ip = conn->remote_endpoint.address().to_string();
-            request.remote_port = conn->remote_endpoint.port();
+         if constexpr (requires { conn->remote_endpoint.port; }) {
+            // Lazy remote IP resolution (deferred from accept to avoid syscall + allocation per connection)
+            if (request.remote_ip.empty()) {
+               request.remote_ip = conn->remote_endpoint.address().to_string();
+               request.remote_port = conn->remote_endpoint.port();
+            }
          }
 
          // Parse path and query string from target
@@ -3508,7 +3585,7 @@ namespace glz
                               if (conn->should_close) {
                                  // Send FIN; socket closed via RAII when conn is destroyed
                                  asio::error_code close_ec;
-                                 conn->socket.lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_send, close_ec);
+                                 conn->socket.lowest_layer().shutdown(underlying_socket_type::shutdown_send, close_ec);
                               }
                               else {
                                  // Keep-alive: compact buffer (shift leftover pipelined data to front)
@@ -3746,4 +3823,9 @@ namespace glz
 
    // Alias for HTTPS server
    using https_server = http_server<true>;
+
+   // Aliases for HTTP server over a Unix domain socket
+   template <bool EnableTLS = false>
+   using unix_http_server = http_server<EnableTLS, true>;
+   using unix_https_server = unix_http_server<true>;
 }

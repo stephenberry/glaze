@@ -49,6 +49,10 @@
 static_assert(false, "standalone or boost asio must be included to use glaze/ext/glaze_asio.hpp");
 #endif
 
+#if defined(BOOST_ASIO_HAS_LOCAL_SOCKETS) || defined(ASIO_HAS_LOCAL_SOCKETS)
+#define GLZ_HAS_UNIX_SOCKETS
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cassert>
