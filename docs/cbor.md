@@ -39,7 +39,7 @@ A CBOR nesting level costs a single byte, so a small hostile buffer could otherw
 If you prefer exceptions over error codes:
 
 ```c++
-#include "glaze/cbor/cbor_exceptions.hpp"
+#include "glaze/exceptions/cbor_exceptions.hpp"
 
 try {
    my_struct s{};
