@@ -3963,6 +3963,27 @@ suite generic_f64_toml_tests = [] {
       expect(g.get<double>() == 42.0);
    };
 
+   "generic_f64_read_toml_prefixed_int_as_double"_test = [] {
+      // Hexadecimal/octal/binary integers are numbers too: the f64 generic
+      // stores them as double, like decimal integers, instead of failing.
+      for (const auto& [toml, expected] :
+           {std::pair{"0xDEAD_BEEF", 3735928559.0}, {"0o755", 493.0}, {"0b1010", 10.0}}) {
+         glz::generic g;
+         auto ec = glz::read_toml(g, std::string{toml});
+         expect(not ec) << glz::format_error(ec, std::string{toml});
+         expect(g.is_number());
+         expect(g.holds<double>());
+         expect(g.get<double>() == expected);
+      }
+
+      glz::generic doc;
+      const std::string toml = "mask = 0xFF\nmode = 0o644";
+      auto ec = glz::read_toml(doc, toml);
+      expect(not ec) << glz::format_error(ec, toml);
+      expect(doc["mask"].get<double>() == 255.0);
+      expect(doc["mode"].get<double>() == 420.0);
+   };
+
    "generic_f64_roundtrip_toml"_test = [] {
       // Read array from JSON to properly construct it
       glz::generic original;
