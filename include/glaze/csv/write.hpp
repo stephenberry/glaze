@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "glaze/core/buffer_traits.hpp"
 #include "glaze/core/chrono.hpp"
 #include "glaze/core/opts.hpp"
@@ -46,6 +48,19 @@ namespace glz
          ((last = csv_skipped_on_write<Opts, T, I> ? last : I), ...);
          return last;
       }(std::make_index_sequence<reflect<T>::size>{});
+
+      // Every row of a column-wise layout takes a value from each column, so the columns must all have the same
+      // length. `rows` holds the length of the columns checked so far.
+      inline void csv_check_column_length(is_context auto& ctx, std::optional<size_t>& rows, const size_t length)
+      {
+         if (!rows) {
+            rows = length;
+         }
+         else if (*rows != length) [[unlikely]] {
+            ctx.error = error_code::constraint_violated;
+            ctx.custom_error_message = "CSV columns have different lengths";
+         }
+      }
    }
 
    template <glaze_value_t T>
@@ -425,9 +440,17 @@ namespace glz
          }
          else {
             const auto n = value.size();
-            // The columns are what end the loop over rows, so without any there is nothing to write
+            // Without columns there is nothing to write
             if (n == 0) {
                return;
+            }
+
+            std::optional<size_t> rows{};
+            for (auto& [name, data] : value) {
+               detail::csv_check_column_length(ctx, rows, data.size());
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
             }
 
             // dump titles
@@ -458,16 +481,9 @@ namespace glz
                }
             }
 
-            size_t row = 0;
-            bool end = false;
-            while (true) {
+            for (size_t row = 0; row < *rows; ++row) {
                size_t i = 0;
                for (auto& [name, data] : value) {
-                  if (row >= data.size()) {
-                     end = true;
-                     break;
-                  }
-
                   serialize<CSV>::op<Opts>(data[row], ctx, b, ix);
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
@@ -484,10 +500,6 @@ namespace glz
                   }
                }
 
-               if (end) {
-                  break;
-               }
-
                if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                   return;
                }
@@ -495,8 +507,6 @@ namespace glz
                if constexpr (is_output_streaming<B>) {
                   flush_buffer(b, ix);
                }
-
-               ++row;
             }
          }
       }
@@ -599,6 +609,17 @@ namespace glz
             });
          }
          else {
+            std::optional<size_t> rows{};
+            for_each_written([&]<auto I>() {
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
+               detail::csv_check_column_length(ctx, rows, get_member(value, reflected_element<T, I>(t)).size());
+            });
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+
             // write titles
             if constexpr (check_use_headers(Opts) && detail::csv_writes_any<Opts, T>) {
                for_each_written([&]<auto I>() {
@@ -644,11 +665,9 @@ namespace glz
                dump('\n', b, ix);
             }
 
-            size_t row = 0;
-            // The columns are what end the loop, by running out of rows, so without any there are no rows
-            bool end = !detail::csv_writes_any<Opts, T>;
-
-            while (!end) {
+            // Without columns there are no rows
+            const size_t n_rows = rows.value_or(0);
+            for (size_t row = 0; row < n_rows; ++row) {
                for_each_written([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
@@ -659,11 +678,6 @@ namespace glz
 
                   if constexpr (fixed_array_value_t<X>) {
                      decltype(auto) member = get_member(value, mem);
-                     if (row >= member.size()) {
-                        end = true;
-                        return;
-                     }
-
                      const auto n = member[0].size();
                      for (size_t i = 0; i < n; ++i) {
                         serialize<CSV>::op<Opts>(member[row][i], ctx, b, ix);
@@ -680,11 +694,6 @@ namespace glz
                   }
                   else {
                      decltype(auto) member = get_member(value, mem);
-                     if (row >= member.size()) {
-                        end = true;
-                        return;
-                     }
-
                      serialize<CSV>::op<Opts>(member[row], ctx, b, ix);
                      if (bool(ctx.error)) [[unlikely]] {
                         return;
@@ -699,11 +708,9 @@ namespace glz
                   }
                });
 
-               if (end || bool(ctx.error)) {
-                  break;
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
                }
-
-               ++row;
 
                if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                   return;
