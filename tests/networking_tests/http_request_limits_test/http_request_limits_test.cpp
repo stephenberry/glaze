@@ -6,6 +6,8 @@
 //   2. The idle timeout covers a connection's first request too, and releases the
 //      connection even when the peer ignores the server's FIN, so a request that
 //      completes after the deadline never reaches a handler.
+//   3. A request that arrives at the very moment the timeout expires is either
+//      answered or dropped, and never handled without an answer.
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -65,6 +67,32 @@ namespace
          }
       }
       return "TIMEOUT";
+   }
+
+   // Send a keep-alive GET and wait for its answer. Returns false when the server closes the
+   // connection, or leaves it silent for five seconds, without having answered.
+   bool get_ok(asio::ip::tcp::socket& socket)
+   {
+      asio::error_code ec;
+      asio::write(socket, asio::buffer(std::string_view{"GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n"}), ec);
+      socket.non_blocking(true);
+      std::string resp;
+      std::array<char, 4096> buf{};
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (std::chrono::steady_clock::now() < deadline) {
+         const std::size_t n = socket.read_some(asio::buffer(buf), ec);
+         resp.append(buf.data(), n);
+         if (resp.starts_with("HTTP/1.1 200") && resp.ends_with("\r\n\r\nok")) {
+            return true;
+         }
+         if (ec == asio::error::would_block) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+         }
+         else if (ec) {
+            return false;
+         }
+      }
+      return false;
    }
 
    std::string send_raw(uint16_t port, const std::string& request)
@@ -153,6 +181,31 @@ suite http_request_limits_suite = [] {
       asio::write(socket, asio::buffer(std::string_view{"\r\n"}), ec);
       std::this_thread::sleep_for(std::chrono::milliseconds(300));
       expect(ok_hits.load(std::memory_order_relaxed) == hits_before) << "late request reached a route handler";
+   };
+
+   "request that arrives as the idle timeout expires is not handled without an answer"_test = [&] {
+      asio::io_context client_ctx;
+      asio::ip::tcp::socket socket(client_ctx);
+      expect(connect_to(socket, port));
+      const int hits_before = ok_hits.load(std::memory_order_relaxed);
+      int answers = get_ok(socket);
+      expect(answers == 1);
+
+      // Keep the server's only thread busy until the timeout has expired. The request sent meanwhile and
+      // the expired timer are then both waiting for it.
+      std::atomic<bool> busy{false};
+      asio::post(*io_ctx, [&] {
+         busy = true;
+         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+      });
+      while (!busy) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      answers += get_ok(socket);
+      // If that request was answered, then the connection is still good for another
+      answers += get_ok(socket);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      expect(ok_hits.load(std::memory_order_relaxed) - hits_before == answers) << answers << "answers";
    };
 
    server.stop();
