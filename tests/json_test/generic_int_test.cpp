@@ -1,6 +1,8 @@
 // Glaze Library
 // For the license information refer to glaze.hpp
 
+#include <limits>
+
 #include "glaze/json.hpp"
 #include "ut/ut.hpp"
 
@@ -413,6 +415,71 @@ suite generic_u64_tests = [] {
       auto ec = glz::convert_from_generic(val, json);
       expect(!ec);
       expect(val == 42.0);
+   };
+};
+
+template <class Int, class Generic>
+void expect_int_rejected(const Generic& json)
+{
+   Int val{7};
+   expect(glz::convert_from_generic(val, json) == glz::error_code::parse_number_failure);
+   expect(val == Int{7});
+}
+
+suite generic_int_range_tests = [] {
+   "f64_read_int64_and_uint64"_test = [] {
+      glz::generic json{};
+      expect(glz::read_json(json, "42") == glz::error_code::none);
+
+      auto i = glz::read_json<int64_t>(json);
+      expect(i.has_value() && *i == 42);
+      auto u = glz::read_json<uint64_t>(json);
+      expect(u.has_value() && *u == 42u);
+   };
+
+   "f64_out_of_range_double"_test = [] {
+      glz::generic json{};
+      for (const double d : {1e300, -1e300, 9223372036854775808.0, std::numeric_limits<double>::quiet_NaN()}) {
+         json = d;
+         expect_int_rejected<int8_t>(json);
+         expect_int_rejected<int64_t>(json);
+      }
+      json = -1.5;
+      expect_int_rejected<uint64_t>(json);
+      json = 18446744073709551616.0;
+      expect_int_rejected<uint64_t>(json);
+      json = 300.0;
+      expect_int_rejected<int8_t>(json);
+   };
+
+   "f64_in_range_limits"_test = [] {
+      glz::generic json{};
+      json = -9223372036854775808.0;
+      int64_t i{};
+      expect(!glz::convert_from_generic(i, json));
+      expect(i == (std::numeric_limits<int64_t>::min)());
+
+      json = -128.9; // the fraction is still truncated
+      int8_t b{};
+      expect(!glz::convert_from_generic(b, json));
+      expect(b == -128);
+   };
+
+   "i64_and_u64_out_of_range_integer"_test = [] {
+      glz::generic_i64 i64{};
+      i64 = int64_t{300};
+      expect_int_rejected<int8_t>(i64);
+      i64 = int64_t{-1};
+      expect_int_rejected<uint64_t>(i64);
+      expect_int_rejected<uint32_t>(i64);
+
+      glz::generic_u64 u64{};
+      u64 = (std::numeric_limits<uint64_t>::max)();
+      expect_int_rejected<int64_t>(u64);
+      expect_int_rejected<uint32_t>(u64);
+      uint64_t u{};
+      expect(!glz::convert_from_generic(u, u64));
+      expect(u == (std::numeric_limits<uint64_t>::max)());
    };
 };
 
