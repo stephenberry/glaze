@@ -36,6 +36,105 @@ namespace glz
 {
    namespace detail
    {
+      // Structural writes: the punctuation, keys and indentation around JSON values.
+      //
+      // dump() grows a resizable buffer but does not bounds check one it cannot grow, so a writer
+      // has to reserve before it writes or it walks off the end of a std::array or std::span. Each
+      // of these folds the reservation into the write, which keeps the byte count next to the bytes
+      // rather than hand-maintained at the call site. They reserve exactly what they write, so a
+      // buffer is refused only when the output does not fit, and return false, with ctx.error set to
+      // buffer_overflow, when a fixed-size buffer has no room left.
+
+      template <class B>
+      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_char(is_context auto& ctx, const char c, B& out, size_t& ix)
+      {
+         if (!ensure_space(ctx, out, ix + 1)) [[unlikely]] {
+            return false;
+         }
+         dump<false>(c, out, ix);
+         return true;
+      }
+
+      template <string_literal str, class B>
+      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_literal(is_context auto& ctx, B& out, size_t& ix)
+      {
+         static constexpr auto s = str.sv();
+         if (!ensure_space(ctx, out, ix + s.size())) [[unlikely]] {
+            return false;
+         }
+         dump<false>(s, out, ix);
+         return true;
+      }
+
+      // Text that is already valid where it is written: nothing is quoted or escaped
+      template <class B>
+      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_text(is_context auto& ctx, const sv str, B& out, size_t& ix)
+      {
+         if (!ensure_space(ctx, out, ix + str.size())) [[unlikely]] {
+            return false;
+         }
+         dump_maybe_empty<false>(str, out, ix);
+         return true;
+      }
+
+      // An object key and its colon. The key is not escaped.
+      template <auto Opts, class B>
+      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_key(is_context auto& ctx, const sv key, B& out, size_t& ix)
+      {
+         static constexpr sv colon = Opts.prettify ? "\": " : "\":";
+         if (!ensure_space(ctx, out, ix + 1 + key.size() + colon.size())) [[unlikely]] {
+            return false;
+         }
+         dump<false>('"', out, ix);
+         dump_maybe_empty<false>(key, out, ix);
+         dump<false>(colon, out, ix);
+         return true;
+      }
+
+      // The newline and indentation that open a line of prettified output
+      template <auto Opts, class B>
+      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_newline_indent(is_context auto& ctx, B& out, size_t& ix)
+      {
+         if (!ensure_space(ctx, out, ix + 1 + ctx.depth)) [[unlikely]] {
+            return false;
+         }
+         dump<false>('\n', out, ix);
+         dumpn_unchecked(check_indentation_char(Opts), ctx.depth, out, ix);
+         return true;
+      }
+
+      // The opening brace of an object that has members, and the line its first member starts on
+      template <auto Opts, class B>
+      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_object_open(is_context auto& ctx, B& out, size_t& ix)
+      {
+         if (!emit_char(ctx, '{', out, ix)) [[unlikely]] {
+            return false;
+         }
+         if constexpr (Opts.prettify) {
+            ctx.depth += check_indentation_width(Opts);
+            return emit_newline_indent<Opts>(ctx, out, ix);
+         }
+         else {
+            return true;
+         }
+      }
+
+      // The closing brace matching emit_object_open
+      template <auto Opts, class B>
+      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_object_close(is_context auto& ctx, B& out, size_t& ix)
+      {
+         if constexpr (Opts.prettify) {
+            ctx.depth -= check_indentation_width(Opts);
+            if (!emit_newline_indent<Opts>(ctx, out, ix)) [[unlikely]] {
+               return false;
+            }
+         }
+         return emit_char(ctx, '}', out, ix);
+      }
+   }
+
+   namespace detail
+   {
       // Options for emitting an untrusted byte payload as a JSON string literal through
       // to<JSON, string_view>. A binary-to-JSON converter turns someone else's blob into JSON
       // text, so two writer options that would let payload bytes reach the document unescaped
@@ -188,11 +287,8 @@ namespace glz
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
          if constexpr (!check_opening_handled(Opts)) {
-            dump('{', b, ix);
-            if constexpr (Opts.prettify) {
-               ctx.depth += check_indentation_width(Opts);
-               dump('\n', b, ix);
-               dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
+            if (!detail::emit_object_open<Opts>(ctx, b, ix)) [[unlikely]] {
+               return;
             }
          }
 
@@ -212,7 +308,9 @@ namespace glz
 
                static constexpr auto key = get<0>(group);
                static constexpr auto quoted_key = quoted_key_v<key, Opts.prettify>;
-               dump<quoted_key>(b, ix);
+               if (!detail::emit_text(ctx, quoted_key, b, ix)) [[unlikely]] {
+                  return;
+               }
 
                static constexpr auto sub_partial = get<1>(group);
                static constexpr auto index = key_index<T>(key);
@@ -244,7 +342,9 @@ namespace glz
 
                static constexpr auto key = std::get<0>(group);
                static constexpr auto quoted_key = quoted_key_v<key, Opts.prettify>;
-               dump<key>(b, ix);
+               if (!detail::emit_text(ctx, key, b, ix)) [[unlikely]] {
+                  return;
+               }
 
                static constexpr auto sub_partial = std::get<1>(group);
                if constexpr (findable<std::decay_t<T>, decltype(key)>) {
@@ -275,7 +375,7 @@ namespace glz
          }
 
          if (not bool(ctx.error)) [[likely]] {
-            dump('}', b, ix);
+            std::ignore = detail::emit_char(ctx, '}', b, ix);
          }
       }
    };
@@ -290,11 +390,8 @@ namespace glz
       static void op(const Keys& keys, Value&& value, Ctx&& ctx, B&& b, IX&& ix)
       {
          if constexpr (!check_opening_handled(Opts)) {
-            dump('{', b, ix);
-            if constexpr (Opts.prettify) {
-               ctx.depth += check_indentation_width(Opts);
-               dump('\n', b, ix);
-               dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
+            if (!detail::emit_object_open<Opts>(ctx, b, ix)) [[unlikely]] {
+               return;
             }
          }
 
@@ -355,16 +452,8 @@ namespace glz
                }
 
                // Write the quoted key at runtime
-               if (!ensure_space(ctx, b, ix + key.size() + 4 + (Opts.prettify ? 1 : 0))) [[unlikely]] {
+               if (!detail::emit_key<Opts>(ctx, key, b, ix)) [[unlikely]] {
                   return;
-               }
-               dump('"', b, ix);
-               dump(key, b, ix);
-               if constexpr (Opts.prettify) {
-                  dump("\": ", b, ix);
-               }
-               else {
-                  dump("\":", b, ix);
                }
 
                // Use visit to dispatch to correct member and serialize value
@@ -382,14 +471,8 @@ namespace glz
             }
          }
 
-         if constexpr (Opts.prettify) {
-            ctx.depth -= check_indentation_width(Opts);
-            dump('\n', b, ix);
-            dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-         }
-
          if (not bool(ctx.error)) [[likely]] {
-            dump('}', b, ix);
+            std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
          }
       }
    };
@@ -404,11 +487,8 @@ namespace glz
       static void op(const Keys& exclude_keys, Value&& value, Ctx&& ctx, B&& b, IX&& ix)
       {
          if constexpr (!check_opening_handled(Opts)) {
-            dump('{', b, ix);
-            if constexpr (Opts.prettify) {
-               ctx.depth += check_indentation_width(Opts);
-               dump('\n', b, ix);
-               dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
+            if (!detail::emit_object_open<Opts>(ctx, b, ix)) [[unlikely]] {
+               return;
             }
          }
 
@@ -481,16 +561,8 @@ namespace glz
 
                // Write the quoted key
                static constexpr sv key = reflect<V>::keys[I];
-               if (!ensure_space(ctx, b, ix + key.size() + 4 + (Opts.prettify ? 1 : 0))) [[unlikely]] {
+               if (!detail::emit_key<Opts>(ctx, key, b, ix)) [[unlikely]] {
                   return;
-               }
-               dump('"', b, ix);
-               dump<key>(b, ix);
-               if constexpr (Opts.prettify) {
-                  dump("\": ", b, ix);
-               }
-               else {
-                  dump("\":", b, ix);
                }
 
                // Serialize the value
@@ -504,14 +576,8 @@ namespace glz
             });
          }
 
-         if constexpr (Opts.prettify) {
-            ctx.depth -= check_indentation_width(Opts);
-            dump('\n', b, ix);
-            dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-         }
-
          if (not bool(ctx.error)) [[likely]] {
-            dump('}', b, ix);
+            std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
          }
       }
    };
@@ -717,13 +783,16 @@ namespace glz
    struct to<JSON, T>
    {
       template <auto Opts>
-      static void op(auto&&, is_context auto&&, auto&& b, auto& ix) noexcept
+      static void op(auto&&, [[maybe_unused]] is_context auto&& ctx, auto&& b, auto& ix) noexcept
       {
          if constexpr (check_write_function_pointers(Opts)) {
             constexpr sv type_name = name_v<T>;
-            dump('"', b, ix);
-            dump(type_name, b, ix);
-            dump('"', b, ix);
+            if (!ensure_space(ctx, b, ix + type_name.size() + 2)) [[unlikely]] {
+               return;
+            }
+            dump<false>('"', b, ix);
+            dump<false>(type_name, b, ix);
+            dump<false>('"', b, ix);
          }
       }
    };
@@ -864,7 +933,7 @@ namespace glz
          }
          else if constexpr (char_t<T>) {
             if constexpr (check_unquoted(Opts)) {
-               dump(value, b, ix);
+               std::ignore = detail::emit_char(ctx, value, b, ix);
             }
             else {
                // 8 bytes is enough for quotes and escaped character (worst case: \uXXXX = 6 + 2 quotes)
@@ -1141,47 +1210,6 @@ namespace glz
          to<JSON, std::string_view>::template op<untrusted_string_emit_opts<Opts>>(s, ctx, out, ix);
       }
 
-      // Structural writes for the binary-to-JSON converters.
-      //
-      // dump() grows a resizable buffer but does not bounds check one it cannot grow, so a
-      // converter has to reserve before it writes or it walks off the end of a std::array or
-      // std::span. Each of these folds the reservation into the write, which keeps the byte count
-      // next to the bytes rather than hand-maintained at the call site. They return false, with
-      // ctx.error set to buffer_overflow, when a fixed-size buffer has no room left.
-
-      template <class B>
-      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_char(is_context auto& ctx, const char c, B& out, size_t& ix)
-      {
-         if (!ensure_space(ctx, out, ix + 1)) [[unlikely]] {
-            return false;
-         }
-         dump<false>(c, out, ix);
-         return true;
-      }
-
-      template <string_literal str, class B>
-      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_literal(is_context auto& ctx, B& out, size_t& ix)
-      {
-         static constexpr auto s = str.sv();
-         if (!ensure_space(ctx, out, ix + s.size())) [[unlikely]] {
-            return false;
-         }
-         dump<false>(s, out, ix);
-         return true;
-      }
-
-      // The newline and indentation that open a line of prettified output
-      template <auto Opts, class B>
-      [[nodiscard]] GLZ_ALWAYS_INLINE bool emit_newline_indent(is_context auto& ctx, B& out, size_t& ix)
-      {
-         if (!ensure_space(ctx, out, ix + 1 + ctx.depth)) [[unlikely]] {
-            return false;
-         }
-         dump<false>('\n', out, ix);
-         dumpn_unchecked(check_indentation_char(Opts), ctx.depth, out, ix);
-         return true;
-      }
-
       // Byte payloads have no JSON counterpart, so they are written as a string of two lowercase
       // hex digits per byte. The caller writes the surrounding quotes, which lets an indefinite
       // length payload be emitted chunk by chunk rather than assembled first.
@@ -1297,13 +1325,16 @@ namespace glz
    struct to<JSON, T>
    {
       template <auto Opts>
-      static void op(auto&&, is_context auto&&, auto&& b, auto& ix) noexcept
+      static void op(auto&&, [[maybe_unused]] is_context auto&& ctx, auto&& b, auto& ix) noexcept
       {
          if constexpr (check_write_function_pointers(Opts)) {
             constexpr sv type_name = name_v<T>;
-            dump('"', b, ix);
-            dump(type_name, b, ix);
-            dump('"', b, ix);
+            if (!ensure_space(ctx, b, ix + type_name.size() + 2)) [[unlikely]] {
+               return;
+            }
+            dump<false>('"', b, ix);
+            dump<false>(type_name, b, ix);
+            dump<false>('"', b, ix);
          }
       }
    };
@@ -1407,10 +1438,14 @@ namespace glz
          return;
       }
       if constexpr (Opts.prettify) {
-         dump(": ", b, ix);
+         if (!detail::emit_literal<": ">(ctx, b, ix)) [[unlikely]] {
+            return;
+         }
       }
       else {
-         dump(':', b, ix);
+         if (!detail::emit_char(ctx, ':', b, ix)) [[unlikely]] {
+            return;
+         }
       }
 
       using V = core_t<decltype(value)>;
@@ -1434,7 +1469,7 @@ namespace glz
       GLZ_ALWAYS_INLINE static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
          if (empty_range(value)) {
-            dump("[]", b, ix);
+            std::ignore = detail::emit_literal<"[]">(ctx, b, ix);
          }
          else {
             // For bounded buffers, skip pre-allocation path since value_padding is for SIMD, not actual size
@@ -1609,10 +1644,12 @@ namespace glz
                }
                if constexpr (Opts.prettify && check_new_lines_in_arrays(Opts)) {
                   ctx.depth -= check_indentation_width(Opts);
-                  dump_newline_indent(check_indentation_char(Opts), ctx.depth, b, ix);
+                  if (!detail::emit_newline_indent<Opts>(ctx, b, ix)) [[unlikely]] {
+                     return;
+                  }
                }
 
-               dump(']', b, ix);
+               std::ignore = detail::emit_char(ctx, ']', b, ix);
             }
          }
       }
@@ -1622,7 +1659,9 @@ namespace glz
       static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
          if constexpr (not check_opening_handled(Opts)) {
-            dump('{', b, ix);
+            if (!detail::emit_char(ctx, '{', b, ix)) [[unlikely]] {
+               return;
+            }
          }
 
          if (!empty_range(value)) {
@@ -1716,7 +1755,7 @@ namespace glz
          }
 
          if constexpr (!check_closing_handled(Opts)) {
-            dump('}', b, ix);
+            std::ignore = detail::emit_char(ctx, '}', b, ix);
          }
       }
    };
@@ -1729,20 +1768,12 @@ namespace glz
       {
          const auto& [key, val] = value;
          if (skip_member<Opts>(val)) {
-            return dump("{}", b, ix);
+            std::ignore = detail::emit_literal<"{}">(ctx, b, ix);
+            return;
          }
 
-         if constexpr (Opts.prettify) {
-            ctx.depth += check_indentation_width(Opts);
-            if (!ensure_space(ctx, b, ix + ctx.depth + 2)) [[unlikely]] {
-               return;
-            }
-            dump<false>("{\n", b, ix);
-            fill_bytes(&b[ix], check_indentation_char(Opts), ctx.depth);
-            ix += ctx.depth;
-         }
-         else {
-            dump('{', b, ix);
+         if (!detail::emit_object_open<Opts>(ctx, b, ix)) [[unlikely]] {
+            return;
          }
 
          write_pair_content<Opts>(key, val, ctx, b, ix);
@@ -1750,33 +1781,26 @@ namespace glz
             return;
          }
 
-         if constexpr (Opts.prettify) {
-            ctx.depth -= check_indentation_width(Opts);
-            dump_newline_indent(check_indentation_char(Opts), ctx.depth, b, ix);
-            dump<false>('}', b, ix);
-         }
-         else {
-            dump('}', b, ix);
-         }
+         std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
       }
    };
 
    template <is_expected T>
    struct to<JSON, T>
    {
-      template <auto Opts, class... Args>
-      GLZ_ALWAYS_INLINE static void op(auto&& value, is_context auto&& ctx, Args&&... args)
+      template <auto Opts, class B>
+      GLZ_ALWAYS_INLINE static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
          if (value) {
             if constexpr (not std::is_void_v<decltype(*value)>) {
-               serialize<JSON>::op<Opts>(*value, ctx, std::forward<Args>(args)...);
+               serialize<JSON>::op<Opts>(*value, ctx, b, ix);
             }
             else {
-               dump("{}", std::forward<Args>(args)...);
+               std::ignore = detail::emit_literal<"{}">(ctx, b, ix);
             }
          }
          else {
-            serialize<JSON>::op<Opts>(unexpected_wrapper{&value.error()}, ctx, std::forward<Args>(args)...);
+            serialize<JSON>::op<Opts>(unexpected_wrapper{&value.error()}, ctx, b, ix);
          }
       }
    };
@@ -1820,7 +1844,12 @@ namespace glz
             }
          }
          else {
-            dump<not check_write_unchecked(Opts)>("null", b, ix);
+            if constexpr (check_write_unchecked(Opts)) {
+               dump<false>("null", b, ix);
+            }
+            else {
+               std::ignore = detail::emit_literal<"null">(ctx, b, ix);
+            }
          }
       }
    };
@@ -1836,7 +1865,7 @@ namespace glz
             serialize<JSON>::op<Opts>(value.value(), ctx, b, ix);
          }
          else {
-            dump("null", b, ix);
+            std::ignore = detail::emit_literal<"null">(ctx, b, ix);
          }
       }
    };
@@ -1896,9 +1925,45 @@ namespace glz
             serialize<JSON>::op<Opts>(ids_v<T>[value.index()], ctx, b, ix);
          }
          else {
-            dump('"', b, ix);
-            dump_maybe_empty(ids_v<T>[value.index()], b, ix);
-            dump('"', b, ix);
+            const sv id = ids_v<T>[value.index()];
+            if (!ensure_space(ctx, b, ix + id.size() + 2)) [[unlikely]] {
+               return;
+            }
+            dump<false>('"', b, ix);
+            dump_maybe_empty<false>(id, b, ix);
+            dump<false>('"', b, ix);
+         }
+      }
+
+      // Every tagged form opens the same way: the object's brace, then the discriminator as its first
+      // member. Returns false with ctx.error set when that could not be written.
+      template <auto Opts, class B>
+      [[nodiscard]] static bool write_tag(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
+      {
+         if (missing_id(value, ctx)) {
+            return false;
+         }
+         if (!detail::emit_object_open<Opts>(ctx, b, ix) || !detail::emit_key<Opts>(ctx, tag_v<T>, b, ix))
+            [[unlikely]] {
+            return false;
+         }
+         write_id<Opts>(value, ctx, b, ix);
+         return not bool(ctx.error);
+      }
+
+      // The separator between the discriminator and what follows it. Unlike write_object_entry_separator
+      // it never flushes, because the caller may take it back when nothing turns out to follow.
+      template <auto Opts, class B>
+      [[nodiscard]] static bool write_tag_separator(is_context auto&& ctx, B&& b, auto& ix)
+      {
+         if (!detail::emit_char(ctx, ',', b, ix)) [[unlikely]] {
+            return false;
+         }
+         if constexpr (Opts.prettify) {
+            return detail::emit_newline_indent<Opts>(ctx, b, ix);
+         }
+         else {
+            return true;
          }
       }
 
@@ -1909,45 +1974,15 @@ namespace glz
       template <auto Opts, class B>
       static void write_adjacent(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
-         if (missing_id(value, ctx)) {
+         if (!write_tag<Opts>(value, ctx, b, ix) || !write_tag_separator<Opts>(ctx, b, ix) ||
+             !detail::emit_key<Opts>(ctx, content_v<T>, b, ix)) [[unlikely]] {
             return;
          }
-         if constexpr (Opts.prettify) {
-            dump("{\n", b, ix);
-            ctx.depth += check_indentation_width(Opts);
-            dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-            dump('"', b, ix);
-            dump_maybe_empty(tag_v<T>, b, ix);
-            dump("\": ", b, ix);
-            write_id<Opts>(value, ctx, b, ix);
-            dump(",\n", b, ix);
-            dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-            dump('"', b, ix);
-            dump_maybe_empty(content_v<T>, b, ix);
-            dump("\": ", b, ix);
-            std::visit([&](auto&& v) { serialize<JSON>::op<Opts>(v, ctx, b, ix); }, value);
-            ctx.depth -= check_indentation_width(Opts);
-            if (!ensure_space(ctx, b, ix + ctx.depth + write_padding_bytes)) [[unlikely]] {
-               return;
-            }
-            std::memcpy(&b[ix], "\n", 1);
-            ++ix;
-            fill_bytes(&b[ix], check_indentation_char(Opts), ctx.depth);
-            ix += ctx.depth;
-            std::memcpy(&b[ix], "}", 1);
-            ++ix;
+         std::visit([&](auto&& v) { serialize<JSON>::op<Opts>(v, ctx, b, ix); }, value);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
          }
-         else {
-            dump("{\"", b, ix);
-            dump_maybe_empty(tag_v<T>, b, ix);
-            dump("\":", b, ix);
-            write_id<Opts>(value, ctx, b, ix);
-            dump(",\"", b, ix);
-            dump_maybe_empty(content_v<T>, b, ix);
-            dump("\":", b, ix);
-            std::visit([&](auto&& v) { serialize<JSON>::op<Opts>(v, ctx, b, ix); }, value);
-            dump('}', b, ix);
-         }
+         std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
       }
 
       template <auto Opts, class B>
@@ -1973,102 +2008,33 @@ namespace glz
                   // braces) so the tag shares the alternative's object. A custom writer that emits a
                   // scalar/array, or that ignores those flags, would yield malformed output.
                   //
-                  // The tag-emission below mirrors the reflected-object branch that follows; keep the
-                  // two in sync. The body size is not known at compile time, so we always write the
-                  // tag separator and then drop it at runtime if the body turned out empty.
-                  if (missing_id(value, ctx)) {
+                  // The body size is not known at compile time, so we always write the tag separator
+                  // and then drop it at runtime if the body turned out empty.
+                  if (!write_tag<Opts>(value, ctx, b, ix)) [[unlikely]] {
                      return;
                   }
-                  using id_type = std::decay_t<decltype(ids_v<T>[value.index()])>;
-                  if constexpr (Opts.prettify) {
-                     dump("{\n", b, ix);
-                     ctx.depth += check_indentation_width(Opts);
-                     dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-                     dump('"', b, ix);
-                     dump_maybe_empty(tag_v<T>, b, ix);
-                     if constexpr (std::integral<id_type>) {
-                        dump("\": ", b, ix);
-                        serialize<JSON>::op<Opts>(ids_v<T>[value.index()], ctx, b, ix);
-                     }
-                     else {
-                        dump("\": \"", b, ix);
-                        dump_maybe_empty(ids_v<T>[value.index()], b, ix);
-                        dump('"', b, ix);
-                     }
-                     const auto pos_after_tag = ix;
-                     dump(",\n", b, ix);
-                     dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-                     const auto pos_body_start = ix;
-                     to<JSON, V>::template op<opening_and_closing_handled<Opts>()>(val, ctx, b, ix);
-                     if (ix == pos_body_start) {
-                        ix = pos_after_tag; // custom body was empty: undo the tag separator
-                     }
-                     ctx.depth -= check_indentation_width(Opts);
-                     if (!ensure_space(ctx, b, ix + ctx.depth + write_padding_bytes)) [[unlikely]] {
-                        return;
-                     }
-                     std::memcpy(&b[ix], "\n", 1);
-                     ++ix;
-                     fill_bytes(&b[ix], check_indentation_char(Opts), ctx.depth);
-                     ix += ctx.depth;
-                     std::memcpy(&b[ix], "}", 1);
-                     ++ix;
+                  const auto pos_after_tag = ix;
+                  if (!write_tag_separator<Opts>(ctx, b, ix)) [[unlikely]] {
+                     return;
                   }
-                  else {
-                     dump("{\"", b, ix);
-                     dump_maybe_empty(tag_v<T>, b, ix);
-                     if constexpr (std::integral<id_type>) {
-                        dump("\":", b, ix);
-                        serialize<JSON>::op<Opts>(ids_v<T>[value.index()], ctx, b, ix);
-                     }
-                     else {
-                        dump("\":\"", b, ix);
-                        dump_maybe_empty(ids_v<T>[value.index()], b, ix);
-                        dump('"', b, ix);
-                     }
-                     const auto pos_after_tag = ix;
-                     dump(',', b, ix);
-                     const auto pos_body_start = ix;
-                     to<JSON, V>::template op<opening_and_closing_handled<Opts>()>(val, ctx, b, ix);
-                     if (ix == pos_body_start) {
-                        ix = pos_after_tag; // custom body was empty: undo the tag separator
-                     }
-                     dump('}', b, ix);
+                  const auto pos_body_start = ix;
+                  to<JSON, V>::template op<opening_and_closing_handled<Opts>()>(val, ctx, b, ix);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
                   }
+                  if (ix == pos_body_start) {
+                     ix = pos_after_tag; // custom body was empty: undo the tag separator
+                  }
+                  std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
                }
                else if constexpr (check_write_type_info(Opts) && tagging == variant_tagging_kind::internal &&
                                   variant_unit_alternative<V>) {
                   // A unit alternative carries no data, so internal tagging renders it as the
                   // discriminator alone -- the same object an empty struct alternative produces.
-                  if (missing_id(value, ctx)) {
+                  if (!write_tag<Opts>(value, ctx, b, ix)) [[unlikely]] {
                      return;
                   }
-                  if constexpr (Opts.prettify) {
-                     dump("{\n", b, ix);
-                     ctx.depth += check_indentation_width(Opts);
-                     dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-                     dump('"', b, ix);
-                     dump_maybe_empty(tag_v<T>, b, ix);
-                     dump("\": ", b, ix);
-                     write_id<Opts>(value, ctx, b, ix);
-                     ctx.depth -= check_indentation_width(Opts);
-                     if (!ensure_space(ctx, b, ix + ctx.depth + write_padding_bytes)) [[unlikely]] {
-                        return;
-                     }
-                     std::memcpy(&b[ix], "\n", 1);
-                     ++ix;
-                     fill_bytes(&b[ix], check_indentation_char(Opts), ctx.depth);
-                     ix += ctx.depth;
-                     std::memcpy(&b[ix], "}", 1);
-                     ++ix;
-                  }
-                  else {
-                     dump("{\"", b, ix);
-                     dump_maybe_empty(tag_v<T>, b, ix);
-                     dump("\":", b, ix);
-                     write_id<Opts>(value, ctx, b, ix);
-                     dump('}', b, ix);
-                  }
+                  std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
                }
                else if constexpr (check_write_type_info(Opts) && tagging == variant_tagging_kind::internal &&
                                   (glaze_object_t<V> || reflectable<V> || is_memory_object<V>) &&
@@ -2077,9 +2043,6 @@ namespace glz
                   // discriminator itself, so no tag is merged here and the bare-write branch below
                   // handles it. Previously only `reflectable` alternatives were excluded; a
                   // `glaze_object_t` one fell through to this branch and emitted the key twice.
-                  if (missing_id(value, ctx)) {
-                     return;
-                  }
                   constexpr auto N = []() {
                      if constexpr (is_memory_object<V>) {
                         return reflect<memory_type<V>>::size;
@@ -2090,57 +2053,12 @@ namespace glz
                   }();
 
                   // must first write out type
-                  if constexpr (Opts.prettify) {
-                     dump("{\n", b, ix);
-                     ctx.depth += check_indentation_width(Opts);
-                     dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-                     dump('"', b, ix);
-                     dump_maybe_empty(tag_v<T>, b, ix);
-
-                     using id_type = std::decay_t<decltype(ids_v<T>[value.index()])>;
-
-                     if constexpr (std::integral<id_type>) {
-                        dump("\": ", b, ix);
-                        serialize<JSON>::op<Opts>(ids_v<T>[value.index()], ctx, b, ix);
-                        if constexpr (N > 0) {
-                           dump(",\n", b, ix);
-                           dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-                        }
-                     }
-                     else {
-                        dump("\": \"", b, ix);
-                        dump_maybe_empty(ids_v<T>[value.index()], b, ix);
-                        if constexpr (N == 0) {
-                           dump('"', b, ix);
-                        }
-                        else {
-                           dump("\",\n", b, ix);
-                           dumpn(check_indentation_char(Opts), ctx.depth, b, ix);
-                        }
-                     }
+                  if (!write_tag<Opts>(value, ctx, b, ix)) [[unlikely]] {
+                     return;
                   }
-                  else {
-                     using id_type = std::decay_t<decltype(ids_v<T>[value.index()])>;
-
-                     dump("{\"", b, ix);
-                     dump_maybe_empty(tag_v<T>, b, ix);
-
-                     if constexpr (std::integral<id_type>) {
-                        dump("\":", b, ix);
-                        serialize<JSON>::op<Opts>(ids_v<T>[value.index()], ctx, b, ix);
-                        if constexpr (N > 0) {
-                           dump(',', b, ix);
-                        }
-                     }
-                     else {
-                        dump("\":\"", b, ix);
-                        dump_maybe_empty(ids_v<T>[value.index()], b, ix);
-                        if constexpr (N == 0) {
-                           dump('"', b, ix);
-                        }
-                        else {
-                           dump("\",", b, ix);
-                        }
+                  if constexpr (N > 0) {
+                     if (!write_tag_separator<Opts>(ctx, b, ix)) [[unlikely]] {
+                        return;
                      }
                   }
                   if constexpr (is_memory_object<V>) {
@@ -2153,6 +2071,9 @@ namespace glz
                   else {
                      to<JSON, V>::template op<opening_and_closing_handled<Opts>()>(val, ctx, b, ix);
                   }
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
                   // If we skip everything then we may have an extra comma, which we want to revert
                   if constexpr (Opts.skip_null_members) {
                      if (b[ix - 1] == ',') {
@@ -2160,21 +2081,7 @@ namespace glz
                      }
                   }
 
-                  if constexpr (Opts.prettify) {
-                     ctx.depth -= check_indentation_width(Opts);
-                     if (!ensure_space(ctx, b, ix + ctx.depth + write_padding_bytes)) [[unlikely]] {
-                        return;
-                     }
-                     std::memcpy(&b[ix], "\n", 1);
-                     ++ix;
-                     fill_bytes(&b[ix], check_indentation_char(Opts), ctx.depth);
-                     ix += ctx.depth;
-                     std::memcpy(&b[ix], "}", 1);
-                     ++ix;
-                  }
-                  else {
-                     dump('}', b, ix);
-                  }
+                  std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
                }
                else {
                   to<JSON, V>::template op<Opts>(val, ctx, b, ix);
@@ -2187,8 +2094,8 @@ namespace glz
    template <class T>
    struct to<JSON, array_variant_wrapper<T>>
    {
-      template <auto Opts, class... Args>
-      static void op(auto&& wrapper, is_context auto&& ctx, Args&&... args)
+      template <auto Opts, class B>
+      static void op(auto&& wrapper, is_context auto&& ctx, B&& b, auto& ix)
       {
          auto& value = wrapper.value;
          // `ids` may declare fewer entries than the variant has alternatives; indexing past the end
@@ -2198,23 +2105,35 @@ namespace glz
             ctx.custom_error_message = variant_ids_string_v<T>;
             return;
          }
-         dump('[', args...);
+         if (!detail::emit_char(ctx, '[', b, ix)) [[unlikely]] {
+            return;
+         }
          if constexpr (Opts.prettify) {
             ctx.depth += check_indentation_width(Opts);
-            dump_newline_indent(check_indentation_char(Opts), ctx.depth, args...);
+            if (!detail::emit_newline_indent<Opts>(ctx, b, ix)) [[unlikely]] {
+               return;
+            }
          }
-         dump('"', args...);
-         dump_maybe_empty(ids_v<T>[value.index()], args...);
-         dump("\",", args...);
+         if (!detail::emit_char(ctx, '"', b, ix) || !detail::emit_text(ctx, ids_v<T>[value.index()], b, ix) ||
+             !detail::emit_literal<"\",">(ctx, b, ix)) [[unlikely]] {
+            return;
+         }
          if constexpr (Opts.prettify) {
-            dump_newline_indent(check_indentation_char(Opts), ctx.depth, args...);
+            if (!detail::emit_newline_indent<Opts>(ctx, b, ix)) [[unlikely]] {
+               return;
+            }
          }
-         std::visit([&](auto&& v) { serialize<JSON>::op<Opts>(v, ctx, args...); }, value);
+         std::visit([&](auto&& v) { serialize<JSON>::op<Opts>(v, ctx, b, ix); }, value);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
          if constexpr (Opts.prettify) {
             ctx.depth -= check_indentation_width(Opts);
-            dump_newline_indent(check_indentation_char(Opts), ctx.depth, args...);
+            if (!detail::emit_newline_indent<Opts>(ctx, b, ix)) [[unlikely]] {
+               return;
+            }
          }
-         dump(']', args...);
+         std::ignore = detail::emit_char(ctx, ']', b, ix);
       }
    };
 
@@ -2376,10 +2295,10 @@ namespace glz
    template <is_includer T>
    struct to<JSON, T>
    {
-      template <auto Opts, class... Args>
-      GLZ_ALWAYS_INLINE static void op(auto&&, is_context auto&&, Args&&... args)
+      template <auto Opts, class B>
+      GLZ_ALWAYS_INLINE static void op(auto&&, is_context auto&& ctx, B&& b, auto& ix)
       {
-         dump<R"("")">(args...); // dump an empty string
+         std::ignore = detail::emit_literal<R"("")">(ctx, b, ix); // dump an empty string
       }
    };
 
@@ -2400,11 +2319,8 @@ namespace glz
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
          if constexpr (!check_opening_handled(Options)) {
-            dump('{', b, ix);
-            if constexpr (Options.prettify) {
-               ctx.depth += check_indentation_width(Options);
-               dump('\n', b, ix);
-               dumpn(check_indentation_char(Options), ctx.depth, b, ix);
+            if (!detail::emit_object_open<Options>(ctx, b, ix)) [[unlikely]] {
+               return;
             }
          }
 
@@ -2416,6 +2332,10 @@ namespace glz
             constexpr auto Opts = opening_and_closing_handled_off<ws_handled_off<Options>()>();
             decltype(auto) item = glz::get<2 * I + 1>(value.value);
             using val_t = std::decay_t<decltype(item)>;
+
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
 
             if (skip_member<Opts>(item)) {
                return;
@@ -2439,28 +2359,36 @@ namespace glz
                if constexpr (str_t<Key> || char_t<Key>) {
                   const sv key = glz::get<2 * I>(value.value);
                   to<JSON, decltype(key)>::template op<Opts>(key, ctx, b, ix);
-                  dump(':', b, ix);
-                  if constexpr (Opts.prettify) {
-                     dump(' ', b, ix);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
+                  if (!detail::emit_text(ctx, Opts.prettify ? ": " : ":", b, ix)) [[unlikely]] {
+                     return;
                   }
                }
                else {
-                  dump('"', b, ix);
+                  if (!detail::emit_char(ctx, '"', b, ix)) [[unlikely]] {
+                     return;
+                  }
                   to<JSON, val_t>::template op<Opts>(item, ctx, b, ix);
-                  dump_not_empty(Opts.prettify ? "\": " : "\":", b, ix);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
+                  if (!detail::emit_text(ctx, Opts.prettify ? "\": " : "\":", b, ix)) [[unlikely]] {
+                     return;
+                  }
                }
 
                to<JSON, val_t>::template op<Opts>(item, ctx, b, ix);
             }
          });
 
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+
          if constexpr (!check_closing_handled(Options)) {
-            if constexpr (Options.prettify) {
-               ctx.depth -= check_indentation_width(Options);
-               dump('\n', b, ix);
-               dumpn(check_indentation_char(Options), ctx.depth, b, ix);
-            }
-            dump('}', b, ix);
+            std::ignore = detail::emit_object_close<Options>(ctx, b, ix);
          }
       }
    };
@@ -2473,11 +2401,8 @@ namespace glz
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
          if constexpr (!check_opening_handled(Options)) {
-            dump('{', b, ix);
-            if constexpr (Options.prettify) {
-               ctx.depth += check_indentation_width(Options);
-               dump('\n', b, ix);
-               dumpn(check_indentation_char(Options), ctx.depth, b, ix);
+            if (!detail::emit_object_open<Options>(ctx, b, ix)) [[unlikely]] {
+               return;
             }
          }
 
@@ -2490,27 +2415,33 @@ namespace glz
          // and therefore behave like skipped members even when skip_null_members is off
 
          for_each<N>([&]<size_t I>() {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+
             // We don't want to dump a comma when nothing is written
             const auto ix_start = ix;
             using Value = core_t<decltype(get<I>(value.value))>;
             to<JSON, Value>::template op<Opts>(get<I>(value.value), ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
             if (ix > ix_start) // we wrote something
             {
-               dump(',', b, ix);
+               std::ignore = detail::emit_char(ctx, ',', b, ix);
             }
          });
+
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
 
          // we may have a trailing comma, which needs to be removed
          if (b[ix - 1] == ',') {
             --ix;
          }
 
-         if constexpr (Options.prettify) {
-            ctx.depth -= check_indentation_width(Options);
-            dump('\n', b, ix);
-            dumpn(check_indentation_char(Options), ctx.depth, b, ix);
-         }
-         dump('}', b, ix);
+         std::ignore = detail::emit_object_close<Options>(ctx, b, ix);
       }
    };
 

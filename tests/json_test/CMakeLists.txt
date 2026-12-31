@@ -82,6 +82,14 @@ target_link_libraries(variant_ambiguous_test PRIVATE glz_test_common)
 
 add_test(NAME variant_ambiguous_test COMMAND variant_ambiguous_test)
 
+## Fixed-size buffers at every capacity
+
+add_executable(bounded_buffer_test bounded_buffer_test.cpp)
+
+target_link_libraries(bounded_buffer_test PRIVATE glz_test_common)
+
+add_test(NAME bounded_buffer_test COMMAND bounded_buffer_test)
+
 ## Variants with more than 64 alternatives
 
 add_executable(json_wide_variant_test json_wide_variant_test.cpp)
