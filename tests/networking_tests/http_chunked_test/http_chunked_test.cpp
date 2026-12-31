@@ -1,6 +1,7 @@
 // Tests for chunked transfer-encoding support in glz::http_client
 // Covers synchronous, asynchronous, and streaming paths
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -8,6 +9,7 @@
 #include <mutex>
 #include <numeric>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "glaze/net/http_client.hpp"
@@ -1651,78 +1653,83 @@ suite chunked_raw_socket_tests = [] {
       expect(!result.has_value()) << "Malformed chunk size should return an error";
    };
 
-   // RFC 9112 7.1: chunk-size = 1*HEXDIG. std::from_chars stops at the first byte it cannot
-   // use and still reports success, so a size line whose leading hex digits parse was accepted
-   // with its remainder ignored. "0x10" reads as 0 (from_chars never takes an 0x prefix) and
-   // ends the message, while a strtol-based intermediary reads 16: the body is cut short at
-   // that line and handed back as a complete 200, and the octets the sender framed stay on the
-   // socket for whatever reads it next.
-   "raw_chunk_size_trailing_junk_rejected"_test = [&] {
-      uint16_t port = 0;
+   // RFC 9112 7.1: chunk-size = 1*HEXDIG. Each line starts with hex digits and then breaks the grammar.
+   static constexpr std::array<std::string_view, 5> malformed_size_lines{"0x5", "5junk", "5 5", "5;a\nb", "5;a\rb"};
+
+   auto chunked_response_with_size_line = [](std::string_view size_line) {
       std::string raw =
          "HTTP/1.1 200 OK\r\n"
          "Transfer-Encoding: chunked\r\n"
-         "\r\n"
-         "0x10\r\n"
-         "AAAAAAAAAAAAAAAA\r\n"
-         "0\r\n"
          "\r\n";
-
-      auto server_thread = start_raw_server(port, raw);
-
-      glz::http_client client;
-      auto result = client.get("http://127.0.0.1:" + std::to_string(port) + "/test");
-
-      server_thread.join();
-
-      expect(!result.has_value()) << "A chunk size with a trailing remainder should return an error";
-      if (result) {
-         expect(result->response_body == "AAAAAAAAAAAAAAAA")
-            << "truncated body reported as a complete response: [" << result->response_body << "]";
-      }
-   };
-
-   // Same size line on the streaming path, which parses chunk sizes in read_chunk_size.
-   "raw_chunk_size_trailing_junk_streaming_rejected"_test = [&] {
-      uint16_t port = 0;
-      std::string raw =
-         "HTTP/1.1 200 OK\r\n"
-         "Transfer-Encoding: chunked\r\n"
+      raw += size_line;
+      raw +=
          "\r\n"
-         "5junk\r\n"
          "Hello\r\n"
          "0\r\n"
          "\r\n";
-
-      auto server_thread = start_raw_server(port, raw);
-
-      glz::http_client client;
-      std::atomic<bool> error_fired{false};
-      std::promise<void> done;
-      auto done_future = done.get_future();
-      std::atomic<bool> done_set{false};
-      auto finish = [&] {
-         if (!done_set.exchange(true)) done.set_value();
-      };
-
-      auto conn = client.stream_request_v2({
-         .url = "http://127.0.0.1:" + std::to_string(port) + "/test",
-         .body = {},
-         .headers = {},
-         .on_data = [](std::string_view) {},
-         .on_error = [&](std::error_code) { error_fired = true; },
-         .on_connect = {},
-         .on_disconnect = [&] { finish(); },
-      });
-
-      done_future.wait_for(std::chrono::seconds(5));
-      server_thread.join();
-
-      expect(error_fired.load()) << "a chunk size with a trailing remainder should surface an error";
+      return raw;
    };
 
-   // The grammar allows BWS in front of a chunk extension, so trimming it is not the same as
-   // accepting a trailing remainder. These lines must keep parsing.
+   "raw_malformed_chunk_size_line_rejected"_test = [&] {
+      for (const auto size_line : malformed_size_lines) {
+         uint16_t port = 0;
+         auto server_thread = start_raw_server(port, chunked_response_with_size_line(size_line));
+
+         glz::http_client client;
+         auto result = client.get("http://127.0.0.1:" + std::to_string(port) + "/test");
+
+         server_thread.join();
+
+         expect(!result.has_value()) << "accepted chunk size line [" << size_line << "]";
+      }
+   };
+
+   "raw_malformed_chunk_size_line_async_rejected"_test = [&] {
+      for (const auto size_line : malformed_size_lines) {
+         uint16_t port = 0;
+         auto server_thread = start_raw_server(port, chunked_response_with_size_line(size_line));
+
+         glz::http_client client;
+         auto result = client.get_async("http://127.0.0.1:" + std::to_string(port) + "/test").get();
+
+         server_thread.join();
+
+         expect(!result.has_value()) << "accepted chunk size line [" << size_line << "]";
+      }
+   };
+
+   "raw_malformed_chunk_size_line_streaming_rejected"_test = [&] {
+      for (const auto size_line : malformed_size_lines) {
+         uint16_t port = 0;
+         auto server_thread = start_raw_server(port, chunked_response_with_size_line(size_line));
+
+         glz::http_client client;
+         std::atomic<bool> error_fired{false};
+         std::promise<void> done;
+         auto done_future = done.get_future();
+         std::atomic<bool> done_set{false};
+         auto finish = [&] {
+            if (!done_set.exchange(true)) done.set_value();
+         };
+
+         auto conn = client.stream_request_v2({
+            .url = "http://127.0.0.1:" + std::to_string(port) + "/test",
+            .body = {},
+            .headers = {},
+            .on_data = [](std::string_view) {},
+            .on_error = [&](std::error_code) { error_fired = true; },
+            .on_connect = {},
+            .on_disconnect = [&] { finish(); },
+         });
+
+         const bool disconnected = done_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+         server_thread.join();
+
+         expect(disconnected) << "stream did not end for chunk size line [" << size_line << "]";
+         expect(error_fired.load()) << "accepted chunk size line [" << size_line << "]";
+      }
+   };
+
    "raw_chunk_size_bws_before_extension"_test = [&] {
       uint16_t port = 0;
       std::string raw =
@@ -1743,7 +1750,7 @@ suite chunked_raw_socket_tests = [] {
 
       server_thread.join();
 
-      expect(result.has_value()) << "BWS before a chunk extension should still parse";
+      expect(result.has_value()) << "RFC 9112 7.1.1 allows BWS between the chunk size and an extension";
       if (result) {
          expect(result->response_body == "Hello World");
       }
