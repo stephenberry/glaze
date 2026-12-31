@@ -3,6 +3,10 @@
 
 #pragma once
 
+#include <cmath>
+#include <concepts>
+#include <limits>
+
 #include "glaze/core/common.hpp"
 #include "glaze/json/generic_fwd.hpp"
 #include "glaze/json/write.hpp"
@@ -335,56 +339,6 @@ namespace glz
       return {};
    }
 
-   // Specialization for uint64_t (only in u64 mode)
-   template <num_mode Mode, template <class> class MapType>
-      requires(Mode == num_mode::u64)
-   inline error_ctx convert_from_generic(uint64_t& result, const generic_json<Mode, MapType>& source)
-   {
-      if (!source.is_number()) {
-         return error_ctx{0, error_code::syntax_error};
-      }
-      if (source.template holds<uint64_t>()) {
-         result = source.template get<uint64_t>();
-      }
-      else if (source.template holds<int64_t>()) {
-         result = static_cast<uint64_t>(source.template get<int64_t>());
-      }
-      else {
-         result = static_cast<uint64_t>(source.template get<double>());
-      }
-      return {};
-   }
-
-   // Specialization for int64_t (in i64 and u64 modes)
-   template <num_mode Mode, template <class> class MapType>
-      requires(Mode != num_mode::f64)
-   inline error_ctx convert_from_generic(int64_t& result, const generic_json<Mode, MapType>& source)
-   {
-      if (!source.is_number()) {
-         return error_ctx{0, error_code::syntax_error};
-      }
-      if constexpr (Mode == num_mode::u64) {
-         if (source.template holds<uint64_t>()) {
-            result = static_cast<int64_t>(source.template get<uint64_t>());
-         }
-         else if (source.template holds<int64_t>()) {
-            result = source.template get<int64_t>();
-         }
-         else {
-            result = static_cast<int64_t>(source.template get<double>());
-         }
-      }
-      else {
-         if (source.template holds<int64_t>()) {
-            result = source.template get<int64_t>();
-         }
-         else {
-            result = static_cast<int64_t>(source.template get<double>());
-         }
-      }
-      return {};
-   }
-
    // Specialization for string
    template <num_mode Mode, template <class> class MapType>
    inline error_ctx convert_from_generic(std::string& result, const generic_json<Mode, MapType>& source)
@@ -396,37 +350,48 @@ namespace glz
       return {};
    }
 
+   // False if static_cast<T>(value) would not preserve the integer part of value
+   template <std::integral T, class V>
+   [[nodiscard]] bool fits_integer(const V value) noexcept
+   {
+      if constexpr (std::integral<V>) {
+         const auto narrowed = static_cast<T>(value);
+         return static_cast<V>(narrowed) == value && (narrowed < T{}) == (value < V{});
+      }
+      else {
+         // Both bounds are exact as doubles, and NaN fails both comparisons
+         const double truncated = std::trunc(value);
+         return truncated >= static_cast<double>((std::numeric_limits<T>::min)()) &&
+                truncated < std::ldexp(1.0, std::numeric_limits<T>::digits);
+      }
+   }
+
    // Specialization for integer types (convert from integer types or double)
    template <class T, num_mode Mode, template <class> class MapType>
-      requires(std::integral<T> && !std::same_as<T, bool> && !std::same_as<T, int64_t> && !std::same_as<T, uint64_t>)
+      requires(std::integral<T> && !std::same_as<T, bool>)
    error_ctx convert_from_generic(T& result, const generic_json<Mode, MapType>& source)
    {
       if (!source.is_number()) {
          return error_ctx{0, error_code::syntax_error};
       }
+      const auto assign = [&](const auto value) -> error_ctx {
+         if (!fits_integer<T>(value)) {
+            return error_ctx{0, error_code::parse_number_failure};
+         }
+         result = static_cast<T>(value);
+         return {};
+      };
       if constexpr (Mode == num_mode::u64) {
          if (source.template holds<uint64_t>()) {
-            result = static_cast<T>(source.template get<uint64_t>());
-         }
-         else if (source.template holds<int64_t>()) {
-            result = static_cast<T>(source.template get<int64_t>());
-         }
-         else {
-            result = static_cast<T>(source.template get<double>());
+            return assign(source.template get<uint64_t>());
          }
       }
-      else if constexpr (Mode == num_mode::i64) {
+      if constexpr (Mode != num_mode::f64) {
          if (source.template holds<int64_t>()) {
-            result = static_cast<T>(source.template get<int64_t>());
-         }
-         else {
-            result = static_cast<T>(source.template get<double>());
+            return assign(source.template get<int64_t>());
          }
       }
-      else {
-         result = static_cast<T>(source.template get<double>());
-      }
-      return {};
+      return assign(source.template get<double>());
    }
 
    // Specialization for array-like containers
