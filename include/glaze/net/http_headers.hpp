@@ -265,7 +265,8 @@ namespace glz
             result.append(name).append(value_separator).append(value).append(crlf);
          }
 
-         return result.append(crlf);
+         result.append(crlf);
+         return result;
       }
 
       iterator set(std::string name, std::string value) &
