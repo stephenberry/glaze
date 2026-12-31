@@ -541,9 +541,17 @@ namespace glz
       // chunk      = chunk-size [ chunk-ext ] CRLF
       // chunk-size = 1*HEXDIG
       // chunk-ext  = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
+      //
+      // Chunk-size is followed by optional extensions from the first ";". A
+      // control character in an extension is refused: a recipient that ends
+      // lines at a bare LF reads another size.
       [[nodiscard]] inline std::optional<size_t> parse_chunk_size(std::string_view line) noexcept
       {
          if (const auto extensions_start = line.find(';'); extensions_start != std::string_view::npos) {
+            const auto is_ctl = [](const unsigned char c) { return (c < 0x20 && c != '\t') || c == 0x7f; };
+            if (std::ranges::any_of(line.substr(extensions_start), is_ctl)) {
+               return std::nullopt;
+            }
             line = line.substr(0, extensions_start);
          }
          if (const auto size_end = line.find_last_not_of(" \t"); size_end != std::string_view::npos) {
