@@ -561,6 +561,35 @@ y,1,2,3,4,5,6,7,8,9,10
       }
    };
 
+   "empty map writes nothing"_test = [] {
+      // The buffer is fixed in size so that a write that never ends its rows fails instead of hanging.
+      auto writes_nothing = []<auto Opts>(const auto& map) {
+         std::array<char, 1024> buffer{};
+         const auto result = glz::write<Opts>(map, buffer);
+         expect(!result) << glz::format_error(result);
+         expect(result.count == 0) << result.count;
+      };
+
+      auto every_layout = [&](const auto& map) {
+         writes_nothing.template operator()<glz::opts_csv{}>(map);
+         writes_nothing.template operator()<glz::opts_csv{.use_headers = false}>(map);
+         writes_nothing.template operator()<glz::opts_csv{.layout = glz::colwise}>(map);
+         writes_nothing.template operator()<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(map);
+      };
+
+      every_layout(std::map<std::string, std::vector<int>>{});
+      every_layout(std::unordered_map<std::string, std::vector<std::string>>{});
+   };
+
+   "column wise map of empty columns writes only the header"_test = [] {
+      const std::map<std::string, std::vector<int>> m{{"a", {}}, {"b", {}}};
+
+      std::array<char, 1024> buffer{};
+      const auto result = glz::write<glz::opts_csv{.layout = glz::colwise}>(m, buffer);
+      expect(!result) << glz::format_error(result);
+      expect(std::string_view{buffer.data(), result.count} == "a,b\n");
+   };
+
    "std::unordered_map row wise"_test = [] {
       std::unordered_map<std::string, std::vector<uint64_t>> m;
       auto& x = m["x"];

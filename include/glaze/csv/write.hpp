@@ -424,8 +424,13 @@ namespace glz
             }
          }
          else {
-            // dump titles
             const auto n = value.size();
+            // The columns are what end the loop over rows, so without any there is nothing to write
+            if (n == 0) {
+               return;
+            }
+
+            // dump titles
             if constexpr (check_use_headers(Opts)) {
                size_t i = 0;
                for (auto& [name, data] : value) {
