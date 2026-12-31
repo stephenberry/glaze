@@ -473,6 +473,27 @@ namespace glz
                                         : headers.contains_token("connection", "close");
       }
 
+      // Whether `incoming` more bytes would take a body of `received` bytes past `limit`, where 0 is no
+      // limit. The peer chooses `incoming`, so it is never added to: the sum could wrap past the limit.
+      [[nodiscard]] constexpr bool exceeds_body_limit(size_t received, size_t incoming, size_t limit) noexcept
+      {
+         return limit > 0 && (received > limit || incoming > limit - received);
+      }
+
+      // Moves one chunk's data from the front of `buffer`, which holds all of it and the CRLF after it,
+      // onto `body`. False if that CRLF is missing (RFC 9112 7.1): the chunk-size and the data then
+      // disagree, and where the next chunk starts is not known.
+      [[nodiscard]] inline bool take_chunk(asio::streambuf& buffer, size_t chunk_size, std::string& body)
+      {
+         const std::string_view chunk{static_cast<const char*>(buffer.data().data()), chunk_size + 2};
+         if (!chunk.ends_with("\r\n")) {
+            return false;
+         }
+         body.append(chunk.data(), chunk_size);
+         buffer.consume(chunk.size());
+         return true;
+      }
+
       // Outcome of reading the Content-Length of a response. `absent` and
       // `unframed` are distinct because they lead to different reads: no
       // Content-Length at all is a legitimate response whose body runs to the end
@@ -2743,42 +2764,24 @@ namespace glz
             *connection->socket);
       }
 
-      void read_chunk_body(std::shared_ptr<http_stream_connection> connection, size_t chunk_size,
+      // Reads the rest of a chunk: `remaining` bytes of data, then CRLF. A chunk that fits the buffer
+      // reaches on_data whole. The server chooses the size, so one that does not fit is delivered a
+      // buffer at a time; the read below completes without error once the buffer is full.
+      void read_chunk_body(std::shared_ptr<http_stream_connection> connection, size_t remaining,
                            http_data_handler on_data, http_error_handler on_error,
                            http_disconnect_handler on_disconnect)
       {
-         // A chunk size with no room for the trailing CRLF wraps chunk_size + 2 below, passes the
-         // buffered-size check with a tiny length, and hands on_data a view of chunk_size bytes
-         // over a few-byte buffer. Reject it as a malformed chunk.
-         if (chunk_size > (std::numeric_limits<size_t>::max)() - 2) [[unlikely]] {
+         // Leaves no room for the trailing CRLF: remaining + 2 would wrap.
+         if (remaining > (std::numeric_limits<size_t>::max)() - 2) [[unlikely]] {
             if (on_error) on_error(std::make_error_code(std::errc::protocol_error));
             if (on_disconnect) on_disconnect();
             return;
          }
 
-         // We need to read 'chunk_size' bytes of data, plus 2 bytes for the trailing CRLF.
-         size_t total_to_read = chunk_size + 2;
-
-         // Check if we have enough data in the buffer already.
-         if (connection->buffer->size() >= total_to_read) {
-            std::string_view data{static_cast<const char*>(connection->buffer->data().data()), chunk_size};
-            const bool keep_going = deliver_stream_body(connection, data, on_data);
-            connection->buffer->consume(total_to_read);
-            if (!keep_going) {
-               if (on_disconnect) on_disconnect();
-               return;
-            }
-
-            // Post the next read to avoid deep recursion
-            std::visit(
-               [&, this](auto& sock) {
-                  asio::post(sock->get_executor(), [this, connection, on_data = std::move(on_data),
-                                                    on_error = std::move(on_error),
-                                                    on_disconnect = std::move(on_disconnect)]() mutable {
-                     read_chunk_size(connection, std::move(on_data), std::move(on_error), std::move(on_disconnect));
-                  });
-               },
-               *connection->socket);
+         const size_t wanted = (std::min)(remaining + 2, connection->buffer->max_size());
+         if (connection->buffer->size() >= wanted) {
+            deliver_chunk_body(connection, remaining, std::move(on_data), std::move(on_error),
+                               std::move(on_disconnect));
             return;
          }
 
@@ -2792,8 +2795,8 @@ namespace glz
          std::visit(
             [&, this](auto& sock) {
                asio::async_read(
-                  *sock, *connection->buffer, asio::transfer_exactly(total_to_read - connection->buffer->size()),
-                  [this, connection, chunk_size, on_data = std::move(on_data), on_error = std::move(on_error),
+                  *sock, *connection->buffer, asio::transfer_exactly(wanted - connection->buffer->size()),
+                  [this, connection, remaining, on_data = std::move(on_data), on_error = std::move(on_error),
                    on_disconnect = std::move(on_disconnect)](asio::error_code ec, std::size_t) mutable {
                      if (ec || connection->should_stop) {
                         // Before the terminal chunk, EOF means the body was cut short: an incomplete
@@ -2804,18 +2807,49 @@ namespace glz
                         return;
                      }
 
-                     std::string_view data{static_cast<const char*>(connection->buffer->data().data()), chunk_size};
-                     const bool keep_going = deliver_stream_body(connection, data, on_data);
-                     connection->buffer->consume(chunk_size + 2); // Consume data + trailing CRLF
-                     if (!keep_going) {
-                        if (on_disconnect) on_disconnect();
-                        return;
-                     }
-
-                     read_chunk_size(connection, std::move(on_data), std::move(on_error), std::move(on_disconnect));
+                     deliver_chunk_body(connection, remaining, std::move(on_data), std::move(on_error),
+                                        std::move(on_disconnect));
                   });
             },
             *connection->socket);
+      }
+
+      // Hands on_data what is buffered of a chunk with `remaining` bytes of data left. The buffer holds
+      // all of them and the CRLF, or is full.
+      void deliver_chunk_body(std::shared_ptr<http_stream_connection> connection, size_t remaining,
+                              http_data_handler on_data, http_error_handler on_error,
+                              http_disconnect_handler on_disconnect)
+      {
+         const std::string_view buffered{static_cast<const char*>(connection->buffer->data().data()),
+                                         connection->buffer->size()};
+         const std::string_view data = buffered.substr(0, remaining);
+         const bool ends_chunk = buffered.size() >= remaining + 2;
+
+         // Without the CRLF the chunk-size and the data disagree, and where the next chunk starts is
+         // not known (RFC 9112 7.1).
+         if (ends_chunk && buffered.substr(remaining, 2) != "\r\n") {
+            if (on_error) on_error(std::make_error_code(std::errc::protocol_error));
+            if (on_disconnect) on_disconnect();
+            return;
+         }
+
+         const size_t delivered = data.size();
+         const bool keep_going = data.empty() || deliver_stream_body(connection, data, on_data);
+         connection->buffer->consume(delivered + (ends_chunk ? 2 : 0));
+         if (!keep_going) {
+            if (on_disconnect) on_disconnect();
+            return;
+         }
+
+         // Either way the next step is a read, which never completes inline, so this does not recurse
+         // however many chunks are buffered.
+         if (ends_chunk) {
+            read_chunk_size(connection, std::move(on_data), std::move(on_error), std::move(on_disconnect));
+         }
+         else {
+            read_chunk_body(connection, remaining - delivered, std::move(on_data), std::move(on_error),
+                            std::move(on_disconnect));
+         }
       }
 
       // The one body read loop: whatever is already buffered goes out, then the framing
@@ -3166,7 +3200,7 @@ namespace glz
                   }
 
                   // Check accumulated body size against limit before reading chunk data
-                  if (max_response_body_size_ > 0 && response_body.size() + chunk_size > max_response_body_size_) {
+                  if (detail::exceeds_body_limit(response_body.size(), chunk_size, max_response_body_size_)) {
                      detail::close_socket(socket_var, connection_pool->graceful_ssl_shutdown());
                      r.outcome = std::unexpected(make_error_code(http_client_error::response_too_large));
                      return r;
@@ -3196,12 +3230,11 @@ namespace glz
                      }
                   }
 
-                  // Append chunk data to response body
-                  const char* chunk_data = static_cast<const char*>(response_buffer.data().data());
-                  response_body.append(chunk_data, chunk_size);
-
-                  // Consume chunk data + trailing CRLF
-                  response_buffer.consume(total_needed);
+                  if (!detail::take_chunk(response_buffer, chunk_size, response_body)) {
+                     detail::close_socket(socket_var, connection_pool->graceful_ssl_shutdown());
+                     r.outcome = std::unexpected(std::make_error_code(std::errc::protocol_error));
+                     return r;
+                  }
                }
             }
             else if (!has_content_length) {
@@ -3649,7 +3682,7 @@ namespace glz
                                  bool connection_close, CompletionHandler&& handler)
       {
          // Check accumulated body size against limit before reading chunk data
-         if (max_response_body_size_ > 0 && body->size() + chunk_size > max_response_body_size_) {
+         if (detail::exceeds_body_limit(body->size(), chunk_size, max_response_body_size_)) {
             detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
             handler(std::unexpected(make_error_code(http_client_error::response_too_large)));
             return;
@@ -3667,9 +3700,11 @@ namespace glz
 
          if (buffer->size() >= total_needed) {
             // Data already in buffer
-            const char* chunk_data = static_cast<const char*>(buffer->data().data());
-            body->append(chunk_data, chunk_size);
-            buffer->consume(total_needed);
+            if (!detail::take_chunk(*buffer, chunk_size, *body)) {
+               detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+               handler(std::unexpected(std::make_error_code(std::errc::protocol_error)));
+               return;
+            }
 
             // Continue reading next chunk
             async_read_chunked_body(socket_var, buffer, body, url, use_https, status_code, std::move(response_headers),
@@ -3682,17 +3717,19 @@ namespace glz
             [&, this](auto& sock) {
                asio::async_read(
                   *sock, *buffer, asio::transfer_exactly(to_read),
-                  [this, socket_var, buffer, body, chunk_size, total_needed, url, use_https, status_code,
-                   connection_close, response_headers = std::move(response_headers),
+                  [this, socket_var, buffer, body, chunk_size, url, use_https, status_code, connection_close,
+                   response_headers = std::move(response_headers),
                    handler = std::forward<CompletionHandler>(handler)](asio::error_code ec, std::size_t) mutable {
                      if (ec) {
                         handler(std::unexpected(ec));
                         return;
                      }
 
-                     const char* chunk_data = static_cast<const char*>(buffer->data().data());
-                     body->append(chunk_data, chunk_size);
-                     buffer->consume(total_needed);
+                     if (!detail::take_chunk(*buffer, chunk_size, *body)) {
+                        detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+                        handler(std::unexpected(std::make_error_code(std::errc::protocol_error)));
+                        return;
+                     }
 
                      // Continue reading next chunk
                      async_read_chunked_body(socket_var, buffer, body, url, use_https, status_code,

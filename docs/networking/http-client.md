@@ -365,7 +365,7 @@ struct stream_request_params_v2 {
 -   `url`: The URL to request.
 -   `timeout`: How long to wait for the response headers (default is 30s). If it runs out first, `on_error` receives `std::errc::timed_out` and `on_disconnect` follows.
 -   `strategy`: Can be `bulk_transfer` (default, larger chunks, better throughput) or `immediate_delivery` (smaller chunks, lower latency)
--   `max_buffer_size`: Larger buffer can decrease dropouts and increase throughput at cost of memory usage. (default is 1 MiB)
+-   `max_buffer_size`: Larger buffer can decrease dropouts and increase throughput at cost of memory usage. (default is 1 MiB) A chunk of a chunked response that does not fit is delivered over several `on_data` calls.
 -   `body`: The HTTP Body to send.
 -   `headers`: The HTTP headers to send.
 -   `on_data`: A callback that's called when data is received.
