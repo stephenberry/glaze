@@ -2946,4 +2946,85 @@ suite csv_meta_skip = [] {
    };
 };
 
+namespace csv_column_lengths
+{
+   struct columns
+   {
+      std::vector<int> a{};
+      std::vector<int> b{};
+   };
+
+   struct array_columns
+   {
+      std::vector<std::array<int, 2>> v{};
+      std::vector<int> n{};
+   };
+
+   struct with_skipped
+   {
+      std::vector<int> a{};
+      std::vector<int> hidden{};
+      std::vector<int> b{};
+   };
+}
+
+template <>
+struct glz::meta<csv_column_lengths::with_skipped>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context&) { return key == "hidden"; }
+};
+
+suite csv_uneven_column_tests = [] {
+   using namespace csv_column_lengths;
+
+   // Column-wise CSV has no way to say that a column ended before the others
+   static constexpr auto refuses = []<auto Opts>(const auto& value) {
+      std::array<char, 1024> buffer{};
+      const auto result = glz::write<Opts>(value, buffer);
+      expect(result.ec == glz::error_code::constraint_violated) << glz::format_error(result);
+      expect(result.custom_error_message == "CSV columns have different lengths") << result.custom_error_message;
+      expect(result.count == 0) << result.count;
+   };
+
+   static constexpr auto refuses_column_wise = [](const auto& value) {
+      refuses.template operator()<glz::opts_csv{.layout = glz::colwise}>(value);
+      refuses.template operator()<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(value);
+   };
+
+   "column wise map with uneven columns is an error"_test = [] {
+      using map = std::map<std::string, std::vector<int>>;
+      refuses_column_wise(map{{"a", {1, 2, 3}}, {"b", {4}}});
+      refuses_column_wise(map{{"a", {1}}, {"b", {4, 5, 6}}});
+      refuses_column_wise(map{{"a", {}}, {"b", {4, 5}}});
+      refuses_column_wise(map{{"a", {1, 2}}, {"b", {}}});
+      refuses_column_wise(map{{"a", {1, 2}}, {"b", {3, 4}}, {"c", {5}}});
+   };
+
+   "column wise struct with uneven columns is an error"_test = [] {
+      refuses_column_wise(columns{{1, 2, 3}, {4}});
+      refuses_column_wise(columns{{1}, {4, 5, 6}});
+      refuses_column_wise(columns{{}, {4, 5}});
+      refuses_column_wise(columns{{1, 2}, {}});
+      refuses_column_wise(array_columns{{{1, 2}, {3, 4}}, {7}});
+      refuses_column_wise(array_columns{{{1, 2}}, {7, 8}});
+   };
+
+   "a skipped member may differ in length"_test = [] {
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(with_skipped{{1, 2}, {9}, {3, 4}}, out));
+      expect(out == "a,b\n1,3\n2,4\n") << out;
+   };
+
+   "row wise columns may differ in length"_test = [] {
+      const std::map<std::string, std::vector<int>> m{{"a", {1, 2, 3}}, {"b", {4}}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{}>(m, out));
+      expect(out == "a,1,2,3\nb,4\n") << out;
+
+      out.clear();
+      expect(not glz::write<glz::opts_csv{}>(columns{{1, 2, 3}, {4}}, out));
+      expect(out == "a,1,2,3\nb,4\n") << out;
+   };
+};
+
 int main() { return 0; }
