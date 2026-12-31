@@ -98,7 +98,7 @@ namespace glz
       unframed_response, // Response Content-Length is malformed or repeats with conflicting values
       too_many_redirects, // Redirect chain exceeded max_redirects()
       invalid_redirect, // A 3xx response's Location is missing, empty, or not resolvable to an HTTP(S) target
-      response_headers_too_large, // Response header section exceeds max_response_header_size
+      response_headers_too_large, // Response header section or chunk-size line exceeds max_response_header_size
    };
 
    // HTTP client error category for std::error_code integration
@@ -121,7 +121,7 @@ namespace glz
          case http_client_error::invalid_redirect:
             return "Redirect response has a missing or unusable Location";
          case http_client_error::response_headers_too_large:
-            return "Response header section exceeds configured maximum";
+            return "Response header section or chunk-size line exceeds configured maximum";
          default:
             return "Unknown HTTP client error";
          }
@@ -361,19 +361,19 @@ namespace glz
       // Real servers send one or two (100 Continue, 103 Early Hints).
       inline constexpr size_t max_interim_responses = 16;
 
-      // Reading a response head. asio::read_until bounds what it buffers only by the streambuf's
-      // own max_size, and the streambuf goes on to hold the body, so the header limit is applied
-      // here instead: the search stops once `limit` bytes (0 = unlimited) hold no blank line.
+      // Reading what frames a response: its head, chunk-size lines and trailer section, whose length
+      // only the server decides. asio::read_until bounds what it buffers only by the streambuf's own
+      // max_size, and the streambuf also holds the body, so the header limit is applied here
+      // instead: the search stops once `limit` bytes (0 = unlimited) hold no terminator.
 
-      // Searches the bytes buffered so far for the end of the header section. Returns its size
-      // through the blank line, or 0 while it is incomplete. `scanned` carries how far earlier
-      // calls searched, so each byte is examined about once. Sets `ec` when the section exceeds
-      // `limit`, or when the streambuf is full without one (asio::error::not_found, as
-      // read_until reports it).
-      [[nodiscard]] inline size_t find_header_section_end(const asio::streambuf& buffer, size_t limit, size_t& scanned,
-                                                          asio::error_code& ec)
+      // Searches the bytes buffered so far for `terminator`. Returns the size through its end, or 0
+      // while it is missing. `scanned` carries how far earlier calls searched, so each byte is
+      // examined about once. Sets `ec` when that size exceeds `limit` (response_headers_too_large),
+      // or when the streambuf is full without a terminator (asio::error::not_found, as read_until
+      // reports it).
+      [[nodiscard]] inline size_t find_terminator(const asio::streambuf& buffer, std::string_view terminator,
+                                                  size_t limit, size_t& scanned, asio::error_code& ec)
       {
-         constexpr std::string_view terminator = "\r\n\r\n";
          const std::string_view data{static_cast<const char*>(buffer.data().data()), buffer.size()};
          if (const auto pos = data.find(terminator, scanned); pos != std::string_view::npos) {
             const size_t size = pos + terminator.size();
@@ -395,24 +395,25 @@ namespace glz
       }
 
       // How much to read next: a read_until-sized step, never past the streambuf's max_size.
-      [[nodiscard]] inline size_t header_read_size(const asio::streambuf& buffer) noexcept
+      [[nodiscard]] inline size_t bounded_read_size(const asio::streambuf& buffer) noexcept
       {
          return (std::min)(size_t{64 * 1024}, buffer.max_size() - buffer.size());
       }
 
-      // read_until for a response head, bounded by `limit`. Returns the size of the header
-      // section, or 0 with `ec` set. Bytes past the head stay in `buffer` for the body.
+      // read_until bounded by `limit`. Returns the size through the end of `terminator`, or 0 with
+      // `ec` set. Bytes past it stay in `buffer`.
       template <class Stream>
-      size_t read_header_section(Stream& stream, asio::streambuf& buffer, size_t limit, asio::error_code& ec)
+      size_t bounded_read_until(Stream& stream, asio::streambuf& buffer, std::string_view terminator, size_t limit,
+                                asio::error_code& ec)
       {
          ec = {};
          size_t scanned = 0;
          while (true) {
-            const size_t size = find_header_section_end(buffer, limit, scanned, ec);
+            const size_t size = find_terminator(buffer, terminator, limit, scanned, ec);
             if (size > 0 || ec) {
                return size;
             }
-            const size_t n = stream.read_some(buffer.prepare(header_read_size(buffer)), ec);
+            const size_t n = stream.read_some(buffer.prepare(bounded_read_size(buffer)), ec);
             buffer.commit(n);
             if (ec) {
                return 0;
@@ -421,15 +422,15 @@ namespace glz
       }
 
       template <class Stream, class Handler>
-      void async_read_header_section_step(Stream& stream, asio::streambuf& buffer, size_t limit, size_t scanned,
-                                          Handler&& handler, bool initiating)
+      void async_bounded_read_until_step(Stream& stream, asio::streambuf& buffer, std::string_view terminator,
+                                         size_t limit, size_t scanned, Handler&& handler, bool initiating)
       {
          asio::error_code ec;
-         const size_t size = find_header_section_end(buffer, limit, scanned, ec);
+         const size_t size = find_terminator(buffer, terminator, limit, scanned, ec);
          if (size > 0 || ec) {
             if (initiating) {
                // A completion handler never runs inside the call that started the operation,
-               // as with asio's own operations, even when the head was already buffered.
+               // as with asio's own operations, even when the terminator was already buffered.
                asio::post(stream.get_executor(),
                           [handler = std::forward<Handler>(handler), ec, size]() mutable { handler(ec, size); });
             }
@@ -438,26 +439,27 @@ namespace glz
             }
             return;
          }
-         stream.async_read_some(buffer.prepare(header_read_size(buffer)),
-                                [&stream, &buffer, limit, scanned, handler = std::forward<Handler>(handler)](
-                                   asio::error_code read_ec, std::size_t n) mutable {
-                                   buffer.commit(n);
-                                   if (read_ec) {
-                                      handler(read_ec, std::size_t{0});
-                                      return;
-                                   }
-                                   async_read_header_section_step(stream, buffer, limit, scanned, std::move(handler),
-                                                                  false);
-                                });
+         stream.async_read_some(
+            buffer.prepare(bounded_read_size(buffer)),
+            [&stream, &buffer, terminator, limit, scanned, handler = std::forward<Handler>(handler)](
+               asio::error_code read_ec, std::size_t n) mutable {
+               buffer.commit(n);
+               if (read_ec) {
+                  handler(read_ec, std::size_t{0});
+                  return;
+               }
+               async_bounded_read_until_step(stream, buffer, terminator, limit, scanned, std::move(handler), false);
+            });
       }
 
-      // async_read_until for a response head, bounded by `limit`. The handler receives
-      // (error_code, header section size). `stream` and `buffer` must outlive the operation,
-      // as with async_read_until; callers keep them alive through the handler's captures.
+      // async_read_until bounded by `limit`. The handler receives (error_code, size through the end
+      // of `terminator`). `stream`, `buffer` and what `terminator` views must outlive the operation;
+      // callers keep the first two alive through the handler's captures.
       template <class Stream, class Handler>
-      void async_read_header_section(Stream& stream, asio::streambuf& buffer, size_t limit, Handler&& handler)
+      void async_bounded_read_until(Stream& stream, asio::streambuf& buffer, std::string_view terminator, size_t limit,
+                                    Handler&& handler)
       {
-         async_read_header_section_step(stream, buffer, limit, 0, std::forward<Handler>(handler), true);
+         async_bounded_read_until_step(stream, buffer, terminator, limit, 0, std::forward<Handler>(handler), true);
       }
 
       // Whether the server ends the connection after this response, so the socket must not
@@ -1998,9 +2000,11 @@ namespace glz
 
       // Set the maximum size in bytes of a response's header section: the status line and the
       // header fields, through the blank line that ends them (0 = unlimited). Each interim (1xx)
-      // response is held to it as well. A larger one returns
-      // http_client_error::response_headers_too_large, so a server cannot grow the client's
-      // buffer without bound. Applies to the sync, async and streaming request methods.
+      // response is held to it as well, and so is each chunk-size line of a chunked response. A
+      // larger one returns http_client_error::response_headers_too_large, so a server cannot grow
+      // the client's buffer without bound. A trailer section past the limit follows a complete
+      // body, so the response is still delivered, and the connection is closed instead of reused.
+      // Applies to the sync, async and streaming request methods.
       // Must be configured before issuing requests; not safe to change while requests are in flight.
       http_client& max_response_header_size(size_t max_size)
       {
@@ -2511,8 +2515,8 @@ namespace glz
          // Use the connection's unified buffer
          std::visit(
             [&, this](auto& sock) {
-               detail::async_read_header_section(
-                  *sock, *connection->buffer, max_response_header_size_,
+               detail::async_bounded_read_until(
+                  *sock, *connection->buffer, "\r\n\r\n", max_response_header_size_,
                   [this, connection, on_data = std::move(on_data), on_error = std::move(on_error),
                    on_connect = std::move(on_connect), on_disconnect = std::move(on_disconnect)](
                      asio::error_code ec, std::size_t bytes_transferred) mutable {
@@ -2680,47 +2684,46 @@ namespace glz
 
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read_until(*sock, *connection->buffer, "\r\n",
-                                      [this, connection, on_data = std::move(on_data), on_error = std::move(on_error),
-                                       on_disconnect = std::move(on_disconnect)](
-                                         asio::error_code ec, std::size_t bytes_transferred) mutable {
-                                         if (ec || connection->should_stop) {
-                                            // Before the terminal chunk, EOF means the body was cut short: an
-                                            // incomplete message (RFC 9112 7.1), reported like a short Content-Length
-                                            // body.
-                                            if (ec != asio::error::operation_aborted && !connection->should_stop) {
-                                               if (on_error) on_error(ec);
-                                            }
-                                            if (on_disconnect) on_disconnect();
-                                            return;
-                                         }
+               detail::async_bounded_read_until(
+                  *sock, *connection->buffer, "\r\n", max_response_header_size_,
+                  [this, connection, on_data = std::move(on_data), on_error = std::move(on_error),
+                   on_disconnect = std::move(on_disconnect)](asio::error_code ec,
+                                                             std::size_t bytes_transferred) mutable {
+                     if (ec || connection->should_stop) {
+                        // Before the terminal chunk, EOF means the body was cut short: an incomplete
+                        // message (RFC 9112 7.1), reported like a short Content-Length body.
+                        if (ec != asio::error::operation_aborted && !connection->should_stop)
+                           if (on_error) on_error(ec);
+                        if (on_disconnect) on_disconnect();
+                        return;
+                     }
 
-                                         std::string_view line_view{
-                                            static_cast<const char*>(connection->buffer->data().data()),
-                                            bytes_transferred - 2}; // -2 to exclude CRLF
+                     std::string_view line_view{static_cast<const char*>(connection->buffer->data().data()),
+                                                bytes_transferred - 2}; // -2 to exclude CRLF
 
-                                         const auto parsed_size = detail::parse_chunk_size(line_view);
-                                         if (!parsed_size) {
-                                            if (on_error) on_error(std::make_error_code(std::errc::protocol_error));
-                                            if (on_disconnect) on_disconnect();
-                                            return;
-                                         }
-                                         const size_t chunk_size = *parsed_size;
+                     const auto parsed_size = detail::parse_chunk_size(line_view);
+                     if (!parsed_size) {
+                        if (on_error) on_error(std::make_error_code(std::errc::protocol_error));
+                        if (on_disconnect) on_disconnect();
+                        return;
+                     }
+                     const size_t chunk_size = *parsed_size;
 
-                                         // Consume the size line and CRLF from the buffer
-                                         connection->buffer->consume(bytes_transferred);
+                     if (chunk_size == 0) {
+                        // Terminal chunk. The trailer section and the final CRLF still sit in
+                        // front of the next response, so the socket is only reusable once they
+                        // have been consumed too (RFC 9112 7.1).
+                        connection->buffer->consume(bytes_transferred - 2); // consume_trailers needs the CRLF
+                        consume_trailers(connection, std::move(on_disconnect));
+                        return;
+                     }
 
-                                         if (chunk_size == 0) {
-                                            // Terminal chunk. The trailer section and the final CRLF still sit in
-                                            // front of the next response, so the socket is only reusable once they
-                                            // have been consumed too (RFC 9112 7.1).
-                                            consume_trailers(connection, std::move(on_disconnect));
-                                            return;
-                                         }
+                     // Consume the size line and CRLF from the buffer
+                     connection->buffer->consume(bytes_transferred);
 
-                                         read_chunk_body(connection, chunk_size, std::move(on_data),
-                                                         std::move(on_error), std::move(on_disconnect));
-                                      });
+                     read_chunk_body(connection, chunk_size, std::move(on_data), std::move(on_error),
+                                     std::move(on_disconnect));
+                  });
             },
             *connection->socket);
       }
@@ -2728,6 +2731,9 @@ namespace glz
       // After the terminal chunk, skip the optional trailer section and the final CRLF
       // (RFC 9112 7.1.2). Only then does the socket sit at the start of whatever the
       // server sends next, which is the one state that makes it reusable.
+      //
+      // The buffer starts with the CRLF that ended the terminal chunk's size line, so the first
+      // CRLF CRLF ends the section whether or not it holds any trailers.
       void consume_trailers(std::shared_ptr<http_stream_connection> connection, http_disconnect_handler on_disconnect)
       {
          auto lock = lock_unless_stopped(connection);
@@ -2738,28 +2744,18 @@ namespace glz
 
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read_until(*sock, *connection->buffer, "\r\n",
-                                      [this, connection, on_disconnect = std::move(on_disconnect)](
-                                         asio::error_code ec, std::size_t bytes_transferred) mutable {
-                                         // The body is already delivered in full, so a failure here is not reported
-                                         // to the caller - it only means the socket cannot be reused.
-                                         if (ec || connection->should_stop) {
-                                            if (on_disconnect) on_disconnect();
-                                            return;
-                                         }
-
-                                         const bool end_of_trailers = (bytes_transferred == 2); // just "\r\n"
-                                         connection->buffer->consume(bytes_transferred);
-
-                                         if (!end_of_trailers) {
-                                            consume_trailers(connection,
-                                                             std::move(on_disconnect)); // trailer field line
-                                            return;
-                                         }
-
-                                         mark_stream_reusable(connection);
-                                         if (on_disconnect) on_disconnect();
-                                      });
+               detail::async_bounded_read_until(*sock, *connection->buffer, "\r\n\r\n", max_response_header_size_,
+                                                [connection, on_disconnect = std::move(on_disconnect)](
+                                                   asio::error_code ec, std::size_t bytes_transferred) mutable {
+                                                   // The body is already delivered in full, so a failure here is not
+                                                   // reported to the caller - it only means the socket cannot be
+                                                   // reused.
+                                                   if (!ec && !connection->should_stop) {
+                                                      connection->buffer->consume(bytes_transferred);
+                                                      mark_stream_reusable(connection);
+                                                   }
+                                                   if (on_disconnect) on_disconnect();
+                                                });
             },
             *connection->socket);
       }
@@ -3051,7 +3047,8 @@ namespace glz
             while (true) {
                header_bytes = std::visit(
                   [&](auto& sock) {
-                     return detail::read_header_section(*sock, response_buffer, max_response_header_size_, ec);
+                     return detail::bounded_read_until(*sock, response_buffer, "\r\n\r\n", max_response_header_size_,
+                                                       ec);
                   },
                   socket_var);
                if (ec) {
@@ -3154,8 +3151,12 @@ namespace glz
                while (true) {
                   // Read chunk size line (hex digits followed by CRLF)
                   asio::error_code read_ec;
-                  std::visit([&](auto& sock) { asio::read_until(*sock, response_buffer, "\r\n", read_ec); },
-                             socket_var);
+                  const size_t line_size = std::visit(
+                     [&](auto& sock) {
+                        return detail::bounded_read_until(*sock, response_buffer, "\r\n", max_response_header_size_,
+                                                          read_ec);
+                     },
+                     socket_var);
                   if (read_ec) {
                      detail::close_socket(socket_var, connection_pool->graceful_ssl_shutdown());
                      r.outcome = std::unexpected(read_ec);
@@ -3163,41 +3164,36 @@ namespace glz
                   }
 
                   // Parse chunk size from the buffer
-                  std::string_view size_line{static_cast<const char*>(response_buffer.data().data()),
-                                             response_buffer.size()};
-                  auto crlf_pos = size_line.find("\r\n");
-                  if (crlf_pos == std::string_view::npos) {
-                     r.outcome = std::unexpected(std::make_error_code(std::errc::protocol_error));
-                     return r;
-                  }
-                  const auto parsed_size = detail::parse_chunk_size(size_line.substr(0, crlf_pos));
+                  const std::string_view size_line{static_cast<const char*>(response_buffer.data().data()),
+                                                   line_size - 2}; // exclude CRLF
+                  const auto parsed_size = detail::parse_chunk_size(size_line);
                   if (!parsed_size) {
                      r.outcome = std::unexpected(std::make_error_code(std::errc::protocol_error));
                      return r;
                   }
                   const size_t chunk_size = *parsed_size;
 
-                  // Consume the chunk size line + CRLF
-                  response_buffer.consume(crlf_pos + 2);
-
                   if (chunk_size == 0) {
-                     // Terminal chunk; skip optional trailers and final CRLF (RFC 7230 §4.1)
-                     while (true) {
-                        std::visit([&](auto& sock) { asio::read_until(*sock, response_buffer, "\r\n", read_ec); },
-                                   socket_var);
-                        if (read_ec) {
-                           connection_close = true;
-                           break;
-                        }
-                        std::string_view line_view{static_cast<const char*>(response_buffer.data().data()),
-                                                   response_buffer.size()};
-                        auto pos = line_view.find("\r\n");
-                        bool empty_line = (pos == 0);
-                        response_buffer.consume(pos + 2);
-                        if (empty_line) break; // end of trailers
+                     // Terminal chunk; skip optional trailers and the final CRLF (RFC 9112 7.1.2). The
+                     // CRLF that ended the size line is left in place, so the first CRLF CRLF ends the
+                     // section whether or not it holds any trailers. The body is already complete, so
+                     // a failure here only means the socket cannot be reused.
+                     response_buffer.consume(line_size - 2);
+                     const size_t trailers_size = std::visit(
+                        [&](auto& sock) {
+                           return detail::bounded_read_until(*sock, response_buffer, "\r\n\r\n",
+                                                             max_response_header_size_, read_ec);
+                        },
+                        socket_var);
+                     if (read_ec) {
+                        connection_close = true;
                      }
+                     response_buffer.consume(trailers_size);
                      break;
                   }
+
+                  // Consume the chunk size line + CRLF
+                  response_buffer.consume(line_size);
 
                   // Check accumulated body size against limit before reading chunk data
                   if (detail::exceeds_body_limit(response_body.size(), chunk_size, max_response_body_size_)) {
@@ -3553,8 +3549,8 @@ namespace glz
 
          std::visit(
             [&, this](auto& sock) {
-               detail::async_read_header_section(
-                  *sock, *buffer, max_response_header_size_,
+               detail::async_bounded_read_until(
+                  *sock, *buffer, "\r\n\r\n", max_response_header_size_,
                   [this, socket_var, buffer, url, use_https, state, handler = std::forward<CompletionHandler>(handler)](
                      asio::error_code ec, std::size_t bytes_transferred) mutable {
                      if (ec) {
@@ -3574,8 +3570,11 @@ namespace glz
             *socket_var);
       }
 
-      // After the terminal chunk (0\r\n), skip optional trailers and the final CRLF (RFC 7230 §4.1),
-      // then build and deliver the response.
+      // After the terminal chunk, skip optional trailers and the final CRLF (RFC 9112 7.1.2), then
+      // build and deliver the response.
+      //
+      // The buffer starts with the CRLF that ended the terminal chunk's size line, so the first
+      // CRLF CRLF ends the section whether or not it holds any trailers.
       template <typename CompletionHandler>
       void async_consume_trailers(std::shared_ptr<socket_variant> socket_var, std::shared_ptr<asio::streambuf> buffer,
                                   std::shared_ptr<std::string> body, const url_parts& url, bool use_https,
@@ -3584,42 +3583,25 @@ namespace glz
       {
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read_until(
-                  *sock, *buffer, "\r\n",
+               detail::async_bounded_read_until(
+                  *sock, *buffer, "\r\n\r\n", max_response_header_size_,
                   [this, socket_var, buffer, body = std::move(body), url, use_https, status_code, connection_close,
                    response_headers = std::move(response_headers), handler = std::forward<CompletionHandler>(handler)](
                      asio::error_code ec, std::size_t bytes_transferred) mutable {
-                     if (ec) {
-                        // Body is complete; deliver what we have but don't pool the connection
-                        response resp;
-                        resp.status_code = status_code;
-                        resp.response_headers = std::move(response_headers);
-                        resp.response_body = std::move(*body);
-                        handler(std::move(resp));
-                        return;
-                     }
-
-                     bool empty_line = (bytes_transferred == 2); // just "\r\n"
                      buffer->consume(bytes_transferred);
 
-                     if (empty_line) {
-                        // End of trailers — build response
-                        response resp;
-                        resp.status_code = status_code;
-                        resp.response_headers = std::move(response_headers);
-                        resp.response_body = std::move(*body);
+                     response resp;
+                     resp.status_code = status_code;
+                     resp.response_headers = std::move(response_headers);
+                     resp.response_body = std::move(*body);
 
-                        if (!connection_close) {
-                           connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
-                        }
+                     // The body is already complete, so a failure here only means the socket
+                     // cannot be reused.
+                     if (!ec && !connection_close) {
+                        connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
+                     }
 
-                        handler(std::move(resp));
-                     }
-                     else {
-                        // Trailer line — skip it and read the next line
-                        async_consume_trailers(socket_var, buffer, std::move(body), url, use_https, status_code,
-                                               std::move(response_headers), connection_close, std::move(handler));
-                     }
+                     handler(std::move(resp));
                   });
             },
             *socket_var);
@@ -3635,8 +3617,8 @@ namespace glz
          // Read until we have the chunk size line
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read_until(
-                  *sock, *buffer, "\r\n",
+               detail::async_bounded_read_until(
+                  *sock, *buffer, "\r\n", max_response_header_size_,
                   [this, socket_var, buffer, body, url, use_https, status_code, connection_close,
                    response_headers = std::move(response_headers), handler = std::forward<CompletionHandler>(handler)](
                      asio::error_code ec, std::size_t bytes_transferred) mutable {
@@ -3656,16 +3638,17 @@ namespace glz
                      }
                      const size_t chunk_size = *parsed_size;
 
-                     // Consume the chunk size line + CRLF
-                     buffer->consume(bytes_transferred);
-
                      if (chunk_size == 0) {
-                        // Terminal chunk — skip optional trailers and final CRLF (RFC 7230 §4.1),
+                        // Terminal chunk: skip optional trailers and the final CRLF (RFC 9112 7.1.2),
                         // then build the response.
+                        buffer->consume(bytes_transferred - 2); // async_consume_trailers needs the CRLF
                         async_consume_trailers(socket_var, buffer, std::move(body), url, use_https, status_code,
                                                std::move(response_headers), connection_close, std::move(handler));
                         return;
                      }
+
+                     // Consume the chunk size line + CRLF
+                     buffer->consume(bytes_transferred);
 
                      // Read chunk data + trailing CRLF
                      async_read_chunk_data(socket_var, buffer, body, chunk_size, url, use_https, status_code,
@@ -3817,8 +3800,8 @@ namespace glz
             buffer->consume(header_size);
             std::visit(
                [&, this](auto& sock) {
-                  detail::async_read_header_section(
-                     *sock, *buffer, max_response_header_size_,
+                  detail::async_bounded_read_until(
+                     *sock, *buffer, "\r\n\r\n", max_response_header_size_,
                      [this, socket_var, buffer, url, use_https, state,
                       handler = std::forward<CompletionHandler>(handler)](asio::error_code ec,
                                                                           std::size_t bytes_transferred) mutable {

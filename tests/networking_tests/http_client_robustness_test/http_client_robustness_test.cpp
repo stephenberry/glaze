@@ -2,7 +2,8 @@
 //   1. 1xx, 204 and 304 responses carry no body, whatever Content-Length they state (RFC 9110
 //      6.4.1), so the client returns them without waiting for a body that never comes.
 //   2. The response header section is bounded by max_response_header_size, on every path, so a
-//      hostile server cannot grow the client's buffer without limit.
+//      hostile server cannot grow the client's buffer without limit. The chunk-size lines and the
+//      trailer section of a chunked response are held to the same limit.
 //   3. A URL may name its host as a bracketed IPv6 literal (RFC 3986 3.2.2).
 //   4. A streaming request that fails reports on_error at most once and on_disconnect exactly once.
 
@@ -15,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "glaze/net/http_client.hpp"
@@ -186,10 +188,10 @@ suite response_header_limit = [] {
    "the default limit refuses a 1 MiB header section (stream)"_test = [&] {
       raw_server server;
       expect(server.start("127.0.0.1", reply(response_with_header_of(1024 * 1024))));
-      glz::http_client client;
       std::promise<std::error_code> reported;
       auto reported_future = reported.get_future();
       std::once_flag once;
+      glz::http_client client; // destroyed before what the callbacks use, which on_disconnect may still be using
       auto conn = client.stream_request_v2(
          {.url = url_for(server),
           .max_buffer_size = 4 * 1024 * 1024,
@@ -217,6 +219,170 @@ suite response_header_limit = [] {
       const auto unlimited = client.get_async(url_for(server)).get();
       expect(unlimited.has_value() && unlimited->response_body == "ok");
    };
+};
+
+suite chunk_framing_limit = [] {
+   const auto too_large = make_error_code(glz::http_client_error::response_headers_too_large);
+
+   struct outcome
+   {
+      std::string body{};
+      std::error_code error{};
+   };
+
+   // Each way of reading a response, reduced to the body received and the error reported.
+   using reader = std::function<outcome(glz::http_client&, const std::string&)>;
+   const auto from_result = [](auto&& result) {
+      return result ? outcome{result->response_body, {}} : outcome{{}, result.error()};
+   };
+   const std::vector<std::pair<std::string, reader>> readers{
+      {"sync",
+       [=](glz::http_client& client, const std::string& url) {
+          return from_result(client.get(url)); //
+       }},
+      {"async",
+       [=](glz::http_client& client, const std::string& url) {
+          return from_result(client.get_async(url).get()); //
+       }},
+      {"stream",
+       [](glz::http_client& client, const std::string& url) {
+          outcome result{};
+          std::promise<void> ended;
+          auto ended_future = ended.get_future();
+          auto conn = client.stream_request_v2({.url = url,
+                                                .on_data = [&](std::string_view data) { result.body.append(data); },
+                                                .on_error = [&](std::error_code ec) { result.error = ec; },
+                                                .on_disconnect = [&] { ended.set_value(); }});
+          ended_future.wait();
+          return result;
+       }},
+   };
+
+   const std::string chunked_head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+   // Sends `start`, then `filler` over and over until the client closes the connection, or until far
+   // more has gone than the socket buffers hold, which means the client is reading without a limit.
+   const auto send_endlessly = [](std::string start, std::string_view filler, std::atomic<bool>& client_closed) {
+      std::string block;
+      while (block.size() < 64 * 1024) block += filler;
+      return [start = std::move(start), block = std::move(block), &client_closed](asio::ip::tcp::socket& socket) {
+         read_request(socket);
+         asio::error_code ec;
+         asio::write(socket, asio::buffer(start), ec);
+         for (size_t sent = 0; !ec && sent < 32 * 1024 * 1024; sent += block.size()) {
+            asio::write(socket, asio::buffer(block), ec);
+         }
+         client_closed = bool(ec);
+      };
+   };
+
+   // Answers every request on a connection with `response`. With `split_crlf` each CR ends one write
+   // and its LF starts the next.
+   const auto keep_alive = [](std::string response, std::atomic<int>& connections, bool split_crlf = false) {
+      return [response = std::move(response), &connections, split_crlf](asio::ip::tcp::socket& socket) {
+         ++connections;
+         asio::error_code ec;
+         socket.set_option(asio::ip::tcp::no_delay(true), ec);
+         while (!ec && !read_request(socket).empty()) {
+            for (std::string_view rest = response; !ec && !rest.empty();) {
+               const auto cr = split_crlf ? rest.find('\r') : std::string_view::npos;
+               const auto piece = rest.substr(0, cr == std::string_view::npos ? cr : cr + 1);
+               asio::write(socket, asio::buffer(piece), ec);
+               rest.remove_prefix(piece.size());
+               if (!rest.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+         }
+      };
+   };
+
+   for (const auto& [name, read] : readers) {
+      test("a chunk-size line that never ends is refused (" + name + ")") = [&] {
+         std::atomic<bool> client_closed{false};
+         {
+            raw_server server;
+            expect(
+               server.start("127.0.0.1", send_endlessly(chunked_head + "5\r\nHello\r\n5;ext=", "a", client_closed)));
+            glz::http_client client;
+            const auto result = read(client, url_for(server));
+            expect(result.error == too_large) << result.error.message();
+         }
+         expect(client_closed.load()) << "the client read everything it was sent";
+      };
+
+      // The body is complete by then, so it is delivered whatever follows.
+      for (const auto& [shape, filler] : {std::pair{"one field", "a"}, std::pair{"many fields", "X-Trailer: a\r\n"}}) {
+         test("a trailer section that never ends is abandoned (" + name + ", " + shape + ")") = [&] {
+            std::atomic<bool> client_closed{false};
+            {
+               raw_server server;
+               expect(server.start("127.0.0.1", send_endlessly(chunked_head + "5\r\nHello\r\n0\r\nX-Trailer: a\r\n",
+                                                               filler, client_closed)));
+               glz::http_client client;
+               const auto result = read(client, url_for(server));
+               expect(result.body == "Hello");
+               expect(!result.error) << result.error.message();
+            }
+            expect(client_closed.load()) << "the client read everything it was sent";
+         };
+      }
+
+      test("chunk extensions are held to the configured limit (" + name + ")") = [&] {
+         std::atomic<int> connections{0};
+         raw_server server;
+         const std::string extension(32 * 1024, 'a');
+         expect(server.start("127.0.0.1", keep_alive(chunked_head + "5;ext=" + extension +
+                                                        "\r\nHello\r\n0;ext=" + extension + "\r\n\r\n",
+                                                     connections)));
+         glz::http_client client;
+         for (const size_t limit : {size_t{64 * 1024}, size_t{0}}) {
+            client.max_response_header_size(limit);
+            const auto result = read(client, url_for(server));
+            expect(result.body == "Hello") << "limit " << limit;
+            expect(!result.error) << result.error.message();
+         }
+         client.max_response_header_size(16 * 1024);
+         const auto beyond = read(client, url_for(server));
+         expect(beyond.body.empty());
+         expect(beyond.error == too_large) << beyond.error.message();
+      };
+
+      test("a connection is reused after trailers only within the limit (" + name + ")") = [&] {
+         for (const auto& [trailers_size, expected_connections] :
+              {std::pair{size_t{100}, 1}, std::pair{size_t{5000}, 2}}) {
+            std::atomic<int> connections{0};
+            raw_server server;
+            expect(server.start("127.0.0.1", keep_alive(chunked_head + "5\r\nHello\r\n0\r\nX-Trailer: " +
+                                                           std::string(trailers_size, 'a') + "\r\nX-Other: b\r\n\r\n",
+                                                        connections)));
+            glz::http_client client;
+            client.max_response_header_size(1000);
+            for (int request = 0; request < 2; ++request) {
+               const auto result = read(client, url_for(server));
+               expect(result.body == "Hello") << "trailers of " << trailers_size;
+               expect(!result.error) << result.error.message();
+            }
+            expect(connections == expected_connections) << connections.load() << " for trailers of " << trailers_size;
+         }
+      };
+
+      // The end of a line or of the section then straddles two reads.
+      test("framing whose CRLFs arrive split is read to its end (" + name + ")") = [&] {
+         for (const std::string_view trailers : {"", "X-Trailer: a\r\n", "X-Trailer: a\r\nX-Other: b\r\n"}) {
+            std::atomic<int> connections{0};
+            raw_server server;
+            expect(server.start("127.0.0.1", keep_alive(chunked_head + "5;ext=1\r\nHello\r\n1\r\n!\r\n0;ext\r\n" +
+                                                           std::string(trailers) + "\r\n",
+                                                        connections, true)));
+            glz::http_client client;
+            for (int request = 0; request < 2; ++request) {
+               const auto result = read(client, url_for(server));
+               expect(result.body == "Hello!") << trailers;
+               expect(!result.error) << result.error.message();
+            }
+            expect(connections == 1) << connections.load();
+         }
+      };
+   }
 };
 
 suite close_delimited_body_limit = [] {
