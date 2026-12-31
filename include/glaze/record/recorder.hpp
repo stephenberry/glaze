@@ -68,44 +68,43 @@ namespace glz
    template <is_recorder T>
    struct to<JSON, T>
    {
-      template <auto Opts, class... Args>
-      static void op(auto&& value, is_context auto&& ctx, Args&&... args)
+      template <auto Opts, class B>
+      static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
-         dump('{', std::forward<Args>(args)...);
-
-         if constexpr (Opts.prettify) {
-            ctx.depth += check_indentation_width(Opts);
-            dump('\n', args...);
-            dumpn(check_indentation_char(Opts), ctx.depth, args...);
+         if (!detail::emit_object_open<Opts>(ctx, b, ix)) [[unlikely]] {
+            return;
          }
 
          const size_t n = value.data.size();
          for (size_t i = 0; i < n; ++i) {
             auto& [name, v] = value.data[i];
-            serialize<JSON>::op<Opts>(name, ctx, args...); // write name as key
-
-            dump(':', args...);
-            if constexpr (Opts.prettify) {
-               dump(' ', args...);
+            serialize<JSON>::op<Opts>(name, ctx, b, ix); // write name as key
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
             }
 
-            serialize<JSON>::op<Opts>(v.first, ctx, args...); // write deque
+            if (!detail::emit_text(ctx, Opts.prettify ? ": " : ":", b, ix)) [[unlikely]] {
+               return;
+            }
+
+            serialize<JSON>::op<Opts>(v.first, ctx, b, ix); // write deque
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
             if (i < n - 1) {
-               dump(',', std::forward<Args>(args)...);
+               if (!detail::emit_char(ctx, ',', b, ix)) [[unlikely]] {
+                  return;
+               }
             }
 
             if constexpr (Opts.prettify) {
-               dump('\n', args...);
-               dumpn(check_indentation_char(Opts), ctx.depth, args...);
+               if (!detail::emit_newline_indent<Opts>(ctx, b, ix)) [[unlikely]] {
+                  return;
+               }
             }
          }
 
-         if constexpr (Opts.prettify) {
-            ctx.depth -= check_indentation_width(Opts);
-            dump('\n', args...);
-            dumpn(check_indentation_char(Opts), ctx.depth, args...);
-         }
-         dump('}', args...);
+         std::ignore = detail::emit_object_close<Opts>(ctx, b, ix);
       }
    };
 
@@ -189,24 +188,29 @@ namespace glz
    struct to<CSV, T>
    {
       template <auto Opts>
-      static void op(auto&& value, is_context auto&& ctx, auto&&... args)
+      static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
          if constexpr (Opts.layout == rowwise) {
             const size_t n = value.data.size();
             for (size_t i = 0; i < n; ++i) {
                auto& [name, v] = value.data[i];
-               dump_maybe_empty(name, args...);
-
-               dump(',', args...);
+               if (!detail::emit_text(ctx, name, b, ix) || !detail::emit_char(ctx, ',', b, ix)) [[unlikely]] {
+                  return;
+               }
 
                std::visit(
                   [&](auto& x) {
-                     serialize<CSV>::op<Opts>(x, ctx, args...); // write deque
+                     serialize<CSV>::op<Opts>(x, ctx, b, ix); // write deque
                   },
                   v.first);
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
 
                if (i < n - 1) {
-                  dump('\n', args...);
+                  if (!detail::emit_char(ctx, '\n', b, ix)) [[unlikely]] {
+                     return;
+                  }
                }
             }
          }
@@ -215,14 +219,20 @@ namespace glz
             const auto n = value.data.size();
             size_t i = 0;
             for (auto& [name, data] : value.data) {
-               dump_maybe_empty(name, args...);
+               if (!detail::emit_text(ctx, name, b, ix)) [[unlikely]] {
+                  return;
+               }
                ++i;
                if (i < n) {
-                  dump(',', args...);
+                  if (!detail::emit_char(ctx, ',', b, ix)) [[unlikely]] {
+                     return;
+                  }
                }
             }
 
-            dump('\n', args...);
+            if (!detail::emit_char(ctx, '\n', b, ix)) [[unlikely]] {
+               return;
+            }
 
             size_t row = 0;
             bool end = false;
@@ -237,9 +247,12 @@ namespace glz
                            breakout = true;
                            return;
                         }
-                        serialize<CSV>::op<Opts>(v[row], ctx, args...); // write deque
+                        serialize<CSV>::op<Opts>(v[row], ctx, b, ix); // write deque
                      },
                      data.first);
+                  if (bool(ctx.error)) [[unlikely]] {
+                     return;
+                  }
 
                   if (breakout) {
                      break;
@@ -247,7 +260,9 @@ namespace glz
 
                   ++i;
                   if (i < n) {
-                     dump(',', args...);
+                     if (!detail::emit_char(ctx, ',', b, ix)) [[unlikely]] {
+                        return;
+                     }
                   }
                }
 
@@ -255,7 +270,9 @@ namespace glz
                   break;
                }
 
-               dump('\n', args...);
+               if (!detail::emit_char(ctx, '\n', b, ix)) [[unlikely]] {
+                  return;
+               }
 
                ++row;
             }

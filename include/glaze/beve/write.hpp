@@ -265,9 +265,12 @@ namespace glz
 
          constexpr uint8_t type = 0; // string
          constexpr uint8_t tag = tag::object | type;
-         dump_type(tag, b, ix);
+         dump_type(ctx, tag, b, ix);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
 
-         dump_compressed_int<N>(b, ix);
+         dump_compressed_int<N>(ctx, b, ix);
 
          if constexpr (glaze_object_t<T>) {
             for_each<N>([&]<auto I>() {
@@ -1879,7 +1882,11 @@ namespace glz
       for (const auto& value : values) {
          if (!first) {
             // Write delimiter between values
-            dump_type(tag::delimiter, buffer, ix);
+            dump_type(ctx, tag::delimiter, buffer, ix);
+            if (bool(ctx.error)) [[unlikely]] {
+               traits::finalize(buffer, ix);
+               return {ix, ctx.error, ctx.custom_error_message};
+            }
          }
          first = false;
 
