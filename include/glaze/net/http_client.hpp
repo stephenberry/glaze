@@ -537,6 +537,37 @@ namespace glz
          return result;
       }
 
+      // RFC 9112 7.1:
+      // chunk      = chunk-size [ chunk-ext ] CRLF
+      // chunk-size = 1*HEXDIG
+      // chunk-ext  = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
+      //
+      // Chunk-size is followed by optional extensions from the first ";". A
+      // control character in an extension is refused: a recipient that ends
+      // lines at a bare LF reads another size.
+      [[nodiscard]] inline std::optional<size_t> parse_chunk_size(std::string_view line) noexcept
+      {
+         if (const auto extensions_start = line.find(';'); extensions_start != std::string_view::npos) {
+            const auto is_ctl = [](const unsigned char c) { return (c < 0x20 && c != '\t') || c == 0x7f; };
+            if (std::ranges::any_of(line.substr(extensions_start), is_ctl)) {
+               return std::nullopt;
+            }
+            line = line.substr(0, extensions_start);
+         }
+         if (const auto size_end = line.find_last_not_of(" \t"); size_end != std::string_view::npos) {
+            line = line.substr(0, size_end + 1);
+         }
+
+         size_t size{};
+         const char* first = line.data();
+         const char* last = first + line.size();
+         const auto [stopped_at, ec] = std::from_chars(first, last, size, 16);
+         if (ec != std::errc{} || stopped_at != last) {
+            return std::nullopt;
+         }
+         return size;
+      }
+
       // Sets the Content-Type header to application/json if the Content-Type
       // header is not already set.
       inline glz::http_headers with_json_content_type(glz::http_headers headers)
@@ -2628,53 +2659,47 @@ namespace glz
 
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read_until(
-                  *sock, *connection->buffer, "\r\n",
-                  [this, connection, on_data = std::move(on_data), on_error = std::move(on_error),
-                   on_disconnect = std::move(on_disconnect)](asio::error_code ec,
-                                                             std::size_t bytes_transferred) mutable {
-                     if (ec || connection->should_stop) {
-                        // Before the terminal chunk, EOF means the body was cut short: an incomplete
-                        // message (RFC 9112 7.1), reported like a short Content-Length body.
-                        if (ec != asio::error::operation_aborted && !connection->should_stop)
-                           if (on_error) on_error(ec);
-                        if (on_disconnect) on_disconnect();
-                        return;
-                     }
+               asio::async_read_until(*sock, *connection->buffer, "\r\n",
+                                      [this, connection, on_data = std::move(on_data), on_error = std::move(on_error),
+                                       on_disconnect = std::move(on_disconnect)](
+                                         asio::error_code ec, std::size_t bytes_transferred) mutable {
+                                         if (ec || connection->should_stop) {
+                                            // Before the terminal chunk, EOF means the body was cut short: an
+                                            // incomplete message (RFC 9112 7.1), reported like a short Content-Length
+                                            // body.
+                                            if (ec != asio::error::operation_aborted && !connection->should_stop) {
+                                               if (on_error) on_error(ec);
+                                            }
+                                            if (on_disconnect) on_disconnect();
+                                            return;
+                                         }
 
-                     std::string_view line_view{static_cast<const char*>(connection->buffer->data().data()),
-                                                bytes_transferred - 2}; // -2 to exclude CRLF
+                                         std::string_view line_view{
+                                            static_cast<const char*>(connection->buffer->data().data()),
+                                            bytes_transferred - 2}; // -2 to exclude CRLF
 
-                     // Ignore chunk extensions
-                     auto semi_pos = line_view.find(';');
-                     if (semi_pos != std::string_view::npos) {
-                        line_view = line_view.substr(0, semi_pos);
-                     }
+                                         const auto parsed_size = detail::parse_chunk_size(line_view);
+                                         if (!parsed_size) {
+                                            if (on_error) on_error(std::make_error_code(std::errc::protocol_error));
+                                            if (on_disconnect) on_disconnect();
+                                            return;
+                                         }
+                                         const size_t chunk_size = *parsed_size;
 
-                     size_t chunk_size;
-                     auto [ptr, parse_ec] =
-                        std::from_chars(line_view.data(), line_view.data() + line_view.size(), chunk_size, 16);
+                                         // Consume the size line and CRLF from the buffer
+                                         connection->buffer->consume(bytes_transferred);
 
-                     if (parse_ec != std::errc{}) {
-                        if (on_error) on_error(std::make_error_code(std::errc::protocol_error));
-                        if (on_disconnect) on_disconnect();
-                        return;
-                     }
+                                         if (chunk_size == 0) {
+                                            // Terminal chunk. The trailer section and the final CRLF still sit in
+                                            // front of the next response, so the socket is only reusable once they
+                                            // have been consumed too (RFC 9112 7.1).
+                                            consume_trailers(connection, std::move(on_disconnect));
+                                            return;
+                                         }
 
-                     // Consume the size line and CRLF from the buffer
-                     connection->buffer->consume(bytes_transferred);
-
-                     if (chunk_size == 0) {
-                        // Terminal chunk. The trailer section and the final CRLF still sit in
-                        // front of the next response, so the socket is only reusable once they
-                        // have been consumed too (RFC 9112 7.1).
-                        consume_trailers(connection, std::move(on_disconnect));
-                        return;
-                     }
-
-                     read_chunk_body(connection, chunk_size, std::move(on_data), std::move(on_error),
-                                     std::move(on_disconnect));
-                  });
+                                         read_chunk_body(connection, chunk_size, std::move(on_data),
+                                                         std::move(on_error), std::move(on_disconnect));
+                                      });
             },
             *connection->socket);
       }
@@ -3111,21 +3136,12 @@ namespace glz
                      r.outcome = std::unexpected(std::make_error_code(std::errc::protocol_error));
                      return r;
                   }
-                  std::string_view chunk_size_str = size_line.substr(0, crlf_pos);
-
-                  // Ignore chunk extensions
-                  auto semi_pos = chunk_size_str.find(';');
-                  if (semi_pos != std::string_view::npos) {
-                     chunk_size_str = chunk_size_str.substr(0, semi_pos);
-                  }
-
-                  size_t chunk_size = 0;
-                  auto [ptr, parse_ec] = std::from_chars(chunk_size_str.data(),
-                                                         chunk_size_str.data() + chunk_size_str.size(), chunk_size, 16);
-                  if (parse_ec != std::errc{}) {
+                  const auto parsed_size = detail::parse_chunk_size(size_line.substr(0, crlf_pos));
+                  if (!parsed_size) {
                      r.outcome = std::unexpected(std::make_error_code(std::errc::protocol_error));
                      return r;
                   }
+                  const size_t chunk_size = *parsed_size;
 
                   // Consume the chunk size line + CRLF
                   response_buffer.consume(crlf_pos + 2);
@@ -3600,19 +3616,12 @@ namespace glz
                      std::string_view size_line{static_cast<const char*>(buffer->data().data()),
                                                 bytes_transferred - 2}; // exclude CRLF
 
-                     // Ignore chunk extensions
-                     auto semi_pos = size_line.find(';');
-                     if (semi_pos != std::string_view::npos) {
-                        size_line = size_line.substr(0, semi_pos);
-                     }
-
-                     size_t chunk_size = 0;
-                     auto [ptr, parse_ec] =
-                        std::from_chars(size_line.data(), size_line.data() + size_line.size(), chunk_size, 16);
-                     if (parse_ec != std::errc{}) {
+                     const auto parsed_size = detail::parse_chunk_size(size_line);
+                     if (!parsed_size) {
                         handler(std::unexpected(std::make_error_code(std::errc::protocol_error)));
                         return;
                      }
+                     const size_t chunk_size = *parsed_size;
 
                      // Consume the chunk size line + CRLF
                      buffer->consume(bytes_transferred);
