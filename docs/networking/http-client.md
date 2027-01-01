@@ -365,7 +365,7 @@ struct stream_request_params_v2 {
 -   `url`: The URL to request.
 -   `timeout`: How long to wait for the response headers (default is 30s). If it runs out first, `on_error` receives `std::errc::timed_out` and `on_disconnect` follows.
 -   `strategy`: Can be `bulk_transfer` (default, larger chunks, better throughput) or `immediate_delivery` (smaller chunks, lower latency)
--   `max_buffer_size`: Larger buffer can decrease dropouts and increase throughput at cost of memory usage. (default is 1 MiB)
+-   `max_buffer_size`: Larger buffer can decrease dropouts and increase throughput at cost of memory usage. (default is 1 MiB) A chunk of a chunked response that does not fit is delivered over several `on_data` calls.
 -   `body`: The HTTP Body to send.
 -   `headers`: The HTTP headers to send.
 -   `on_data`: A callback that's called when data is received.
@@ -747,7 +747,7 @@ For streaming requests (`stream_request_v2`), chunked data is delivered incremen
 1. **Idle timeout.** Entries returned to the pool more than `pool_idle_timeout` ago are evicted before reuse. The default is 4 seconds, chosen to be just under uvicorn's default 5s `--timeout-keep-alive`. Tune to slightly less than your server's keep-alive idle timeout if it differs.
 2. **Active liveness check.** For plain TCP sockets, a non-blocking `MSG_PEEK` checks whether the peer has already sent FIN or RST. SSL sockets skip the active peek (it would only see ciphertext) and rely on timestamp eviction plus the transparent-retry path.
 
-A connection goes back to the pool only after a complete response that leaves it open, so never after `Connection: close`, an HTTP/1.0 response without `Connection: keep-alive` (RFC 9112 9.3), or `101 Switching Protocols`. Interim (`1xx`) responses ahead of the final one are discarded on every path (RFC 9110 15.2); a reply that sends more than 16 fails with `std::errc::protocol_error`.
+A connection goes back to the pool only after a complete response that leaves it open, so never after `Connection: close`, an HTTP/1.0 response without `Connection: keep-alive` (RFC 9112 9.3), `101 Switching Protocols`, or a response that arrived with more bytes than it framed. Interim (`1xx`) responses ahead of the final one are discarded on every path (RFC 9110 15.2); a reply that sends more than 16 fails with `std::errc::protocol_error`.
 
 ```cpp
 glz::http_client client;
