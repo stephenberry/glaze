@@ -348,15 +348,31 @@ namespace glz
          }
 
          // Unchecked APIs
+         //
+         // The element is bound to a reference before it is returned. In C++26 the try_* functions
+         // return std::optional<T&>, and Clang can reject `return *try_push_back(x);` as a reference
+         // to that temporary, although it refers to the stored element.
          template <class... Args>
          constexpr reference unchecked_emplace_back(Args&&... args)
          {
-            return *try_emplace_back(std::forward<Args>(args)...);
+            auto result = try_emplace_back(std::forward<Args>(args)...);
+            reference element = *result;
+            return element;
          }
 
-         constexpr reference unchecked_push_back(const T& x) { return *try_push_back(x); }
+         constexpr reference unchecked_push_back(const T& x)
+         {
+            auto result = try_push_back(x);
+            reference element = *result;
+            return element;
+         }
 
-         constexpr reference unchecked_push_back(T&& x) { return *try_push_back(std::move(x)); }
+         constexpr reference unchecked_push_back(T&& x)
+         {
+            auto result = try_push_back(std::move(x));
+            reference element = *result;
+            return element;
+         }
 
          // Erase operations
          constexpr iterator erase(const_iterator position) { return erase(position, position + 1); }
