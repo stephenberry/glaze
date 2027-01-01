@@ -8214,4 +8214,191 @@ suite toml_3169_tests = [] {
    };
 };
 
+namespace toml_pair_ranges
+{
+   using pairs = std::vector<std::pair<std::string, int>>;
+
+   struct leaf
+   {
+      int x{};
+   };
+
+   struct plain
+   {
+      int before{1};
+      pairs v{{"a", 1}, {"b", 2}};
+      int after{3};
+   };
+
+   struct plain_as_map
+   {
+      int before{};
+      std::map<std::string, int> v{};
+      int after{};
+   };
+
+   struct shapes
+   {
+      pairs empty{};
+      std::optional<pairs> engaged{pairs{{"a", 1}}};
+      std::optional<pairs> disengaged{};
+      std::variant<int, pairs> alternative{pairs{{"b", 2}}};
+      std::vector<pairs> nested{{{"c", 3}, {"d", 4}}, {}};
+      std::map<std::string, pairs> in_map{{"k", {{"e", 5}}}};
+      std::array<std::pair<std::string, int>, 2> fixed{{{"f", 6}, {"g h", 7}}};
+      std::vector<std::pair<std::string, leaf>> structs{{"s", {8}}};
+      std::vector<std::pair<std::string, std::optional<int>>> nulls{{"gone", std::nullopt}, {"kept", 9}};
+   };
+
+   struct wrapped
+   {
+      pairs v{{"a", 1}, {"b", 2}};
+   };
+
+   struct wrapped_member
+   {
+      wrapped w{};
+   };
+
+   struct c_arrays
+   {
+      std::pair<std::string, int> p[2]{{"a", 1}, {"b", 2}};
+      int i[2]{1, 2};
+   };
+
+   struct table_members
+   {
+      std::map<std::string, int> m{};
+      leaf s{};
+      std::optional<std::map<std::string, int>> om{};
+      std::optional<leaf> os{};
+      int z{};
+   };
+
+   struct custom_members
+   {
+      std::map<std::string, int> m{};
+      leaf s{};
+      int z{};
+   };
+}
+
+template <>
+struct glz::meta<toml_pair_ranges::wrapped>
+{
+   static constexpr auto value = &toml_pair_ranges::wrapped::v;
+};
+
+template <>
+struct glz::meta<toml_pair_ranges::c_arrays>
+{
+   using T = toml_pair_ranges::c_arrays;
+   static constexpr auto value = object("p", &T::p, "i", &T::i);
+};
+
+template <>
+struct glz::meta<toml_pair_ranges::custom_members>
+{
+   using T = toml_pair_ranges::custom_members;
+   static constexpr auto value = object(
+      "m", glz::custom<[](T& t, const std::map<std::string, int>& m) { t.m = m; }, [](const T& t) { return t.m; }>, //
+      "s", glz::custom<[](T& t, const toml_pair_ranges::leaf& s) { t.s = s; }, [](const T& t) { return t.s; }>, //
+      "z", &T::z);
+};
+
+suite toml_pair_range_tests = [] {
+   "a range of pairs is written as a table"_test = [] {
+      toml_pair_ranges::plain value{};
+      std::string out{};
+      expect(not glz::write_toml(value, out));
+      expect(out == "before = 1\nv = {a = 1, b = 2}\nafter = 3") << out;
+
+      toml_pair_ranges::plain_as_map read{};
+      const auto ec = glz::read_toml(read, out);
+      expect(not ec) << glz::format_error(ec, out);
+      expect(read.before == 1);
+      expect(read.v == std::map<std::string, int>{{"a", 1}, {"b", 2}});
+      expect(read.after == 3);
+
+      // The document itself keeps its lines
+      expect(not glz::write_toml(value.v, out));
+      expect(out == "a = 1\nb = 2") << out;
+   };
+
+   "a range of pairs stays inline wherever a value goes"_test = [] {
+      std::string out{};
+      expect(not glz::write_toml(toml_pair_ranges::shapes{}, out));
+      expect(out == R"(empty = {}
+engaged = {a = 1}
+alternative = {b = 2}
+nested = [{c = 3, d = 4}, {}]
+in_map = {k = {e = 5}}
+fixed = {f = 6, "g h" = 7}
+structs = {s = {x = 8}}
+nulls = {kept = 9})")
+         << out;
+
+      expect(not glz::write_toml(toml_pair_ranges::wrapped_member{}, out));
+      expect(out == "w = {a = 1, b = 2}") << out;
+
+      expect(not glz::write_toml(toml_pair_ranges::c_arrays{}, out));
+      expect(out == "p = {a = 1, b = 2}\ni = [1, 2]") << out;
+   };
+
+   "a table after = has to be an inline table"_test = [] {
+      for (const std::string input : {
+              "m = a = 1",
+              "m = a = 1\nb = 2\nz = 3",
+              "m =\nz = 3",
+              "m = # comment\nz = 3",
+              "m =\n{a = 1}",
+              "om = a = 1\nz = 3",
+              "s = x = 1",
+              "s =\nz = 3",
+              "os = x = 1",
+           }) {
+         toml_pair_ranges::table_members members{};
+         expect(glz::read_toml(members, input) == glz::error_code::syntax_error) << input;
+      }
+
+      for (const std::string input : {"m = a = 1\nz = 3", "m =\nz = 3", "s = x = 1"}) {
+         toml_pair_ranges::custom_members members{};
+         expect(bool(glz::read_toml(members, input))) << input;
+      }
+
+      for (const std::string input : {"a = x = 1", "a =\nx = 1", "a =\n[b]\nx = 1"}) {
+         std::map<std::string, std::map<std::string, int>> maps{};
+         expect(glz::read_toml(maps, input) == glz::error_code::syntax_error) << input;
+         std::map<std::string, toml_pair_ranges::leaf> structs{};
+         expect(glz::read_toml(structs, input) == glz::error_code::syntax_error) << input;
+      }
+   };
+
+   "inline tables and table headers still read"_test = [] {
+      for (const std::string input : {
+              "m = {a = 1}\ns = {x = 2}\nom = { b = 3 } # comment\nos = {x = 4}\nz = 5",
+              "z = 5\n[m]\na = 1\n[s]\nx = 2\n[om]\nb = 3\n[os]\nx = 4",
+              "{m = {a = 1}, s = {x = 2}, om = {b = 3}, os = {x = 4}, z = 5}",
+           }) {
+         toml_pair_ranges::table_members members{};
+         const auto ec = glz::read_toml(members, input);
+         expect(not ec) << glz::format_error(ec, input);
+         expect(members.m == std::map<std::string, int>{{"a", 1}});
+         expect(members.s.x == 2);
+         expect(members.om == std::map<std::string, int>{{"b", 3}});
+         expect(members.os.has_value() && members.os->x == 4);
+         expect(members.z == 5);
+      }
+
+      for (const std::string input : {"m = {a = 1}\ns = {x = 2}\nz = 5", "z = 5\n[m]\na = 1\n[s]\nx = 2"}) {
+         toml_pair_ranges::custom_members members{};
+         const auto ec = glz::read_toml(members, input);
+         expect(not ec) << glz::format_error(ec, input);
+         expect(members.m == std::map<std::string, int>{{"a", 1}});
+         expect(members.s.x == 2);
+         expect(members.z == 5);
+      }
+   };
+};
+
 int main() { return 0; }
