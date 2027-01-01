@@ -2444,10 +2444,11 @@ namespace glz
                      }
                      else if (path.size() == 1) {
                         if constexpr (detail::toml_table_like<member_type>() || detail::toml_map_like<member_type>()) {
-                           detail::read_tracked<toml::is_internal_on<Opts>()>(member_obj, ctx, it, end, member_node);
+                           detail::read_tracked<toml::value_position_on<Opts>()>(member_obj, ctx, it, end, member_node);
                         }
                         else {
-                           from<TOML, member_type>::template op<toml::is_internal_on<Opts>()>(member_obj, ctx, it, end);
+                           from<TOML, member_type>::template op<toml::value_position_on<Opts>()>(member_obj, ctx, it,
+                                                                                                 end);
                         }
                      }
                      else {
@@ -2779,8 +2780,8 @@ namespace glz
             }
 
             // Last key in path - parse the value directly.
-            from<TOML, Value>::template op<toml::is_internal_on<Opts>()>(toml_map_entry(root, path.front()), ctx, it,
-                                                                         end);
+            from<TOML, Value>::template op<toml::value_position_on<Opts>()>(toml_map_entry(root, path.front()), ctx, it,
+                                                                            end);
             return !bool(ctx.error);
          }
 
@@ -2912,6 +2913,20 @@ namespace glz
          }
       }
 
+      // Steps over the '{' that a struct or map must start with in value position. Their readers also take
+      // the `key = value` lines of a document or a [table], and reading those after a `=` would accept
+      // `a = x = 1` and pull the lines that follow it into the table.
+      bool open_inline_table(auto& ctx, auto& it, auto& end)
+      {
+         skip_ws_and_comments(it, end);
+         if (it == end || *it != '{') [[unlikely]] {
+            ctx.error = it == end ? error_code::unexpected_end : error_code::syntax_error;
+            return false;
+         }
+         ++it;
+         return true;
+      }
+
       template <auto Opts, class T>
       inline void parse_toml_inline_table_map(T& value, auto& it, auto& end, auto& ctx)
       {
@@ -2951,7 +2966,22 @@ namespace glz
       // that more than one [m] section fills in. Null when this read is the whole of the map.
       template <auto Opts, class It>
       static void op_tracked(auto&& value, is_context auto&& ctx, It&& it, auto end,
-                             detail::key_assignment_record* node)
+                             [[maybe_unused]] detail::key_assignment_record* node)
+      {
+         if constexpr (toml::check_is_value_position(Opts)) {
+            if (detail::open_inline_table(ctx, it, end)) {
+               detail::parse_toml_inline_table_map<Opts>(value, it, end, ctx);
+            }
+         }
+         else {
+            op_lines<Opts>(value, ctx, it, end, node);
+         }
+      }
+
+     private:
+      // A document or the body of a [table], or an inline table standing in for the whole document
+      template <auto Opts, class It>
+      static void op_lines(auto&& value, is_context auto&& ctx, It&& it, auto end, detail::key_assignment_record* node)
       {
          skip_ws_and_comments(it, end);
 
@@ -2962,7 +2992,7 @@ namespace glz
          // Check if starting with inline table
          if (*it == '{') {
             ++it;
-            detail::parse_toml_inline_table_map<Opts>(value, it, end, ctx);
+            detail::parse_toml_inline_table_map<toml::value_position_on<Opts>()>(value, it, end, ctx);
             return;
          }
 
@@ -3080,7 +3110,41 @@ namespace glz
       static void op_tracked(auto&& value, is_context auto&& ctx, It&& it, auto end,
                              [[maybe_unused]] detail::key_assignment_record* node)
       {
-         using U = std::remove_cvref_t<decltype(value)>;
+         if constexpr (toml::check_is_value_position(Opts)) {
+            if (detail::open_inline_table(ctx, it, end)) {
+               op_inline_table<Opts>(value, ctx, it, end, node);
+            }
+         }
+         else {
+            op_lines<Opts>(value, ctx, it, end, node);
+         }
+      }
+
+     private:
+      // The opening '{' has been consumed
+      template <auto Opts, class It>
+      static void op_inline_table(auto&& value, is_context auto&& ctx, It&& it, auto end,
+                                  detail::key_assignment_record* node)
+      {
+         // parse_inline_table_members settles required keys itself, so keep the document walk
+         // off this node rather than reporting every member of it as missing.
+         if (node) {
+            node->checked_in_place = true;
+         }
+         skip_ws_and_comments(it, end);
+         if (it != end && *it == '}') { // Empty inline table {}
+            ++it;
+            detail::check_required_fields<Opts, std::remove_cvref_t<decltype(value)>>({}, ctx);
+            return;
+         }
+         detail::parse_inline_table_members<Opts>(value, it, end, ctx); // consumes the final '}'
+      }
+
+      // A document or the body of a [table], or an inline table standing in for the whole document
+      template <auto Opts, class It>
+      static void op_lines(auto&& value, is_context auto&& ctx, It&& it, auto end,
+                           [[maybe_unused]] detail::key_assignment_record* node)
+      {
          while (it != end) {
             // TODO: Introduce OPTS here
             skip_ws_and_comments(it, end);
@@ -3097,23 +3161,10 @@ namespace glz
 
             // TODO: We probably should reorder that so that we dont check against less used inline table more often
             if (*it == '{') { // Check if it's an inline table
-               // parse_inline_table_members settles required keys itself, so keep the document walk
-               // off this node rather than reporting every member of it as missing.
-               if (node) {
-                  node->checked_in_place = true;
-               }
                ++it; // Consume '{'
-               skip_ws_and_comments(it, end);
-               if (it != end && *it == '}') { // Empty inline table {}
-                  ++it;
-                  detail::check_required_fields<Opts, U>({}, ctx);
-                  return;
-               }
-               // TODO: Rewrite logic here, for now it works just fine so we leave it.
-               detail::parse_inline_table_members<Opts>(value, it, end, ctx);
-               // parse_inline_table_members consumes the final '}'. The inline table is the
-               // entire value for this struct, so return rather than looping; otherwise an
-               // enclosing inline table's ',' or '}' would be misparsed as the start of a key.
+               op_inline_table<toml::value_position_on<Opts>()>(value, ctx, it, end, node);
+               // The inline table is the entire value for this struct, so return rather than looping;
+               // otherwise an enclosing inline table's ',' or '}' would be misparsed as the start of a key.
                return;
             }
             else if (*it == '[') { // Normal table or array of tables
