@@ -732,15 +732,29 @@ suite stencilcount_tests = [] {
 2.1.1 Running
 2.1.2 Hiking
 2.1.3 Camping
-2.1 Indoor
-2.1.1 Board Games
-2.1.2 Cooking
+2.2 Indoor
+2.2.1 Board Games
+2.2.2 Cooking
 
 ## 3. Education
 3.1 College
 3.1.1 Math
 3.1.2 English
 )") << result;
+   };
+
+   "numbering continues after a deeper level"_test = [] {
+      person p{"Henry", "Foster", 34};
+      std::string_view layout = "{{+}} {{++}} {{+++}} {{+++}} {{++}} {{+++}} {{+}} {{++}} {{+++}}";
+      auto result = glz::stencilcount(layout, p).value_or("error");
+      expect(result == "1. 1.1 1.1.1 1.1.2 1.2 1.2.1 2. 2.1 2.1.1") << result;
+   };
+
+   "numbering continues after a field"_test = [] {
+      person p{"Henry", "Foster", 34};
+      std::string_view layout = "{{+}} {{++}} {{first_name}} {{++}} {{last_name}} {{++}}";
+      auto result = glz::stencilcount(layout, p).value_or("error");
+      expect(result == "1. 1.1 Henry 1.2 Foster 1.3") << result;
    };
 
    "truncated tags stay within the buffer"_test = [] {
