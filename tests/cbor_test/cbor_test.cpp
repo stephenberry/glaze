@@ -4802,6 +4802,44 @@ suite cbor_indefinite_array_limit_tests = [] {
    };
 };
 
+// The same holds for an indefinite-length map.
+suite cbor_indefinite_map_limit_tests = [] {
+   struct limited_opts : glz::opts
+   {
+      uint32_t format = glz::CBOR;
+      size_t max_map_size = 2;
+   };
+
+   struct limited_context : glz::context
+   {
+      size_t max_map_size = 2;
+   };
+
+   "indefinite maps honor max_map_size"_test = [] {
+      const std::string oversized{"\xBF\x01\x01\x02\x02\x03\x03\xFF", 8};
+
+      std::map<int, int> ordered{};
+      expect(glz::read<limited_opts{}>(ordered, oversized).ec == glz::error_code::invalid_length);
+
+      std::unordered_map<int, int> unordered{};
+      expect(glz::read<limited_opts{}>(unordered, oversized).ec == glz::error_code::invalid_length);
+
+      limited_context ctx{};
+      expect(glz::read<glz::opts{.format = glz::CBOR}>(ordered, oversized, ctx).ec == glz::error_code::invalid_length);
+
+      expect(not glz::read_cbor(ordered, oversized));
+      expect(ordered.size() == 3);
+   };
+
+   "indefinite maps within max_map_size are accepted"_test = [] {
+      const std::string within{"\xBF\x01\x01\x02\x02\xFF", 6};
+
+      std::map<int, int> ordered{};
+      expect(not glz::read<limited_opts{}>(ordered, within));
+      expect(ordered == std::map<int, int>{{1, 1}, {2, 2}});
+   };
+};
+
 #if __cpp_exceptions
 // Assigning from this leaves the variant valueless, which has no alternative index to write. The
 // user-declared constructors make it a non-aggregate, so it needs a meta to be serializable at all.

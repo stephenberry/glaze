@@ -93,6 +93,8 @@ If you need to consume blobs produced by arbitrary-precision writers, pre-valida
 
 Container readers and the JSONB→JSON converter cap recursion at `max_recursive_depth_limit` (256) and return `error_code::exceeded_max_recursive_depth` on overflow, so untrusted blobs cannot blow the stack with pathological nesting.
 
+An array element or an object entry can take far fewer bytes in the blob than in memory: a one-byte `null` becomes a whole `std::optional` or `glz::generic`. The `max_string_length`, `max_array_size`, and `max_map_size` options, or members of the same names in a custom `glz::context`, cap what a blob can make the reader allocate. A blob that exceeds a limit fails with `error_code::invalid_length`. See [User-Configurable Allocation Limits](security.md#user-configurable-allocation-limits).
+
 ## Container Encoding Strategy
 
 Arrays and objects store a **payload size in bytes**, not a child count. Since that size isn't known until after the children are written, Glaze's writer reserves a 9-byte header slot (the `u64_follows` form), writes the children, then patches the header with the actual size.
@@ -226,7 +228,9 @@ The following `glz::opts` fields influence JSONB read/write:
 | `skip_null_members` | `true` | Omit null `optional`/`unique_ptr`/`shared_ptr` fields when writing objects |
 | `error_on_const_read` | *(custom)* | Error vs silently skip when the target is const |
 | `skip_default_members` | *(custom)* | Omit fields equal to their zero/empty value when writing. Must be added via a custom opts struct |
-| `max_string_length` | *(custom)* | Cap string allocation size on read |
+| `max_string_length` | *(custom)* | Cap the length of strings and map keys on read |
+| `max_array_size` | *(custom)* | Cap the number of elements of each array on read |
+| `max_map_size` | *(custom)* | Cap the number of entries of each map on read |
 | `write_function_pointers` | *(custom)* | Emit vs skip member function pointers in reflected objects |
 
 Options marked *(custom)* are not part of the base `glz::opts` struct — define a custom opts struct inheriting from `glz::opts` and add the field.

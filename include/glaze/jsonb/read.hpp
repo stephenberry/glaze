@@ -339,11 +339,8 @@ namespace glz
             return;
          }
 
-         if constexpr (check_max_string_length(Opts) > 0) {
-            if (sz > check_max_string_length(Opts)) [[unlikely]] {
-               ctx.error = error_code::invalid_length;
-               return;
-            }
+         if (exceeds_max_string_length<Opts>(ctx, static_cast<size_t>(sz))) [[unlikely]] {
+            return;
          }
 
          if (tc == jsonb::type::text || tc == jsonb::type::textraw) {
@@ -440,9 +437,16 @@ namespace glz
 
          using V = range_value_t<std::remove_cvref_t<T>>;
 
+         // The header holds a byte count rather than an element count, so the caller's element limit
+         // is enforced as the array is read instead of up front.
+         size_t count = 0;
+
          if constexpr (resizable<T>) {
             value.clear();
             while (it < stop) {
+               if (exceeds_max_array_size<Opts>(ctx, ++count)) [[unlikely]] {
+                  return;
+               }
                if constexpr (emplace_backable<T>) {
                   value.emplace_back();
                   parse<JSONB>::op<Opts>(value.back(), ctx, it, end);
@@ -458,14 +462,16 @@ namespace glz
          }
          else {
             // Fixed-size container (std::array). Parse up to capacity.
-            size_t i = 0;
             const size_t cap = value.size();
             while (it < stop) {
-               if (i >= cap) [[unlikely]] {
+               if (count >= cap) [[unlikely]] {
                   ctx.error = error_code::exceeded_static_array_size;
                   return;
                }
-               parse<JSONB>::op<Opts>(value[i++], ctx, it, end);
+               if (exceeds_max_array_size<Opts>(ctx, count + 1)) [[unlikely]] {
+                  return;
+               }
+               parse<JSONB>::op<Opts>(value[count++], ctx, it, end);
                if (bool(ctx.error)) [[unlikely]]
                   return;
             }
@@ -508,9 +514,17 @@ namespace glz
          // key decoded into key_scratch cannot be kept past the next key's decode.
          constexpr bool key_view = string_view_t<Key>;
          std::string key_scratch;
+         size_t count = 0;
          while (it < stop) {
+            if (exceeds_max_map_size<Opts>(ctx, ++count)) [[unlikely]] {
+               return;
+            }
+
             sv key{};
             if (!jsonb_detail::read_string_key<key_view>(ctx, it, stop, key_scratch, key)) return;
+            if (exceeds_max_string_length<Opts>(ctx, key.size())) [[unlikely]] {
+               return;
+            }
 
             if (it >= stop) [[unlikely]] {
                ctx.error = error_code::syntax_error;
