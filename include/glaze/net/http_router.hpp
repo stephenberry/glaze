@@ -450,32 +450,35 @@ namespace glz
        */
       static bool has_embedded_nul(std::string_view path) noexcept { return path.find('\0') != std::string_view::npos; }
 
-   /**
-       * @brief Detect a final component ending in a dot or space.
+      /**
+       * @brief Detect a final component that Windows can read as "..".
        *
-       * Windows strips trailing dots and spaces from a path component, so ".. " and
-       * ".. ." name the parent directory and "report.txt." or "report.txt " alias
-       * "report.txt" there, even though none of them is a ".." component as written.
-       * Trailing separators are ignored so "report.txt./" is refused as well. This
-       * also refuses POSIX names that legitimately end in a dot or space.
+       * Windows drops trailing dots and spaces from the end of a path, so a final
+       * component such as ".. " or ".. ." can name the parent directory there even
+       * though it is not a ".." component as written. Only a component made entirely
+       * of dots and spaces that starts with ".." is refused: a capture is not always
+       * a filename, and values such as "Acme Inc." must still bind. Trailing
+       * separators are ignored.
        */
-      static bool has_trailing_dot_or_space_final_component(std::string_view path) noexcept
+      static bool has_padded_dot_dot_final_component(std::string_view path) noexcept
       {
-         while (!path.empty() && (path.back() == '/' || path.back() == '\\')) {
-            path.remove_suffix(1);
+         const size_t last = path.find_last_not_of("/\\");
+         if (last == std::string_view::npos) return false;
+         path = path.substr(0, last + 1);
+         if (const size_t sep = path.find_last_of("/\\"); sep != std::string_view::npos) {
+            path.remove_prefix(sep + 1);
          }
-         return !path.empty() && (path.back() == '.' || path.back() == ' ');
+         return path.starts_with("..") && path.find_first_not_of(". ") == std::string_view::npos;
       }
 
-   /**
-       * @brief Whether a decoded capture may bind to a parameter: no ".." component, root or
-       * drive prefix, NUL byte, or a final component ending in a dot or space (see
-    * the four checks above).
+      /**
+       * @brief Whether a decoded capture may bind to a parameter: no ".." component, as written or as
+       * Windows reads the final one, no root or drive prefix, and no NUL byte (see the four checks above).
        */
       static bool is_safe_capture(std::string_view capture) noexcept
       {
-         return !has_dot_dot_segment(capture) && !has_root_prefix(capture) && !has_embedded_nul(capture) &&
-             !has_trailing_dot_or_space_final_component(capture);
+         return !has_dot_dot_segment(capture) && !has_padded_dot_dot_final_component(capture) &&
+                !has_root_prefix(capture) && !has_embedded_nul(capture);
       }
 
       /**
@@ -996,24 +999,24 @@ namespace glz
                if (negate_class) {
                   if (char_class_match) {
                      if (backtrack_pattern && *backtrack_value < value.size()) {
-                     p_pos = *backtrack_pattern;
-                     v_pos = ++(*backtrack_value);
-                     state = State::Literal;
-                     continue;
-                  }
-                  return false;
+                        p_pos = *backtrack_pattern;
+                        v_pos = ++(*backtrack_value);
+                        state = State::Literal;
+                        continue;
+                     }
+                     return false;
                   }
                   v_pos++;
                }
                else {
                   if (!char_class_match) {
                      if (backtrack_pattern && *backtrack_value < value.size()) {
-                     p_pos = *backtrack_pattern;
-                     v_pos = ++(*backtrack_value);
-                     state = State::Literal;
-                     continue;
-                  }
-                  return false;
+                        p_pos = *backtrack_pattern;
+                        v_pos = ++(*backtrack_value);
+                        state = State::Literal;
+                        continue;
+                     }
+                     return false;
                   }
                   v_pos++;
                }

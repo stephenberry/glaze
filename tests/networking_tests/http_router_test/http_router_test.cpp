@@ -790,42 +790,35 @@ struct glz::meta<ConfigService>
 };
 
 suite trailing_dot_or_space_capture_tests = [] {
-   "wildcard_rejects_parent_with_trailing_space"_test = [] {
+   "captures_reject_padded_dot_dot"_test = [] {
       glz::http_router router;
       router.get("/files/*path", [](const glz::request&, glz::response& res) { res.body("ok"); });
-      auto [handler, params] = router.match(glz::http_method::GET, "/files/..%20");
-      expect(handler == nullptr);
-   };
-
-   "wildcard_rejects_parent_with_trailing_space_and_dot"_test = [] {
-      glz::http_router router;
-      router.get("/files/*path", [](const glz::request&, glz::response& res) { res.body("ok"); });
-      auto [handler, params] = router.match(glz::http_method::GET, "/files/..%20%2e");
-      expect(handler == nullptr);
-   };
-
-   "param_rejects_file_with_trailing_dot"_test = [] {
-      glz::http_router router;
       router.get("/download/:name", [](const glz::request&, glz::response& res) { res.body("ok"); });
-      auto [handler, params] = router.match(glz::http_method::GET, "/download/report.txt%2e");
-      expect(handler == nullptr);
+      for (const std::string target :
+           {"/files/..%20", "/files/..%20%2e", "/files/...", "/files/docs/..%20", "/files/docs%5c..%20",
+            "/files/..%20%2f", "/download/..%20", "/download/..%20%2e", "/download/docs%2f..%20"}) {
+         auto [handler, params] = router.match(glz::http_method::GET, target);
+         expect(handler == nullptr) << target;
+      }
    };
 
-   "param_rejects_file_with_trailing_space"_test = [] {
+   "captures_accept_other_trailing_dots_and_spaces"_test = [] {
       glz::http_router router;
-      router.get("/download/:name", [](const glz::request&, glz::response& res) { res.body("ok"); });
-      auto [handler, params] = router.match(glz::http_method::GET, "/download/report.txt%20");
-      expect(handler == nullptr);
-   };
+      router.get("/search/*query", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      router.get("/company/:name", [](const glz::request&, glz::response& res) { res.body("ok"); });
 
-   "wildcard_rejects_nested_file_with_trailing_space_and_dot"_test = [] {
-      glz::http_router router;
-      router.get("/files/*path", [](const glz::request&, glz::response& res) { res.body("ok"); });
-      auto [handler, params] = router.match(glz::http_method::GET, "/files/docs/report.txt%20%2e");
-      expect(handler == nullptr);
-      auto [control_handler, control_params] = router.match(glz::http_method::GET, "/files/docs/my%20report.txt");
-      expect(control_handler != nullptr);
-      expect(control_params.at("path") == "docs/my report.txt");
+      for (const auto& [target, name] : {std::pair{"/company/Acme%20Inc.", "Acme Inc."},
+                                         {"/company/U.S.A.", "U.S.A."},
+                                         {"/company/Acme%20", "Acme "},
+                                         {"/company/..hidden", "..hidden"}}) {
+         auto [handler, params] = router.match(glz::http_method::GET, target);
+         expect(handler != nullptr) << target;
+         expect(params["name"] == name) << target;
+      }
+
+      auto [handler, params] = router.match(glz::http_method::GET, "/search/docs/what%20is%20this...");
+      expect(handler != nullptr);
+      expect(params["query"] == "docs/what is this...");
    };
 
    "match_pattern_unmatched_wildcard_terminates"_test = [] {
