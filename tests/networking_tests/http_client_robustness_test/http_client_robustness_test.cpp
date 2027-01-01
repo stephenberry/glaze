@@ -401,26 +401,30 @@ suite bytes_past_the_response = [] {
    for (const auto& [name, read] : readers) {
       for (const auto& [framing, response] : framings) {
          test("a connection is reused only from the end of a response (" + name + ", " + framing + ")") = [&] {
-            for (const auto& [extra, expected_connections] : {std::pair{"", 1}, std::pair{"stray", 2}}) {
+            for (const std::string_view extra : {"", "stray"}) {
+               const bool reused = extra.empty();
+               const std::string first = response + std::string(extra);
                std::atomic<int> connections{0};
-               raw_server server;
                // A second request on the same connection gets "later", the rest of what came too early.
-               expect(server.start("127.0.0.1", [&, first = response + extra](asio::ip::tcp::socket& socket) {
+               const auto serve = [&connections, first](asio::ip::tcp::socket& socket) {
                   ++connections;
                   asio::error_code ec;
-                  for (std::string next = first; !ec && !read_request(socket).empty();
-                       next = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nlater") {
+                  std::string next = first;
+                  while (!ec && !read_request(socket).empty()) {
                      asio::write(socket, asio::buffer(next), ec);
+                     next = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nlater";
                   }
-               }));
+               };
+               raw_server server;
+               expect(server.start("127.0.0.1", serve));
                glz::http_client client;
                const auto one = read(client, url_for(server));
                expect(one.body == "first") << one.body;
                expect(!one.error) << one.error.message();
                const auto two = read(client, url_for(server));
-               expect(two.body == (expected_connections == 1 ? "later" : "first")) << two.body;
+               expect(two.body == (reused ? "later" : "first")) << two.body;
                expect(!two.error) << two.error.message();
-               expect(connections == expected_connections) << connections.load();
+               expect(connections == (reused ? 1 : 2)) << connections.load();
             }
          };
       }
