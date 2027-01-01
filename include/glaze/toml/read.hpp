@@ -765,8 +765,13 @@ namespace glz
             // A hexadecimal/octal/binary integer is still a number a float target
             // accepts, like a decimal integer. from_chars would stop after the
             // leading 0, so parse it as an integer and convert. This is what lets
-            // a float-only variant (glz::generic) read 0xDEAD_BEEF.
-            if (*it == '0' && it + 1 != end && detail::is_toml_base_specifier(*(it + 1))) {
+            // a float-only variant (glz::generic) read 0xDEAD_BEEF. These forms take
+            // no sign, so a signed one also goes to parse_toml_integer, which rejects it.
+            auto digits = it;
+            if (*digits == '+' || *digits == '-') {
+               ++digits;
+            }
+            if (digits != end && *digits == '0' && digits + 1 != end && detail::is_toml_base_specifier(*(digits + 1))) {
                uint64_t integer{};
                if (not detail::parse_toml_integer(integer, it, end)) [[unlikely]] {
                   ctx.error = error_code::parse_number_failure;

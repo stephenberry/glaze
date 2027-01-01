@@ -1103,6 +1103,37 @@ arr = [4, 5, 6])";
       }
    };
 
+   "read_prefixed_integer_into_float"_test = [] {
+      // The E in 0x1E5 is a digit, not an exponent
+      const std::pair<std::string, double> cases[] = {
+         {"0x0", 0.0},     {"0xFF", 255.0},        {"0x1E5", 485.0},
+         {"0o755", 493.0}, {"0b1010_0101", 165.0}, {"0xFFFFFFFFFFFFFFFF", 18446744073709551615.0}};
+      for (const auto& [toml, expected] : cases) {
+         double d{-1.0};
+         expect(not glz::read_toml(d, toml)) << toml;
+         expect(d == expected) << toml;
+
+         float f{-1.0f};
+         expect(not glz::read_toml(f, toml)) << toml;
+         expect(f == static_cast<float>(expected)) << toml;
+      }
+   };
+
+   "read_wrong_prefixed_integer_into_float"_test = [] {
+      // Malformed, signed, and wider than 64 bits, as for an integer target
+      for (const std::string toml : {"0x", "0xG", "0x_1", "0x1_", "0x1__2", "0o8", "0b2", "-0xFF", "+0xFF", "-0o7",
+                                     "+0b1", "0x10000000000000000"}) {
+         double d{};
+         expect(glz::read_toml(d, toml) == glz::error_code::parse_number_failure) << toml;
+
+         uint64_t i{};
+         expect(glz::read_toml(i, toml) == glz::error_code::parse_number_failure) << toml;
+
+         std::map<std::string, double> m{};
+         expect(glz::read_toml(m, "a = " + toml) == glz::error_code::parse_number_failure) << toml;
+      }
+   };
+
    "read_struct_float_with_underscores"_test = [] {
       const std::string input = "value = 1_000.25\nvalues = [1_0.5, 2e1_0, -3_3.0]";
       float_special_struct s{};
