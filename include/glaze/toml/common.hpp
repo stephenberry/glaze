@@ -95,6 +95,21 @@ namespace glz::toml
    {
       return *it == '\r' && (it + 1 == end || *(it + 1) != '\n');
    }
+
+   // Steps past the closing delimiter of a multi-line string, `it` being at its first quote.
+   // One or two quotes may directly precede the delimiter, so in a run of up to five the last
+   // three close the string. Returns how many quotes belong to the content.
+   template <class It, class End>
+   inline constexpr size_t skip_multiline_close(It& it, End end, const char quote) noexcept
+   {
+      it += 3;
+      size_t n = 0;
+      while (n < 2 && it != end && *it == quote) {
+         ++it;
+         ++n;
+      }
+      return n;
+   }
 } // namespace glz::toml
 
 namespace glz
