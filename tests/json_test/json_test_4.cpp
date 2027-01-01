@@ -1424,10 +1424,10 @@ suite buffer_to_file_tests = [] {
       std::filesystem::remove(path, fs_ec);
    };
 
-   // Regression test for issue #3278: file_to_buffer must size from the open file
-   // descriptor rather than re-statting the path, which can refer to a different
+   // Regression test for issue #3278: file_to_buffer must read the whole open file
+   // whatever the path's size says, since the path can refer to a different
    // (shorter, longer, or removed) file after an atomic replace.
-   "file_to_buffer sizes from open handle rather than path"_test = [] {
+   "file_to_buffer reads the open handle rather than the path"_test = [] {
       const std::string long_path = "./open_handle_long_3278.json";
       const std::string short_path = "./open_handle_short_3278.json";
       expect(glz::buffer_to_file(std::string_view{"123456"}, long_path) == glz::error_code::none);
@@ -1445,7 +1445,7 @@ suite buffer_to_file_tests = [] {
       };
 
       // Open the longer file while passing a shorter file's path: must read the full
-      // open file, not a truncated prefix sized from the shorter path.
+      // open file, not a prefix as long as the shorter path's file.
       {
          auto* file = open_rb(long_path);
          expect(file != nullptr);
@@ -1470,6 +1470,22 @@ suite buffer_to_file_tests = [] {
          std::string data{};
          expect(glz::file_to_buffer(data, file, "./nonexistent_path_3278.json") == glz::error_code::none);
          expect(data == "123456");
+      }
+
+      // A file far larger than the path's size takes several reads.
+      {
+         std::string large(100'000, '\0');
+         for (size_t i = 0; i < large.size(); ++i) {
+            large[i] = static_cast<char>('a' + i % 26);
+         }
+         expect(glz::buffer_to_file(large, long_path) == glz::error_code::none);
+         for (const char* path : {short_path.c_str(), "./nonexistent_path_3278.json"}) {
+            auto* file = open_rb(long_path);
+            expect(file != nullptr);
+            std::vector<char> data{};
+            expect(glz::file_to_buffer(data, file, path) == glz::error_code::none);
+            expect(std::string_view{data.data(), data.size()} == large);
+         }
       }
 
       std::error_code fs_ec{};

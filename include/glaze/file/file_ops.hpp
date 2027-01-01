@@ -3,11 +3,6 @@
 
 #pragma once
 
-#if defined(_WIN32) || defined(__unix__) || defined(__APPLE__) || defined(__CYGWIN__)
-#include <stdio.h>
-#include <sys/stat.h>
-#endif
-
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -15,6 +10,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 #include "glaze/core/context.hpp"
@@ -27,100 +23,41 @@
 
 namespace glz
 {
-   namespace detail
-   {
-      // Determine the size of an already-open regular file from its underlying
-      // descriptor so that concurrent pathname replacements (e.g. atomic rename)
-      // cannot make us read a truncated prefix of the open inode.
-      [[nodiscard]] inline bool open_file_size(std::FILE* file, [[maybe_unused]] const std::string_view path,
-                                               std::size_t& out_size)
-      {
-#if defined(_WIN32)
-         const int fd = _fileno(file);
-         if (fd < 0) {
-            return false;
-         }
-         struct _stat64 st{};
-         if (_fstat64(fd, &st) != 0) {
-            return false;
-         }
-         if ((st.st_mode & _S_IFMT) != _S_IFREG || st.st_size < 0) {
-            return false;
-         }
-         if constexpr (sizeof(st.st_size) > sizeof(std::size_t)) {
-            if (static_cast<std::uint64_t>(st.st_size) > (std::numeric_limits<std::size_t>::max)()) {
-               return false;
-            }
-         }
-         out_size = static_cast<std::size_t>(st.st_size);
-         return true;
-#elif defined(__unix__) || defined(__APPLE__) || defined(__CYGWIN__)
-         const int fd = fileno(file);
-         if (fd < 0) {
-            return false;
-         }
-         struct stat st{};
-         if (fstat(fd, &st) != 0) {
-            return false;
-         }
-         if (!S_ISREG(st.st_mode) || st.st_size < 0) {
-            return false;
-         }
-         if constexpr (sizeof(st.st_size) > sizeof(std::size_t)) {
-            if (static_cast<std::uint64_t>(st.st_size) > (std::numeric_limits<std::size_t>::max)()) {
-               return false;
-            }
-         }
-         out_size = static_cast<std::size_t>(st.st_size);
-         return true;
-#else
-         std::error_code ec{};
-         const auto n = std::filesystem::file_size(path, ec);
-         if (ec) {
-            return false;
-         }
-         if constexpr (sizeof(n) > sizeof(std::size_t)) {
-            if (n > (std::numeric_limits<std::size_t>::max)()) {
-               return false;
-            }
-         }
-         out_size = static_cast<std::size_t>(n);
-         return true;
-#endif
-      }
-   }
-
    template <class T>
-   [[nodiscard]] error_code file_to_buffer(T& buffer, auto* file, [[maybe_unused]] const std::string_view path)
+   [[nodiscard]] error_code file_to_buffer(T& buffer, auto* file, const std::string_view path)
    {
       if (!file) {
          return error_code::file_open_failure;
       }
 
-      std::size_t n{};
-      if (!detail::open_file_size(file, path, n)) {
+      // The path may have been replaced or removed since `file` was opened, so its size is only a hint for
+      // how much to allocate. The open handle decides what is read: keep reading until it ends.
+      std::error_code ec{};
+      std::uintmax_t size_hint = std::filesystem::file_size(path, ec);
+      if (ec == std::errc::no_such_file_or_directory) {
+         size_hint = 0;
+      }
+      else if (ec || size_hint >= (std::numeric_limits<std::size_t>::max)()) {
          std::fclose(file);
          return error_code::file_open_failure;
       }
-      buffer.resize(n);
 
-      // The open descriptor's stat and the read below observe the file at two
-      // different moments (for example, a concurrent in-place truncate on the
-      // same inode), while replacement by rename leaves this descriptor bound
-      // to the original inode. Trust the bytes actually read from the open
-      // handle: a short read that is not a stream error simply means fewer bytes
-      // remained, so keep what was read instead of failing. This keeps the
-      // common case a single fread with no added cost.
-      if (n > 0) {
-         const auto read = std::fread(static_cast<void*>(buffer.data()), 1, n, file);
-         if (read != n) {
-            if (std::ferror(file)) {
-               std::fclose(file);
-               return error_code::file_open_failure;
-            }
-            buffer.resize(read);
+      // The spare byte lets a correct hint reach the end of the file in a single fread.
+      std::size_t capacity = static_cast<std::size_t>(size_hint) + 1;
+      std::size_t size = 0;
+      while (true) {
+         buffer.resize(capacity);
+         size += std::fread(static_cast<void*>(buffer.data() + size), 1, capacity - size, file);
+         if (size < capacity) {
+            break; // end of file or stream error
          }
+         capacity *= 2;
       }
+      if (std::ferror(file)) {
+         std::fclose(file);
+         return error_code::file_open_failure;
+      }
+      buffer.resize(size);
 
       if (std::fclose(file)) {
          return error_code::file_close_failure;
