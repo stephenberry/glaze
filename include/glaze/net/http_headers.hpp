@@ -265,7 +265,8 @@ namespace glz
             result.append(name).append(value_separator).append(value).append(crlf);
          }
 
-         return result.append(crlf);
+         result.append(crlf);
+         return result;
       }
 
       iterator set(std::string name, std::string value) &
@@ -313,9 +314,22 @@ namespace glz
 
       void erase(std::string_view name)
       {
-         auto to_remove = std::ranges::remove_if(
-            headers_, [&](const http_header& field) noexcept { return glz::striequal(field.name, name); });
-         headers_.erase(to_remove.begin(), to_remove.end());
+         auto write_pos = find(name);
+         if (write_pos == end()) {
+            return;
+         }
+
+         // 'name' may point into headers_, which the loop overwrites
+         const std::string matched_name = std::move(write_pos->name);
+
+         for (auto it = std::next(write_pos); it != end(); ++it) {
+            if (!glz::striequal(matched_name, it->name)) {
+               *write_pos = std::move(*it);
+               ++write_pos;
+            }
+         }
+
+         headers_.erase(write_pos, headers_.end());
       }
 
       // Disallow use on temporary objects
