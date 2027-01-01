@@ -859,6 +859,16 @@ suite unchecked_apis_tests = [] {
       // as it would invoke undefined behavior
    };
 
+   "unchecked_push_back const lvalue"_test = [] {
+      freestanding_iv<std::string, 2> v;
+      const std::string value = "stored";
+
+      auto& ref = v.unchecked_push_back(value);
+      expect(ref == "stored");
+      expect(&ref == &v.back()) << "unchecked_push_back should return a reference to the stored element\n";
+      expect(value == "stored") << "a const lvalue should be copied\n";
+   };
+
    "unchecked_emplace_back"_test = [] {
       inplace_vector<std::pair<int, int>, 3> v;
 
