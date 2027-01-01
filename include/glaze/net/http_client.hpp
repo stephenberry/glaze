@@ -601,6 +601,16 @@ namespace glz
          return headers;
       }
 
+      // Whether the connection a response arrived on can serve another request, once the response has
+      // been read to its framed end and consumed from `buffer`. That leaves the socket at the start of
+      // whatever the server sends next, unless something is still buffered: the peer then sent more
+      // than it framed, and the rest of it may still be on its way, to be read as the head of the next
+      // response. A response that asked for a close is single-use however cleanly it ended.
+      [[nodiscard]] inline bool connection_is_reusable(bool peer_will_close, const asio::streambuf& buffer) noexcept
+      {
+         return !peer_will_close && buffer.size() == 0;
+      }
+
       // Helper to close a socket variant with optional SSL shutdown
       // graceful_shutdown: if true, performs SSL shutdown before closing (recommended for proper TLS termination)
       inline void close_socket(socket_variant& v, bool graceful_shutdown = true)
@@ -2490,14 +2500,11 @@ namespace glz
          return !stream_body_complete(connection) && connection->content_length.has_value();
       }
 
-      // A response read to its framed end leaves the socket positioned at the start of
-      // whatever the server sends next, which is the one state that makes it reusable.
-      // Anything still buffered past that point means the peer sent more than it framed,
-      // so the socket is out of step with its own framing; and a response that asked for
-      // a close is single-use however cleanly it ended.
+      // Called once the response has been read to its framed end.
       static void mark_stream_reusable(const std::shared_ptr<http_stream_connection>& connection)
       {
-         if (!connection->peer_will_close.load(std::memory_order_relaxed) && connection->buffer->size() == 0) {
+         if (detail::connection_is_reusable(connection->peer_will_close.load(std::memory_order_relaxed),
+                                            *connection->buffer)) {
             connection->response_complete.store(true, std::memory_order_relaxed);
          }
       }
@@ -3283,6 +3290,7 @@ namespace glz
 
                response_body.assign(static_cast<const char*>(response_buffer.data().data()),
                                     (std::min)(content_length, response_buffer.size()));
+               response_buffer.consume(response_body.size());
             }
 
             response resp;
@@ -3290,10 +3298,10 @@ namespace glz
             resp.response_headers = std::move(response_headers);
             resp.response_body = std::move(response_body);
 
-            if (!connection_close) {
+            if (detail::connection_is_reusable(connection_close, response_buffer)) {
                connection_pool->return_connection(url.host, url.port, use_https, socket_var);
             }
-            // else, the server will close the connection, so we don't return it to the pool.
+            // Otherwise the connection closes when socket_var goes out of scope.
 
             r.outcome = std::move(resp);
             return r;
@@ -3597,7 +3605,7 @@ namespace glz
 
                      // The body is already complete, so a failure here only means the socket
                      // cannot be reused.
-                     if (!ec && !connection_close) {
+                     if (!ec && detail::connection_is_reusable(connection_close, *buffer)) {
                         connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
                      }
 
@@ -3915,21 +3923,24 @@ namespace glz
                         // so those bytes never leak into response_body. Matches the synchronous path.
                         std::string body(static_cast<const char*>(buffer->data().data()),
                                          (std::min)(content_length, buffer->size()));
+                        buffer->consume(body.size());
 
                         response resp;
                         resp.status_code = status_code;
                         resp.response_headers = std::move(response_headers);
                         resp.response_body = std::move(body);
 
-                        // Pool the connection unless the server ends it after this response. A
-                        // truncated or peer-closed connection already returned above, so anything
+                        // A truncated or peer-closed connection already returned above, so anything
                         // reaching here is a complete response on a still-open socket.
-                        if (connection_close) {
-                           detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
-                        }
-                        else {
+                        if (detail::connection_is_reusable(connection_close, *buffer)) {
                            connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
                         }
+                        else if (connection_close) {
+                           detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+                        }
+                        // Otherwise the peer sent more than it framed, and the connection closes when
+                        // socket_var is released. A TLS shutdown here would hold back a complete
+                        // response until that peer answered it.
 
                         handler(std::move(resp));
                      });

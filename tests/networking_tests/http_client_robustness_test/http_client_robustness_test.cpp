@@ -6,15 +6,18 @@
 //      trailer section of a chunked response are held to the same limit.
 //   3. A URL may name its host as a bracketed IPv6 literal (RFC 3986 3.2.2).
 //   4. A streaming request that fails reports on_error at most once and on_disconnect exactly once.
+//   5. A connection that carried more than its response framed is not reused, on any path.
 
 #include <atomic>
 #include <chrono>
+#include <expected>
 #include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -130,6 +133,41 @@ namespace
    {
       return future.wait_for(limit) == std::future_status::ready;
    }
+
+   struct outcome
+   {
+      std::string body{};
+      std::error_code error{};
+   };
+
+   // Each way of reading a response, reduced to the body received and the error reported.
+   using reader = std::function<outcome(glz::http_client&, const std::string&)>;
+   outcome from_result(const std::expected<glz::response, std::error_code>& result)
+   {
+      return result ? outcome{result->response_body, {}} : outcome{{}, result.error()};
+   }
+   const std::vector<std::pair<std::string, reader>> readers{
+      {"sync",
+       [](glz::http_client& client, const std::string& url) {
+          return from_result(client.get(url)); //
+       }},
+      {"async",
+       [](glz::http_client& client, const std::string& url) {
+          return from_result(client.get_async(url).get()); //
+       }},
+      {"stream",
+       [](glz::http_client& client, const std::string& url) {
+          outcome result{};
+          std::promise<void> ended;
+          auto ended_future = ended.get_future();
+          auto conn = client.stream_request_v2({.url = url,
+                                                .on_data = [&](std::string_view data) { result.body.append(data); },
+                                                .on_error = [&](std::error_code ec) { result.error = ec; },
+                                                .on_disconnect = [&] { ended.set_value(); }});
+          ended_future.wait();
+          return result;
+       }},
+   };
 }
 
 suite bodyless_statuses = [] {
@@ -223,40 +261,6 @@ suite response_header_limit = [] {
 
 suite chunk_framing_limit = [] {
    const auto too_large = make_error_code(glz::http_client_error::response_headers_too_large);
-
-   struct outcome
-   {
-      std::string body{};
-      std::error_code error{};
-   };
-
-   // Each way of reading a response, reduced to the body received and the error reported.
-   using reader = std::function<outcome(glz::http_client&, const std::string&)>;
-   const auto from_result = [](auto&& result) {
-      return result ? outcome{result->response_body, {}} : outcome{{}, result.error()};
-   };
-   const std::vector<std::pair<std::string, reader>> readers{
-      {"sync",
-       [=](glz::http_client& client, const std::string& url) {
-          return from_result(client.get(url)); //
-       }},
-      {"async",
-       [=](glz::http_client& client, const std::string& url) {
-          return from_result(client.get_async(url).get()); //
-       }},
-      {"stream",
-       [](glz::http_client& client, const std::string& url) {
-          outcome result{};
-          std::promise<void> ended;
-          auto ended_future = ended.get_future();
-          auto conn = client.stream_request_v2({.url = url,
-                                                .on_data = [&](std::string_view data) { result.body.append(data); },
-                                                .on_error = [&](std::error_code ec) { result.error = ec; },
-                                                .on_disconnect = [&] { ended.set_value(); }});
-          ended_future.wait();
-          return result;
-       }},
-   };
 
    const std::string chunked_head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
 
@@ -382,6 +386,44 @@ suite chunk_framing_limit = [] {
             expect(connections == 1) << connections.load();
          }
       };
+   }
+};
+
+// A connection is only reused from the end of a response. One that carried more than its response
+// framed may have the rest of it still on the way, to be read as the head of the next response.
+suite bytes_past_the_response = [] {
+   const std::vector<std::pair<std::string, std::string>> framings{
+      {"Content-Length", "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst"},
+      {"chunked", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n0\r\n\r\n"},
+      {"trailers", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nfirst\r\n0\r\nX-Trailer: a\r\n\r\n"},
+   };
+
+   for (const auto& [name, read] : readers) {
+      for (const auto& [framing, response] : framings) {
+         test("a connection is reused only from the end of a response (" + name + ", " + framing + ")") = [&] {
+            for (const auto& [extra, expected_connections] : {std::pair{"", 1}, std::pair{"stray", 2}}) {
+               std::atomic<int> connections{0};
+               raw_server server;
+               // A second request on the same connection gets "later", the rest of what came too early.
+               expect(server.start("127.0.0.1", [&, first = response + extra](asio::ip::tcp::socket& socket) {
+                  ++connections;
+                  asio::error_code ec;
+                  for (std::string next = first; !ec && !read_request(socket).empty();
+                       next = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nlater") {
+                     asio::write(socket, asio::buffer(next), ec);
+                  }
+               }));
+               glz::http_client client;
+               const auto one = read(client, url_for(server));
+               expect(one.body == "first") << one.body;
+               expect(!one.error) << one.error.message();
+               const auto two = read(client, url_for(server));
+               expect(two.body == (expected_connections == 1 ? "later" : "first")) << two.body;
+               expect(!two.error) << two.error.message();
+               expect(connections == expected_connections) << connections.load();
+            }
+         };
+      }
    }
 };
 
