@@ -1,6 +1,9 @@
 // Glaze Library
 // For the license information refer to glaze.hpp
 
+#include <cstdio>
+#include <vector>
+
 #include "json_test_common.hpp"
 
 struct MemberFunctionThing
@@ -1420,6 +1423,141 @@ suite buffer_to_file_tests = [] {
       std::error_code fs_ec{};
       std::filesystem::remove(path, fs_ec);
    };
+
+   // Regression test for issue #3278: file_to_buffer must read the whole open file
+   // whatever the path's size says, since the path can refer to a different
+   // (shorter, longer, or removed) file after an atomic replace.
+   "file_to_buffer reads the open handle rather than the path"_test = [] {
+      const std::string long_path = "./open_handle_long_3278.json";
+      const std::string short_path = "./open_handle_short_3278.json";
+      expect(glz::buffer_to_file(std::string_view{"123456"}, long_path) == glz::error_code::none);
+      expect(glz::buffer_to_file(std::string_view{"98"}, short_path) == glz::error_code::none);
+
+      auto open_rb = [](const std::string& p) -> std::FILE* {
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4996)
+#endif
+         return std::fopen(p.c_str(), "rb");
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+      };
+
+      // Open the longer file while passing a shorter file's path: must read the full
+      // open file, not a prefix as long as the shorter path's file.
+      {
+         auto* file = open_rb(long_path);
+         expect(file != nullptr);
+         std::string data{};
+         expect(glz::file_to_buffer(data, file, short_path) == glz::error_code::none);
+         expect(data == "123456");
+      }
+
+      // Open the shorter file while passing a longer file's path.
+      {
+         auto* file = open_rb(short_path);
+         expect(file != nullptr);
+         std::string data{};
+         expect(glz::file_to_buffer(data, file, long_path) == glz::error_code::none);
+         expect(data == "98");
+      }
+
+      // Open handle remains readable even if the path no longer exists.
+      {
+         auto* file = open_rb(long_path);
+         expect(file != nullptr);
+         std::string data{};
+         expect(glz::file_to_buffer(data, file, "./nonexistent_path_3278.json") == glz::error_code::none);
+         expect(data == "123456");
+      }
+
+      // A file far larger than the path's size takes several reads.
+      {
+         std::string large(100'000, '\0');
+         for (size_t i = 0; i < large.size(); ++i) {
+            large[i] = static_cast<char>('a' + i % 26);
+         }
+         expect(glz::buffer_to_file(large, long_path) == glz::error_code::none);
+         for (const char* path : {short_path.c_str(), "./nonexistent_path_3278.json"}) {
+            auto* file = open_rb(long_path);
+            expect(file != nullptr);
+            std::vector<char> data{};
+            expect(glz::file_to_buffer(data, file, path) == glz::error_code::none);
+            expect(std::string_view{data.data(), data.size()} == large);
+         }
+      }
+
+      std::error_code fs_ec{};
+      std::filesystem::remove(long_path, fs_ec);
+      std::filesystem::remove(short_path, fs_ec);
+   };
+
+   "file_to_buffer empty file and directory handling"_test = [] {
+      const std::string empty_path = "./empty_file_3278.json";
+      const std::string dir_path = "./dir_not_a_file_3278";
+      expect(glz::buffer_to_file(std::string_view{""}, empty_path) == glz::error_code::none);
+
+      {
+         std::string data = "stale";
+         expect(glz::file_to_buffer(data, empty_path) == glz::error_code::none);
+         expect(data.empty());
+      }
+      {
+         std::vector<char> data{'x', 'y'};
+         expect(glz::file_to_buffer(data, empty_path) == glz::error_code::none);
+         expect(data.empty());
+      }
+
+      std::error_code fs_ec{};
+      std::filesystem::create_directories(dir_path, fs_ec);
+      expect(!fs_ec);
+      {
+         std::string data{};
+         expect(glz::file_to_buffer(data, dir_path) == glz::error_code::file_open_failure);
+      }
+
+      std::filesystem::remove(empty_path, fs_ec);
+      std::filesystem::remove_all(dir_path, fs_ec);
+   };
+
+#if !defined(_WIN32)
+   // Direct POSIX reproduction of issue #3278: renaming a shorter file over the path
+   // between fopen and file_to_buffer must still read the complete already-open file.
+   "file_to_buffer atomic rename to shorter file"_test = [] {
+      const std::string value_path = "./replace_value_3278.json";
+      const std::string next_path = "./replace_next_3278.json";
+      expect(glz::buffer_to_file(std::string_view{"123456"}, value_path) == glz::error_code::none);
+      expect(glz::buffer_to_file(std::string_view{"98"}, next_path) == glz::error_code::none);
+
+      auto* file = std::fopen(value_path.c_str(), "rb");
+      expect(file != nullptr);
+      expect(std::rename(next_path.c_str(), value_path.c_str()) == 0);
+
+      std::string data{};
+      expect(glz::file_to_buffer(data, file, value_path) == glz::error_code::none);
+      expect(data == "123456");
+
+      // A subsequent open sees the replacement file.
+      std::string next_data{};
+      expect(glz::file_to_buffer(next_data, value_path) == glz::error_code::none);
+      expect(next_data == "98");
+
+      // Unlinking the path after opening still reads the open inode.
+      auto* unlinked = std::fopen(value_path.c_str(), "rb");
+      expect(unlinked != nullptr);
+      std::error_code fs_ec{};
+      std::filesystem::remove(value_path, fs_ec);
+      expect(!fs_ec);
+
+      std::string unlinked_data{};
+      expect(glz::file_to_buffer(unlinked_data, unlinked, value_path) == glz::error_code::none);
+      expect(unlinked_data == "98");
+
+      std::filesystem::remove(next_path, fs_ec);
+      std::filesystem::remove(value_path, fs_ec);
+   };
+#endif
 };
 
 struct WorkshopModConfig

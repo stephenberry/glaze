@@ -3,9 +3,15 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <limits>
 #include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
 
 #include "glaze/core/context.hpp"
 
@@ -24,28 +30,34 @@ namespace glz
          return error_code::file_open_failure;
       }
 
+      // The path may have been replaced or removed since `file` was opened, so its size is only a hint for
+      // how much to allocate. The open handle decides what is read: keep reading until it ends.
       std::error_code ec{};
-      const auto n = std::filesystem::file_size(path, ec);
-      if (ec) {
+      std::uintmax_t size_hint = std::filesystem::file_size(path, ec);
+      if (ec == std::errc::no_such_file_or_directory) {
+         size_hint = 0;
+      }
+      else if (ec || size_hint >= (std::numeric_limits<std::size_t>::max)()) {
          std::fclose(file);
          return error_code::file_open_failure;
       }
-      buffer.resize(n);
 
-      // file_size() and the read below observe the file at two different moments,
-      // so the file may have changed size in between (e.g. a concurrent atomic
-      // replace). Trust the bytes actually read from the open handle, not the stat:
-      // a short read that is not a stream error simply means the file was smaller
-      // than reported, so keep exactly what was read instead of failing. This keeps
-      // the common case a single fread with no added cost.
-      const auto read = std::fread(static_cast<void*>(buffer.data()), 1, n, file);
-      if (read != n) {
-         if (std::ferror(file)) {
-            std::fclose(file);
-            return error_code::file_open_failure;
+      // The spare byte lets a correct hint reach the end of the file in a single fread.
+      std::size_t capacity = static_cast<std::size_t>(size_hint) + 1;
+      std::size_t size = 0;
+      while (true) {
+         buffer.resize(capacity);
+         size += std::fread(static_cast<void*>(buffer.data() + size), 1, capacity - size, file);
+         if (size < capacity) {
+            break; // end of file or stream error
          }
-         buffer.resize(read);
+         capacity *= 2;
       }
+      if (std::ferror(file)) {
+         std::fclose(file);
+         return error_code::file_open_failure;
+      }
+      buffer.resize(size);
 
       if (std::fclose(file)) {
          return error_code::file_close_failure;
