@@ -33,3 +33,12 @@
 // no_unique_address is not available.
 #define GLZ_NO_UNIQUE_ADDRESS
 #endif
+
+// Expands to delete("reason") in C++26 (P2573R2) and to plain delete before it.
+// Clang also defines __cpp_deleted_function before C++26 and warns about the
+// reason under -pedantic, so the language version is checked as well.
+#if defined(__cpp_deleted_function) && __cpp_deleted_function >= 202403L && __cplusplus > 202302L
+#define GLZ_DELETE(reason) delete (reason)
+#else
+#define GLZ_DELETE(reason) delete
+#endif

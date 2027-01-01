@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "glaze/core/feature_test.hpp"
+#include "glaze/util/attributes.hpp"
 
 #ifndef GLZ_THROW_OR_ABORT
 #if __cpp_exceptions
@@ -959,104 +960,89 @@ namespace glz
 
          constexpr inplace_vector() noexcept = default;
 
-         constexpr explicit inplace_vector(size_type n) // freestanding-deleted
-            = delete;
+         constexpr explicit inplace_vector(size_type n) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         constexpr inplace_vector(size_type n, const T& value) // freestanding-deleted
-            = delete;
+         constexpr inplace_vector(size_type n, const T& value) = GLZ_DELETE("may throw; unavailable in freestanding");
 
          template <std::input_iterator InputIterator>
-         constexpr inplace_vector(InputIterator first, InputIterator last) // freestanding-deleted
-            = delete;
+         constexpr inplace_vector(InputIterator first,
+                                  InputIterator last) = GLZ_DELETE("may throw; unavailable in freestanding");
 
 #ifdef __cpp_lib_containers_ranges
          template <std::ranges::input_range R>
             requires std::convertible_to<std::ranges::range_reference_t<R>, T>
-         constexpr inplace_vector(std::from_range_t, R&& rg) // freestanding-deleted
-            = delete;
+         constexpr inplace_vector(std::from_range_t, R&& rg) = GLZ_DELETE("may throw; unavailable in freestanding");
 #endif
 
-         constexpr inplace_vector(std::initializer_list<T> il) // freestanding-deleted
-            = delete;
-         constexpr inplace_vector& operator=(std::initializer_list<T> il) // freestanding-deleted
-            = delete;
+         constexpr inplace_vector(std::initializer_list<T> il) = GLZ_DELETE("may throw; unavailable in freestanding");
+         constexpr inplace_vector& operator=(std::initializer_list<T> il) =
+            GLZ_DELETE("may throw; unavailable in freestanding");
 
          // Assign methods
          template <std::input_iterator InputIterator>
-         constexpr void assign(InputIterator first, InputIterator last) // freestanding-deleted
-            = delete;
+         constexpr void assign(InputIterator first,
+                               InputIterator last) = GLZ_DELETE("may throw; unavailable in freestanding");
 
          template <std::ranges::input_range R>
             requires std::convertible_to<std::ranges::range_reference_t<R>, T>
-         constexpr void assign_range(R&& rg) // freestanding-deleted
-            = delete;
+         constexpr void assign_range(R&& rg) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         constexpr void assign(size_type n, const T& value) // freestanding-deleted
-            = delete;
+         constexpr void assign(size_type n, const T& value) = GLZ_DELETE("may throw; unavailable in freestanding");
 
          // TODO add assign(initializer_list<T>)
 
          // Capacity
 
-         constexpr void resize(size_type sz) // freestanding-deleted
-            = delete;
+         constexpr void resize(size_type sz) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         constexpr void resize(size_type sz, const T& c) // freestanding-deleted
-            = delete;
+         constexpr void resize(size_type sz, const T& c) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         static constexpr void reserve(size_type n) // freestanding-deleted
-            = delete;
+         static constexpr void reserve(size_type n) = GLZ_DELETE("may throw; unavailable in freestanding");
 
          // Element access
 
-         constexpr reference at(size_type n) // freestanding-deleted
-            = delete;
+         constexpr reference at(size_type n) = GLZ_DELETE("may throw; check size() and use operator[]");
 
-         constexpr const_reference at(size_type n) const // freestanding-deleted
-            = delete;
+         constexpr const_reference at(size_type n) const = GLZ_DELETE("may throw; check size() and use operator[]");
 
          // Standard modifiers
          template <class... Args>
-         constexpr reference emplace_back(Args&&... args) // freestanding-deleted
-            = delete;
+         constexpr reference emplace_back(Args&&... args) =
+            GLZ_DELETE("may throw; use try_emplace_back or unchecked_emplace_back");
 
-         constexpr reference push_back(const T& x) // freestanding-deleted
-            = delete;
+         constexpr reference push_back(const T& x) = GLZ_DELETE("may throw; use try_push_back or unchecked_push_back");
 
-         constexpr reference push_back(T&& x) // freestanding-deleted
-            = delete;
+         constexpr reference push_back(T&& x) = GLZ_DELETE("may throw; use try_push_back or unchecked_push_back");
 
          template <std::ranges::input_range R>
             requires std::convertible_to<std::ranges::range_reference_t<R>, T>
-         constexpr void append_range(R&& rg) // freestanding-deleted
-            = delete;
+         constexpr void append_range(R&& rg) = GLZ_DELETE("may throw; use try_append_range");
 
          // Insert operations
          template <class... Args>
-         constexpr iterator emplace(const_iterator position, Args&&... args) // freestanding-deleted
-            = delete;
+         constexpr iterator emplace(const_iterator position,
+                                    Args&&... args) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         constexpr iterator insert(const_iterator position, const T& x) // freestanding-deleted
-            = delete;
+         constexpr iterator insert(const_iterator position,
+                                   const T& x) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         constexpr iterator insert(const_iterator position, T&& x) // freestanding-deleted
-            = delete;
+         constexpr iterator insert(const_iterator position,
+                                   T&& x) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         constexpr iterator insert(const_iterator position, size_type n, const T& x) // freestanding-deleted
-            = delete;
+         constexpr iterator insert(const_iterator position, size_type n,
+                                   const T& x) = GLZ_DELETE("may throw; unavailable in freestanding");
 
          template <std::input_iterator InputIterator>
          constexpr iterator insert(const_iterator position, InputIterator first,
-                                   InputIterator last) // freestanding-deleted
-            = delete;
+                                   InputIterator last) = GLZ_DELETE("may throw; unavailable in freestanding");
 
          template <std::ranges::input_range R>
             requires std::convertible_to<std::ranges::range_reference_t<R>, T>
-         constexpr iterator insert_range(const_iterator position, R&& rg) // freestanding-deleted
-            = delete;
+         constexpr iterator insert_range(const_iterator position,
+                                         R&& rg) = GLZ_DELETE("may throw; unavailable in freestanding");
 
-         constexpr iterator insert(const_iterator position, std::initializer_list<T> il) // freestanding-deleted
-            = delete;
+         constexpr iterator insert(const_iterator position,
+                                   std::initializer_list<T> il) = GLZ_DELETE("may throw; unavailable in freestanding");
       };
 
    }
