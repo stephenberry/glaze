@@ -1533,11 +1533,20 @@ namespace glz
       else if constexpr (std::is_same_v<T, int32_t>) {
          auto result = get<int64_t>();
          if (!result) return unexpected(result.error());
+         // Range check before narrowing: casting an out-of-range int64_t truncates
+         // silently (3000000000 reads back as -1294967296), while reading the same
+         // text directly into int32_t fails with parse_number_failure.
+         if (!std::in_range<int32_t>(*result)) {
+            return unexpected(error_ctx{0, error_code::parse_number_failure});
+         }
          return static_cast<int32_t>(*result);
       }
       else if constexpr (std::is_same_v<T, uint32_t>) {
          auto result = get<uint64_t>();
          if (!result) return unexpected(result.error());
+         if (!std::in_range<uint32_t>(*result)) {
+            return unexpected(error_ctx{0, error_code::parse_number_failure});
+         }
          return static_cast<uint32_t>(*result);
       }
       else {
