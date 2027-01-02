@@ -211,6 +211,9 @@ If CMake cannot find OpenSSL:
 # On Ubuntu/Debian
 sudo apt-get install libssl-dev
 
+# On openSUSE
+sudo zypper install libopenssl-devel
+
 # On macOS with Homebrew
 brew install openssl
 export PKG_CONFIG_PATH="/opt/homebrew/lib/pkgconfig"
