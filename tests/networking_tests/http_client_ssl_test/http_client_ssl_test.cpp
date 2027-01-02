@@ -465,6 +465,72 @@ static bool client_negotiates(int version)
    return result.has_value();
 }
 
+// Completes the handshake and answers one request, then leaves the connection open and says nothing more.
+// A TLS close waits for the peer's close_notify, and this peer never sends one.
+class TLSServerWithoutCloseNotify
+{
+   asio::io_context io_;
+   asio::ip::tcp::acceptor acceptor_;
+   std::promise<void> released_;
+   std::thread thread_;
+   uint16_t port_{};
+
+  public:
+   explicit TLSServerWithoutCloseNotify(std::string reply)
+      : acceptor_(io_, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0)),
+        port_(acceptor_.local_endpoint().port())
+   {
+      thread_ = std::thread([this, reply = std::move(reply), released = released_.get_future()]() {
+         try {
+            asio::ssl::context ctx(asio::ssl::context::tls_server);
+            ctx.use_certificate_chain_file("client_test_cert.pem");
+            ctx.use_private_key_file("client_test_key.pem", asio::ssl::context::pem);
+            asio::ssl::stream<asio::ip::tcp::socket> stream(io_, ctx);
+            acceptor_.accept(stream.lowest_layer());
+            stream.handshake(asio::ssl::stream_base::server);
+            asio::streambuf request;
+            asio::read_until(stream, request, "\r\n\r\n");
+            asio::write(stream, asio::buffer(reply));
+            released.wait_for(std::chrono::seconds(10));
+         }
+         catch (const std::exception&) {
+         }
+      });
+   }
+
+   ~TLSServerWithoutCloseNotify()
+   {
+      released_.set_value();
+      if (thread_.joinable()) thread_.join();
+   }
+
+   std::string url() const { return "https://127.0.0.1:" + std::to_string(port_) + "/"; }
+};
+
+// The client refuses this response and closes the connection, which must not outlast the request's limit
+suite request_timeout_tests = [] {
+   "closing_a_tls_connection_keeps_to_the_request_timeout"_test = [] {
+      if (!g_server.is_initialized()) return; // it made the certificates
+      for (const bool async : {false, true}) {
+         TLSServerWithoutCloseNotify server{"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"};
+         glz::http_client client;
+         client.set_ssl_verify_mode(asio::ssl::verify_none);
+         client.max_response_body_size(10).request_timeout(std::chrono::milliseconds(500));
+
+         const auto start = std::chrono::steady_clock::now();
+         const auto result = async ? client.get_async(server.url()).get() : client.get(server.url());
+         const auto elapsed = std::chrono::steady_clock::now() - start;
+
+         expect(!result.has_value());
+         if (!result) {
+            expect(result.error() == make_error_code(glz::http_client_error::response_too_large))
+               << result.error().message();
+         }
+         expect(elapsed < std::chrono::seconds(5)) << (async ? "async" : "sync") << " request waited for the peer";
+      }
+   };
+};
+
 // Test suite
 suite https_client_tests = [] {
    "https_get_request"_test = [] {

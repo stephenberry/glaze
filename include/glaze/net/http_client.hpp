@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "glaze/ext/glaze_asio.hpp"
+#include "glaze/net/deadline_socket.hpp"
 #include "glaze/net/http_headers.hpp"
 #include "glaze/net/http_router.hpp"
 #include "glaze/net/ssl.hpp"
@@ -84,7 +85,7 @@ namespace glz
    }
 
    // Socket type aliases for HTTP client
-   using tcp_socket = asio::ip::tcp::socket;
+   using tcp_socket = detail::deadline_socket;
 #ifdef GLZ_ENABLE_SSL
    using socket_variant = std::variant<std::shared_ptr<tcp_socket>, std::shared_ptr<ssl_socket>>;
 #else
@@ -425,6 +426,8 @@ namespace glz
       void async_bounded_read_until_step(Stream& stream, asio::streambuf& buffer, std::string_view terminator,
                                          size_t limit, size_t scanned, Handler&& handler, bool initiating)
       {
+         // Every step completes where the handler does, as the steps of asio's composed operations do
+         const auto executor = asio::get_associated_executor(handler, stream.get_executor());
          asio::error_code ec;
          const size_t size = find_terminator(buffer, terminator, limit, scanned, ec);
          if (size > 0 || ec) {
@@ -432,7 +435,9 @@ namespace glz
                // A completion handler never runs inside the call that started the operation,
                // as with asio's own operations, even when the terminator was already buffered.
                asio::post(stream.get_executor(),
-                          [handler = std::forward<Handler>(handler), ec, size]() mutable { handler(ec, size); });
+                          asio::bind_executor(executor, [handler = std::forward<Handler>(handler), ec, size]() mutable {
+                             handler(ec, size);
+                          }));
             }
             else {
                handler(ec, size);
@@ -441,15 +446,16 @@ namespace glz
          }
          stream.async_read_some(
             buffer.prepare(bounded_read_size(buffer)),
-            [&stream, &buffer, terminator, limit, scanned, handler = std::forward<Handler>(handler)](
-               asio::error_code read_ec, std::size_t n) mutable {
-               buffer.commit(n);
-               if (read_ec) {
-                  handler(read_ec, std::size_t{0});
-                  return;
-               }
-               async_bounded_read_until_step(stream, buffer, terminator, limit, scanned, std::move(handler), false);
-            });
+            asio::bind_executor(
+               executor, [&stream, &buffer, terminator, limit, scanned, handler = std::forward<Handler>(handler)](
+                            asio::error_code read_ec, std::size_t n) mutable {
+                  buffer.commit(n);
+                  if (read_ec) {
+                     handler(read_ec, std::size_t{0});
+                     return;
+                  }
+                  async_bounded_read_until_step(stream, buffer, terminator, limit, scanned, std::move(handler), false);
+               }));
       }
 
       // async_read_until bounded by `limit`. The handler receives (error_code, size through the end
@@ -611,6 +617,22 @@ namespace glz
          return !peer_will_close && buffer.size() == 0;
       }
 
+      // Bounds the blocking operations on a connection, a TLS shutdown included, or with no deadline
+      // makes them wait as long as it takes again.
+      inline void set_socket_deadline(socket_variant& v, const request_deadline& deadline, asio::error_code& ec)
+      {
+         std::visit(
+            [&](auto& sock) {
+               if constexpr (requires { sock->next_layer(); }) {
+                  sock->next_layer().set_deadline(deadline, ec);
+               }
+               else {
+                  sock->set_deadline(deadline, ec);
+               }
+            },
+            v);
+      }
+
       // Helper to close a socket variant with optional SSL shutdown
       // graceful_shutdown: if true, performs SSL shutdown before closing (recommended for proper TLS termination)
       inline void close_socket(socket_variant& v, bool graceful_shutdown = true)
@@ -624,10 +646,9 @@ namespace glz
                   if (graceful_shutdown && sock->next_layer().is_open()) {
                      // Perform SSL shutdown to send close_notify alert
                      // This is best-effort - we ignore errors since we're closing anyway
+                     // It also waits for the peer's close_notify, for no longer than the
+                     // socket's deadline when it has one
                      sock->shutdown(ec);
-                     // Note: We don't wait for the peer's close_notify response
-                     // as that could block indefinitely. The TCP close will
-                     // terminate the connection cleanly.
                   }
                   sock->next_layer().close(ec);
                }
@@ -1030,6 +1051,25 @@ namespace glz
              ec == aborted_ec;
    }
 
+   // Receives the outcome of an async request, or of one exchange within it, on `executor`. Every step
+   // on the way there completes on it too.
+   //
+   // It is one type whatever it wraps, so the chain of steps is compiled once rather than again for each
+   // handler a caller passes in.
+   struct async_result_handler
+   {
+      using executor_type = asio::any_io_executor; // With get_executor, this is how asio finds `executor`
+
+      executor_type executor;
+      std::function<void(std::expected<response, std::error_code>)> deliver;
+
+      executor_type get_executor() const noexcept { return executor; }
+
+      void operator()(std::expected<response, std::error_code> result) { deliver(std::move(result)); }
+   };
+
+   struct async_request_deadline;
+
    // Per-attempt state for the async request chain. response_started is set to true the
    // moment we read the first bytes of the response (the header read completes); after
    // that point, a subsequent failure means the server already processed the request and
@@ -1041,9 +1081,78 @@ namespace glz
    // the retry handler's check (in the user-handler dispatch) are in distinct callbacks.
    struct async_attempt_state
    {
+      std::shared_ptr<async_request_deadline> deadline{}; // Null for a request without a limit
       std::atomic<bool> response_started{false};
       bool head_request = false; // A HEAD reply is framed as if it had a body, but carries none
       size_t interim_responses = 0; // Interim (1xx) responses discarded ahead of the final one
+   };
+
+   // Ends an async request that is not over by its deadline, whichever attempt or redirect it has come to.
+   //
+   // The request's steps and the timer all run on `strand`, so the timer never closes a socket while a
+   // step is starting an operation on it, and nothing here needs a lock.
+   struct async_request_deadline : std::enable_shared_from_this<async_request_deadline>
+   {
+      using result_type = std::expected<response, std::error_code>;
+
+      async_request_deadline(std::chrono::steady_clock::time_point when, const asio::any_io_executor& executor,
+                             std::function<void(result_type)> caller)
+         : at(when), strand(asio::make_strand(executor)), timer(strand, when), handler(std::move(caller))
+      {}
+
+      void start()
+      {
+         timer.async_wait([self = shared_from_this()](asio::error_code) { self->expire(); });
+      }
+
+      // Makes `connection` the one to close at the deadline. Returns false once that has passed.
+      [[nodiscard]] bool watch(std::shared_ptr<socket_variant> connection)
+      {
+         if (expired) {
+            return false;
+         }
+         socket = std::move(connection);
+         return true;
+      }
+
+      // Hands the caller the outcome. Called once: by the last step, or by expire() in place of a lookup's.
+      void finish(result_type result)
+      {
+         finished = true;
+         timer.cancel();
+         socket.reset();
+         // Closing the socket fails whichever operation was pending, in a way that says nothing of why
+         if (expired && !result) {
+            result = std::unexpected(std::make_error_code(std::errc::timed_out));
+         }
+         std::exchange(handler, nullptr)(std::move(result));
+      }
+
+      const std::chrono::steady_clock::time_point at;
+      const asio::any_io_executor strand;
+      bool resolving{}; // A lookup is pending, which has no socket to close
+      bool expired{};
+      bool finished{};
+
+     private:
+      void expire()
+      {
+         if (finished) {
+            return;
+         }
+         expired = true;
+         if (resolving) {
+            // A lookup cannot be cut short, so the request ends here, and the lookup's handler does nothing
+            finish(std::unexpected(std::make_error_code(std::errc::timed_out)));
+         }
+         else if (socket) {
+            detail::close_socket(*socket, false);
+         }
+      }
+
+      asio::steady_timer timer;
+      std::function<void(result_type)> handler;
+      std::shared_ptr<socket_variant> socket;
    };
 
    // Synchronous variant of async_attempt_state's signal. Returned alongside the
@@ -1170,7 +1279,10 @@ namespace glz
       // released before any potentially blocking work (peek, close_socket -> SSL
       // shutdown). This is essential under concurrency: otherwise every acquire/return
       // would serialize behind the slowest socket teardown.
-      acquire_result acquire(const std::string& host, uint16_t port, bool is_https)
+      //
+      // `deadline` bounds those teardowns for a request that has one.
+      acquire_result acquire(const std::string& host, uint16_t port, bool is_https,
+                             const detail::request_deadline& deadline = {})
       {
          connection_key key{host, port, is_https};
          const auto now = std::chrono::steady_clock::now();
@@ -1189,6 +1301,12 @@ namespace glz
                }
             }
             if (!entry) break;
+
+            if (deadline) {
+               asio::error_code ec;
+               detail::set_socket_deadline(entry->socket, deadline, ec);
+               if (ec) continue; // Unusable, and closed as it goes out of scope
+            }
 
             // Timestamp eviction: anything older than the idle timeout is presumed dead;
             // skip the peek (which can race with FIN arriving) and just close it.
@@ -1240,6 +1358,13 @@ namespace glz
       void return_connection(const std::string& host, uint16_t port, bool is_https, socket_variant socket)
       {
          if (!detail::socket_is_open(socket)) {
+            return;
+         }
+
+         // The deadline was the finished request's
+         asio::error_code ec;
+         detail::set_socket_deadline(socket, {}, ec);
+         if (ec) {
             return;
          }
 
@@ -2048,10 +2173,29 @@ namespace glz
 
       size_t max_redirects() const { return max_redirects_; }
 
+      // Set how long a request may take, from the call to the complete response (0 = no limit, the
+      // default): name lookup, connect, TLS handshake, headers and body, along with the transparent
+      // retry and any redirects followed. One that takes longer returns std::errc::timed_out and its
+      // connection is closed. Leave room for the slowest response expected, as a body still arriving
+      // is cut off too.
+      //
+      // Applies to the sync and async request methods. A streaming request has a `timeout` of its
+      // own, on its parameters.
+      //
+      // Must be configured before issuing requests; not safe to change while requests are in flight.
+      http_client& request_timeout(std::chrono::steady_clock::duration timeout)
+      {
+         request_timeout_ = timeout;
+         return *this;
+      }
+
+      std::chrono::steady_clock::duration request_timeout() const { return request_timeout_; }
+
      private:
       size_t max_response_body_size_ = http_default_max_body_size;
       size_t max_response_header_size_ = http_default_max_response_header_size;
       size_t max_redirects_ = 0;
+      std::chrono::steady_clock::duration request_timeout_{};
       // For async operations only when no io_executor is provided
       std::shared_ptr<asio::io_context> async_io_context;
       asio::any_io_executor io_executor;
@@ -2059,6 +2203,18 @@ namespace glz
       std::vector<std::thread> worker_threads;
       // Engaged only when we own async_io_context; disengaged for external executors.
       std::optional<asio::executor_work_guard<asio::io_context::executor_type>> work_guard;
+
+      // When a request starting now has to be over
+      detail::request_deadline deadline_from_now() const
+      {
+         using clock = std::chrono::steady_clock;
+         const auto now = clock::now();
+         // A limit past the end of the clock's range is as good as none
+         if (request_timeout_ <= clock::duration::zero() || request_timeout_ > clock::time_point::max() - now) {
+            return {};
+         }
+         return now + request_timeout_;
+      }
 
       void start_workers()
       {
@@ -2935,7 +3091,8 @@ namespace glz
                                                                     const std::string& body,
                                                                     const glz::http_headers& headers)
       {
-         auto result = perform_sync_exchange(method, url, body, headers);
+         const auto deadline = deadline_from_now();
+         auto result = perform_sync_exchange(method, url, body, headers, deadline);
          if (max_redirects_ == 0 || !result || !is_redirect_status(result->status_code)) {
             return result;
          }
@@ -2947,7 +3104,7 @@ namespace glz
             if (auto applied = detail::apply_redirect(*result, request, max_redirects_); !applied) {
                return std::unexpected(applied.error());
             }
-            result = perform_sync_exchange(request.method, request.url, request.body, request.headers);
+            result = perform_sync_exchange(request.method, request.url, request.body, request.headers, deadline);
          } while (result && is_redirect_status(result->status_code));
 
          return result;
@@ -2957,7 +3114,8 @@ namespace glz
       // pooled connection warrants.
       std::expected<response, std::error_code> perform_sync_exchange(const std::string& method, const url_parts& url,
                                                                      const std::string& body,
-                                                                     const glz::http_headers& headers)
+                                                                     const glz::http_headers& headers,
+                                                                     const detail::request_deadline& deadline)
       {
          const bool use_https = (url.protocol == "https");
 
@@ -2967,7 +3125,7 @@ namespace glz
          }
 #endif
 
-         auto acquired = connection_pool->acquire(url.host, url.port, use_https);
+         auto acquired = connection_pool->acquire(url.host, url.port, use_https, deadline);
          const bool idempotent = is_idempotent_method(method);
 
          // Build the wire bytes once. If retry fires, the same bytes are written on
@@ -2975,8 +3133,8 @@ namespace glz
          const std::string request_str = detail::build_http_request_bytes(method, url, use_https, body, headers);
 
          const bool head_request = method == "HEAD";
-         auto attempt =
-            perform_sync_request_attempt(url, request_str, use_https, head_request, std::move(acquired.socket));
+         auto attempt = perform_sync_request_attempt(url, request_str, use_https, head_request,
+                                                     std::move(acquired.socket), deadline);
 
          // Retry once if and only if: idempotent method, server has not yet started
          // sending a response (so the request bytes were not processed), and the error
@@ -2987,31 +3145,54 @@ namespace glz
          if (idempotent && !attempt.outcome && !attempt.response_started &&
              is_retriable_pool_error(attempt.outcome.error())) {
             auto fresh = connection_pool->create_fresh_connection(use_https);
-            attempt = perform_sync_request_attempt(url, request_str, use_https, head_request, std::move(fresh));
+            attempt =
+               perform_sync_request_attempt(url, request_str, use_https, head_request, std::move(fresh), deadline);
+         }
+
+         // The system reports a connection that it gave up on with the same code, so the clock decides
+         // whether it was the request's own limit that ran out.
+         static const std::error_code socket_timed_out = make_error_code(asio::error::timed_out);
+         if (deadline && !attempt.outcome && attempt.outcome.error() == socket_timed_out &&
+             std::chrono::steady_clock::now() >= *deadline) {
+            return std::unexpected(std::make_error_code(std::errc::timed_out));
          }
 
          return std::move(attempt.outcome);
       }
 
       sync_attempt_outcome perform_sync_request_attempt(const url_parts& url, const std::string& request_str,
-                                                        bool use_https, bool head_request, socket_variant socket_var)
+                                                        bool use_https, bool head_request, socket_variant socket_var,
+                                                        const detail::request_deadline& deadline)
       {
          sync_attempt_outcome r{};
 
          try {
             // If socket is not connected, connect it synchronously
             if (!detail::socket_is_open(socket_var)) {
-               asio::ip::tcp::resolver resolver(io_executor);
-               auto endpoints = resolver.resolve(url.host, std::to_string(url.port));
-
-               // Connect the underlying TCP socket
                std::visit(
                   [&](auto& sock) {
+                     // The underlying TCP socket
+                     tcp_socket* tcp_sock;
                      if constexpr (requires { sock->next_layer(); }) {
-                        asio::connect(sock->next_layer(), endpoints);
+                        tcp_sock = &sock->next_layer();
                      }
                      else {
-                        asio::connect(*sock, endpoints);
+                        tcp_sock = sock.get();
+                     }
+
+                     if (deadline) {
+                        asio::error_code ec;
+                        const auto endpoints = detail::resolve_before(url.host, url.port, *deadline, ec);
+                        if (!ec) {
+                           tcp_sock->connect_before(endpoints, *deadline, ec);
+                        }
+                        if (ec) {
+                           throw asio::system_error(ec);
+                        }
+                     }
+                     else {
+                        asio::ip::tcp::resolver resolver(io_executor);
+                        asio::connect(*tcp_sock, resolver.resolve(url.host, std::to_string(url.port)));
                      }
                   },
                   socket_var);
@@ -3324,8 +3505,38 @@ namespace glz
       void perform_request_async(const std::string& method, const url_parts& url, const std::string& body,
                                  const glz::http_headers& headers, CompletionHandler&& handler)
       {
+         using handler_t = std::decay_t<CompletionHandler>;
+         using result_type = std::expected<response, std::error_code>;
+         // Shared because a std::function has to be copyable, and the caller's handler need not be
+         std::function<void(result_type)> caller =
+            [user_handler = std::make_shared<handler_t>(std::forward<CompletionHandler>(handler))](result_type result) {
+               (*user_handler)(std::move(result));
+            };
+
+         const auto at = deadline_from_now();
+         if (!at) {
+            start_async_request(method, url, body, headers, nullptr,
+                                async_result_handler{io_executor, std::move(caller)});
+            return;
+         }
+
+         // The steps run on the strand that the deadline's timer does
+         auto deadline = std::make_shared<async_request_deadline>(*at, io_executor, std::move(caller));
+         deadline->start();
+         start_async_request(method, url, body, headers, deadline,
+                             async_result_handler{deadline->strand, [deadline](result_type result) {
+                                                     deadline->finish(std::move(result));
+                                                  }});
+      }
+
+      template <typename CompletionHandler>
+      void start_async_request(const std::string& method, const url_parts& url, const std::string& body,
+                               const glz::http_headers& headers, std::shared_ptr<async_request_deadline> deadline,
+                               CompletionHandler&& handler)
+      {
          if (max_redirects_ == 0) {
-            perform_async_exchange(method, url, body, headers, std::forward<CompletionHandler>(handler));
+            perform_async_exchange(method, url, body, headers, std::move(deadline),
+                                   std::forward<CompletionHandler>(handler));
             return;
          }
 
@@ -3338,46 +3549,55 @@ namespace glz
          auto request =
             std::make_shared<detail::redirect_request>(detail::redirect_request{method, url, body, headers, 0});
          auto user_handler = std::make_shared<handler_t>(std::forward<CompletionHandler>(handler));
-         perform_async_exchange_following_redirects<handler_t>(std::move(request), std::move(user_handler));
+         perform_async_exchange_following_redirects<handler_t>(std::move(request), std::move(deadline),
+                                                               std::move(user_handler));
       }
 
       // Recurses through the same instantiation on every hop, so the chain is one lambda
       // type deep however many redirects the server sends.
       template <typename Handler>
       void perform_async_exchange_following_redirects(std::shared_ptr<detail::redirect_request> request,
+                                                      std::shared_ptr<async_request_deadline> deadline,
                                                       std::shared_ptr<Handler> user_handler)
       {
+         const auto executor = user_handler->executor;
          perform_async_exchange(
-            request->method, request->url, request->body, request->headers,
-            [this, request, user_handler](std::expected<response, std::error_code> result) mutable {
-               if (!result || !is_redirect_status(result->status_code)) {
-                  (*user_handler)(std::move(result));
-                  return;
-               }
-               if (auto applied = detail::apply_redirect(*result, *request, max_redirects_); !applied) {
-                  (*user_handler)(std::unexpected(applied.error()));
-                  return;
-               }
-               perform_async_exchange_following_redirects<Handler>(std::move(request), std::move(user_handler));
-            });
+            request->method, request->url, request->body, request->headers, deadline,
+            async_result_handler{executor, [this, request, deadline,
+                                            user_handler](std::expected<response, std::error_code> result) mutable {
+                                    if (!result || !is_redirect_status(result->status_code)) {
+                                       (*user_handler)(std::move(result));
+                                       return;
+                                    }
+                                    if (auto applied = detail::apply_redirect(*result, *request, max_redirects_);
+                                        !applied) {
+                                       (*user_handler)(std::unexpected(applied.error()));
+                                       return;
+                                    }
+                                    perform_async_exchange_following_redirects<Handler>(
+                                       std::move(request), std::move(deadline), std::move(user_handler));
+                                 }});
       }
 
       template <typename CompletionHandler>
       void perform_async_exchange(const std::string& method, const url_parts& url, const std::string& body,
-                                  const glz::http_headers& headers, CompletionHandler&& handler)
+                                  const glz::http_headers& headers, std::shared_ptr<async_request_deadline> deadline,
+                                  CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
          const bool use_https = (url.protocol == "https");
 
 #ifndef GLZ_ENABLE_SSL
          if (use_https) {
-            asio::post(io_executor, [handler = std::forward<CompletionHandler>(handler)]() mutable {
+            asio::post(executor, [handler = std::forward<CompletionHandler>(handler)]() mutable {
                handler(std::unexpected(make_error_code(ssl_error::ssl_not_supported)));
             });
             return;
          }
 #endif
 
-         auto acquired = connection_pool->acquire(url.host, url.port, use_https);
+         auto acquired = connection_pool->acquire(url.host, url.port, use_https,
+                                                  deadline ? detail::request_deadline{deadline->at} : std::nullopt);
          auto socket_var = std::make_shared<socket_variant>(std::move(acquired.socket));
 
          // Build the wire bytes once. This is shared by the original attempt and any
@@ -3390,8 +3610,9 @@ namespace glz
          // cannot tell whether a write+read failure means the server already processed
          // the request. Forward directly without wrapping; no per-attempt state needed.
          const bool head_request = method == "HEAD";
-         auto make_state = [head_request] {
+         auto make_state = [head_request, deadline] {
             auto state = std::make_shared<async_attempt_state>();
+            state->deadline = deadline;
             state->head_request = head_request;
             return state;
          };
@@ -3413,23 +3634,27 @@ namespace glz
          using handler_t = std::decay_t<CompletionHandler>;
          auto user_handler_ptr = std::make_shared<handler_t>(std::forward<CompletionHandler>(handler));
 
-         auto retry_handler = [this, request_bytes, url, use_https, user_handler_ptr, state,
+         auto retry_handler = [this, executor, request_bytes, url, use_https, user_handler_ptr, state,
                                make_state](std::expected<response, std::error_code> result) mutable {
-            if (!result && !state->response_started.load() && is_retriable_pool_error(result.error())) {
+            // The deadline closes the socket, which is no reason to try another
+            const bool expired = state->deadline && state->deadline->expired;
+            if (!result && !expired && !state->response_started.load() && is_retriable_pool_error(result.error())) {
                auto fresh = std::make_shared<socket_variant>(connection_pool->create_fresh_connection(use_https));
                // Fresh attempt gets its own state so the retry's response_started signal
                // is tracked independently of the failed first attempt.
                auto new_state = make_state();
-               do_perform_request_async_attempt(fresh, request_bytes, url, use_https, new_state,
-                                                [user_handler_ptr](std::expected<response, std::error_code> r) {
-                                                   (*user_handler_ptr)(std::move(r));
-                                                });
+               do_perform_request_async_attempt(
+                  fresh, request_bytes, url, use_https, new_state,
+                  async_result_handler{executor, [user_handler_ptr](std::expected<response, std::error_code> r) {
+                                          (*user_handler_ptr)(std::move(r));
+                                       }});
                return;
             }
             (*user_handler_ptr)(std::move(result));
          };
 
-         do_perform_request_async_attempt(socket_var, request_bytes, url, use_https, state, std::move(retry_handler));
+         do_perform_request_async_attempt(socket_var, request_bytes, url, use_https, state,
+                                          async_result_handler{executor, std::move(retry_handler)});
       }
 
       template <typename CompletionHandler>
@@ -3438,23 +3663,56 @@ namespace glz
                                             bool use_https, std::shared_ptr<async_attempt_state> state,
                                             CompletionHandler&& handler)
       {
+         if (!state->deadline) {
+            run_async_attempt(socket_var, request_bytes, url, use_https, state,
+                              std::forward<CompletionHandler>(handler));
+            return;
+         }
+
+         // The first attempt comes from the caller's thread, and has to join the timer on the strand
+         asio::dispatch(state->deadline->strand, [this, socket_var, request_bytes, url, use_https, state,
+                                                  handler = std::forward<CompletionHandler>(handler)]() mutable {
+            if (!state->deadline->watch(socket_var)) {
+               handler(std::unexpected(std::make_error_code(std::errc::timed_out)));
+               return;
+            }
+            run_async_attempt(socket_var, request_bytes, url, use_https, state, std::move(handler));
+         });
+      }
+
+      template <typename CompletionHandler>
+      void run_async_attempt(std::shared_ptr<socket_variant> socket_var, std::shared_ptr<std::string> request_bytes,
+                             const url_parts& url, bool use_https, std::shared_ptr<async_attempt_state> state,
+                             CompletionHandler&& handler)
+      {
          if (detail::socket_is_open(*socket_var)) {
             send_request(socket_var, request_bytes, url, use_https, state, std::forward<CompletionHandler>(handler));
          }
          else {
+            const auto executor = handler.executor;
+            if (state->deadline) {
+               state->deadline->resolving = true;
+            }
             auto resolver = std::make_shared<asio::ip::tcp::resolver>(io_executor);
-            resolver->async_resolve(url.host, std::to_string(url.port),
-                                    [this, socket_var, resolver, request_bytes, url, use_https, state,
-                                     handler = std::forward<CompletionHandler>(handler)](
-                                       asio::error_code ec, asio::ip::tcp::resolver::results_type results) mutable {
-                                       if (ec) {
-                                          handler(std::unexpected(ec));
-                                          return;
-                                       }
+            resolver->async_resolve(
+               url.host, std::to_string(url.port),
+               asio::bind_executor(
+                  executor, [this, socket_var, resolver, request_bytes, url, use_https, state,
+                             handler = std::forward<CompletionHandler>(handler)](
+                               asio::error_code ec, asio::ip::tcp::resolver::results_type results) mutable {
+                     if (state->deadline) {
+                        state->deadline->resolving = false;
+                        if (state->deadline->finished) {
+                           return; // The caller has its answer, and may have destroyed the client since
+                        }
+                     }
+                     if (ec) {
+                        handler(std::unexpected(ec));
+                        return;
+                     }
 
-                                       connect_and_send(socket_var, results, request_bytes, url, use_https, state,
-                                                        std::move(handler));
-                                    });
+                     connect_and_send(socket_var, results, request_bytes, url, use_https, state, std::move(handler));
+                  }));
          }
       }
 
@@ -3463,6 +3721,7 @@ namespace glz
                             std::shared_ptr<std::string> request_bytes, const url_parts& url, bool use_https,
                             std::shared_ptr<async_attempt_state> state, CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
          // Get the underlying TCP socket for connection
          std::visit(
             [&, this](auto& sock) {
@@ -3476,9 +3735,9 @@ namespace glz
 
                asio::async_connect(
                   *tcp_sock, results,
-                  [this, socket_var, request_bytes, url, use_https, state,
-                   handler = std::forward<CompletionHandler>(handler)](asio::error_code ec,
-                                                                       const asio::ip::tcp::endpoint&) mutable {
+                  asio::bind_executor(executor, [this, socket_var, request_bytes, url, use_https, state,
+                                                 handler = std::forward<CompletionHandler>(handler)](
+                                                   asio::error_code ec, const asio::ip::tcp::endpoint&) mutable {
                      if (ec) {
                         handler(std::unexpected(ec));
                         return;
@@ -3493,7 +3752,7 @@ namespace glz
                      {
                         send_request(socket_var, request_bytes, url, use_https, state, std::move(handler));
                      }
-                  });
+                  }));
             },
             *socket_var);
       }
@@ -3504,26 +3763,28 @@ namespace glz
                                  const url_parts& url, std::shared_ptr<async_attempt_state> state,
                                  CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
          auto& ssl_sock = std::get<std::shared_ptr<ssl_socket>>(*socket_var);
 
          // Set SNI hostname for virtual hosting support
          if (!detail::configure_ssl_client_hostname(*ssl_sock, url.host)) {
-            asio::post(io_executor, [handler = std::forward<CompletionHandler>(handler)]() mutable {
+            asio::post(executor, [handler = std::forward<CompletionHandler>(handler)]() mutable {
                handler(std::unexpected(make_error_code(ssl_error::sni_hostname_failed)));
             });
             return;
          }
 
          ssl_sock->async_handshake(asio::ssl::stream_base::client,
-                                   [this, socket_var, request_bytes, url, state,
-                                    handler = std::forward<CompletionHandler>(handler)](asio::error_code ec) mutable {
+                                   asio::bind_executor(executor, [this, socket_var, request_bytes, url, state,
+                                                                  handler = std::forward<CompletionHandler>(handler)](
+                                                                    asio::error_code ec) mutable {
                                       if (ec) {
                                          handler(std::unexpected(ec));
                                          return;
                                       }
 
                                       send_request(socket_var, request_bytes, url, true, state, std::move(handler));
-                                   });
+                                   }));
       }
 #endif
 
@@ -3532,19 +3793,32 @@ namespace glz
                         const url_parts& url, bool use_https, std::shared_ptr<async_attempt_state> state,
                         CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
+         if (use_https && state->deadline) {
+            // A TLS shutdown on an error path blocks, which holds up the timer along with the strand
+            asio::error_code ec;
+            detail::set_socket_deadline(*socket_var, state->deadline->at, ec);
+            if (ec) {
+               asio::post(executor, [ec, handler = std::forward<CompletionHandler>(handler)]() mutable {
+                  handler(std::unexpected(ec));
+               });
+               return;
+            }
+         }
+
          std::visit(
             [&, this](auto& sock) {
-               asio::async_write(
-                  *sock, asio::buffer(*request_bytes),
-                  [this, socket_var, request_bytes, url, use_https, state,
-                   handler = std::forward<CompletionHandler>(handler)](asio::error_code ec, std::size_t) mutable {
-                     if (ec) {
-                        handler(std::unexpected(ec));
-                        return;
-                     }
+               asio::async_write(*sock, asio::buffer(*request_bytes),
+                                 asio::bind_executor(executor, [this, socket_var, request_bytes, url, use_https, state,
+                                                                handler = std::forward<CompletionHandler>(handler)](
+                                                                  asio::error_code ec, std::size_t) mutable {
+                                    if (ec) {
+                                       handler(std::unexpected(ec));
+                                       return;
+                                    }
 
-                     read_response(socket_var, url, use_https, state, std::move(handler));
-                  });
+                                    read_response(socket_var, url, use_https, state, std::move(handler));
+                                 }));
             },
             *socket_var);
       }
@@ -3553,14 +3827,16 @@ namespace glz
       void read_response(std::shared_ptr<socket_variant> socket_var, const url_parts& url, bool use_https,
                          std::shared_ptr<async_attempt_state> state, CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
          auto buffer = std::make_shared<asio::streambuf>();
 
          std::visit(
             [&, this](auto& sock) {
                detail::async_bounded_read_until(
                   *sock, *buffer, "\r\n\r\n", max_response_header_size_,
-                  [this, socket_var, buffer, url, use_https, state, handler = std::forward<CompletionHandler>(handler)](
-                     asio::error_code ec, std::size_t bytes_transferred) mutable {
+                  asio::bind_executor(executor, [this, socket_var, buffer, url, use_https, state,
+                                                 handler = std::forward<CompletionHandler>(handler)](
+                                                   asio::error_code ec, std::size_t bytes_transferred) mutable {
                      if (ec) {
                         handler(std::unexpected(ec));
                         return;
@@ -3573,7 +3849,7 @@ namespace glz
                      // Pass the known header size to the parsing function
                      parse_and_read_body(socket_var, buffer, bytes_transferred, url, use_https, std::move(state),
                                          std::move(handler));
-                  });
+                  }));
             },
             *socket_var);
       }
@@ -3589,28 +3865,31 @@ namespace glz
                                   int status_code, glz::http_headers response_headers, bool connection_close,
                                   CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
          std::visit(
             [&, this](auto& sock) {
                detail::async_bounded_read_until(
                   *sock, *buffer, "\r\n\r\n", max_response_header_size_,
-                  [this, socket_var, buffer, body = std::move(body), url, use_https, status_code, connection_close,
-                   response_headers = std::move(response_headers), handler = std::forward<CompletionHandler>(handler)](
-                     asio::error_code ec, std::size_t bytes_transferred) mutable {
-                     buffer->consume(bytes_transferred);
+                  asio::bind_executor(
+                     executor, [this, socket_var, buffer, body = std::move(body), url, use_https, status_code,
+                                connection_close, response_headers = std::move(response_headers),
+                                handler = std::forward<CompletionHandler>(handler)](
+                                  asio::error_code ec, std::size_t bytes_transferred) mutable {
+                        buffer->consume(bytes_transferred);
 
-                     response resp;
-                     resp.status_code = status_code;
-                     resp.response_headers = std::move(response_headers);
-                     resp.response_body = std::move(*body);
+                        response resp;
+                        resp.status_code = status_code;
+                        resp.response_headers = std::move(response_headers);
+                        resp.response_body = std::move(*body);
 
-                     // The body is already complete, so a failure here only means the socket
-                     // cannot be reused.
-                     if (!ec && detail::connection_is_reusable(connection_close, *buffer)) {
-                        connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
-                     }
+                        // The body is already complete, so a failure here only means the socket
+                        // cannot be reused.
+                        if (!ec && detail::connection_is_reusable(connection_close, *buffer)) {
+                           connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
+                        }
 
-                     handler(std::move(resp));
-                  });
+                        handler(std::move(resp));
+                     }));
             },
             *socket_var);
       }
@@ -3623,13 +3902,15 @@ namespace glz
                                    CompletionHandler&& handler)
       {
          // Read until we have the chunk size line
+         const auto executor = handler.executor;
          std::visit(
             [&, this](auto& sock) {
                detail::async_bounded_read_until(
                   *sock, *buffer, "\r\n", max_response_header_size_,
-                  [this, socket_var, buffer, body, url, use_https, status_code, connection_close,
-                   response_headers = std::move(response_headers), handler = std::forward<CompletionHandler>(handler)](
-                     asio::error_code ec, std::size_t bytes_transferred) mutable {
+                  asio::bind_executor(executor, [this, socket_var, buffer, body, url, use_https, status_code,
+                                                 connection_close, response_headers = std::move(response_headers),
+                                                 handler = std::forward<CompletionHandler>(handler)](
+                                                   asio::error_code ec, std::size_t bytes_transferred) mutable {
                      if (ec) {
                         handler(std::unexpected(ec));
                         return;
@@ -3661,7 +3942,7 @@ namespace glz
                      // Read chunk data + trailing CRLF
                      async_read_chunk_data(socket_var, buffer, body, chunk_size, url, use_https, status_code,
                                            std::move(response_headers), connection_close, std::move(handler));
-                  });
+                  }));
             },
             *socket_var);
       }
@@ -3703,29 +3984,32 @@ namespace glz
             return;
          }
 
+         const auto executor = handler.executor;
          size_t to_read = total_needed - buffer->size();
          std::visit(
             [&, this](auto& sock) {
                asio::async_read(
                   *sock, *buffer, asio::transfer_exactly(to_read),
-                  [this, socket_var, buffer, body, chunk_size, url, use_https, status_code, connection_close,
-                   response_headers = std::move(response_headers),
-                   handler = std::forward<CompletionHandler>(handler)](asio::error_code ec, std::size_t) mutable {
-                     if (ec) {
-                        handler(std::unexpected(ec));
-                        return;
-                     }
+                  asio::bind_executor(
+                     executor,
+                     [this, socket_var, buffer, body, chunk_size, url, use_https, status_code, connection_close,
+                      response_headers = std::move(response_headers),
+                      handler = std::forward<CompletionHandler>(handler)](asio::error_code ec, std::size_t) mutable {
+                        if (ec) {
+                           handler(std::unexpected(ec));
+                           return;
+                        }
 
-                     if (!detail::take_chunk(*buffer, chunk_size, *body)) {
-                        detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
-                        handler(std::unexpected(std::make_error_code(std::errc::protocol_error)));
-                        return;
-                     }
+                        if (!detail::take_chunk(*buffer, chunk_size, *body)) {
+                           detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+                           handler(std::unexpected(std::make_error_code(std::errc::protocol_error)));
+                           return;
+                        }
 
-                     // Continue reading next chunk
-                     async_read_chunked_body(socket_var, buffer, body, url, use_https, status_code,
-                                             std::move(response_headers), connection_close, std::move(handler));
-                  });
+                        // Continue reading next chunk
+                        async_read_chunked_body(socket_var, buffer, body, url, use_https, status_code,
+                                                std::move(response_headers), connection_close, std::move(handler));
+                     }));
             },
             *socket_var);
       }
@@ -3737,41 +4021,42 @@ namespace glz
                                const url_parts& url, bool use_https, int status_code,
                                glz::http_headers response_headers, CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
          std::visit(
             [&, this](auto& sock) {
-               asio::async_read(
-                  *sock, *buffer, asio::transfer_at_least(1),
-                  [this, socket_var, buffer, url, use_https, status_code,
-                   response_headers = std::move(response_headers),
-                   handler = std::forward<CompletionHandler>(handler)](asio::error_code ec, std::size_t) mutable {
-                     if (ec && ec != asio::error::eof) {
-                        handler(std::unexpected(ec));
-                        return;
-                     }
+               asio::async_read(*sock, *buffer, asio::transfer_at_least(1),
+                                asio::bind_executor(executor, [this, socket_var, buffer, url, use_https, status_code,
+                                                               response_headers = std::move(response_headers),
+                                                               handler = std::forward<CompletionHandler>(handler)](
+                                                                 asio::error_code ec, std::size_t) mutable {
+                                   if (ec && ec != asio::error::eof) {
+                                      handler(std::unexpected(ec));
+                                      return;
+                                   }
 
-                     if (max_response_body_size_ > 0 && buffer->size() > max_response_body_size_) {
-                        detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
-                        handler(std::unexpected(make_error_code(http_client_error::response_too_large)));
-                        return;
-                     }
+                                   if (max_response_body_size_ > 0 && buffer->size() > max_response_body_size_) {
+                                      detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+                                      handler(std::unexpected(make_error_code(http_client_error::response_too_large)));
+                                      return;
+                                   }
 
-                     if (ec == asio::error::eof) {
-                        // Connection closed — body is complete
-                        std::string body(static_cast<const char*>(buffer->data().data()), buffer->size());
+                                   if (ec == asio::error::eof) {
+                                      // Connection closed — body is complete
+                                      std::string body(static_cast<const char*>(buffer->data().data()), buffer->size());
 
-                        response resp;
-                        resp.status_code = status_code;
-                        resp.response_headers = std::move(response_headers);
-                        resp.response_body = std::move(body);
+                                      response resp;
+                                      resp.status_code = status_code;
+                                      resp.response_headers = std::move(response_headers);
+                                      resp.response_body = std::move(body);
 
-                        handler(std::move(resp));
-                        return;
-                     }
+                                      handler(std::move(resp));
+                                      return;
+                                   }
 
-                     // More data available — continue reading
-                     async_read_eof_body(socket_var, buffer, url, use_https, status_code, std::move(response_headers),
-                                         std::move(handler));
-                  });
+                                   // More data available — continue reading
+                                   async_read_eof_body(socket_var, buffer, url, use_https, status_code,
+                                                       std::move(response_headers), std::move(handler));
+                                }));
             },
             *socket_var);
       }
@@ -3781,6 +4066,7 @@ namespace glz
                                size_t header_size, const url_parts& url, bool use_https,
                                std::shared_ptr<async_attempt_state> state, CompletionHandler&& handler)
       {
+         const auto executor = handler.executor;
          std::string_view header_section{static_cast<const char*>(buffer->data().data()), header_size};
 
          // Parse the status line from the view.
@@ -3810,9 +4096,9 @@ namespace glz
                [&, this](auto& sock) {
                   detail::async_bounded_read_until(
                      *sock, *buffer, "\r\n\r\n", max_response_header_size_,
-                     [this, socket_var, buffer, url, use_https, state,
-                      handler = std::forward<CompletionHandler>(handler)](asio::error_code ec,
-                                                                          std::size_t bytes_transferred) mutable {
+                     asio::bind_executor(executor, [this, socket_var, buffer, url, use_https, state,
+                                                    handler = std::forward<CompletionHandler>(handler)](
+                                                      asio::error_code ec, std::size_t bytes_transferred) mutable {
                         if (ec) {
                            detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
                            handler(std::unexpected(ec));
@@ -3820,7 +4106,7 @@ namespace glz
                         }
                         parse_and_read_body(socket_var, buffer, bytes_transferred, url, use_https, std::move(state),
                                             std::move(handler));
-                     });
+                     }));
                },
                *socket_var);
             return;
@@ -3903,47 +4189,49 @@ namespace glz
                [&, this](auto& sock) {
                   asio::async_read(
                      *sock, *buffer, asio::transfer_exactly(remaining_to_read),
-                     [this, socket_var, buffer, url, use_https, content_length, connection_close,
-                      status_code = parsed_status->status_code, response_headers = std::move(response_headers),
-                      handler = std::forward<CompletionHandler>(handler)](asio::error_code ec, std::size_t) mutable {
-                        // transfer_exactly only completes without error once the full
-                        // Content-Length has been read, so any error here - including EOF - means
-                        // the peer closed before delivering the declared body. That is an
-                        // incomplete message (RFC 7230 §3.3.3), not a short success: close the
-                        // connection (with graceful SSL shutdown if configured; never pool a socket
-                        // the peer just closed) and surface the error. Matches the synchronous path.
-                        if (ec) {
-                           detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
-                           handler(std::unexpected(ec));
-                           return;
-                        }
+                     asio::bind_executor(
+                        executor,
+                        [this, socket_var, buffer, url, use_https, content_length, connection_close,
+                         status_code = parsed_status->status_code, response_headers = std::move(response_headers),
+                         handler = std::forward<CompletionHandler>(handler)](asio::error_code ec, std::size_t) mutable {
+                           // transfer_exactly only completes without error once the full
+                           // Content-Length has been read, so any error here - including EOF - means
+                           // the peer closed before delivering the declared body. That is an
+                           // incomplete message (RFC 7230 §3.3.3), not a short success: close the
+                           // connection (with graceful SSL shutdown if configured; never pool a socket
+                           // the peer just closed) and surface the error. Matches the synchronous path.
+                           if (ec) {
+                              detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+                              handler(std::unexpected(ec));
+                              return;
+                           }
 
-                        // Full body received. A server can deliver more than content_length octets
-                        // in the same segment (a pipelined next response or trailing junk); clamp
-                        // so those bytes never leak into response_body. Matches the synchronous path.
-                        std::string body(static_cast<const char*>(buffer->data().data()),
-                                         (std::min)(content_length, buffer->size()));
-                        buffer->consume(body.size());
+                           // Full body received. A server can deliver more than content_length octets
+                           // in the same segment (a pipelined next response or trailing junk); clamp
+                           // so those bytes never leak into response_body. Matches the synchronous path.
+                           std::string body(static_cast<const char*>(buffer->data().data()),
+                                            (std::min)(content_length, buffer->size()));
+                           buffer->consume(body.size());
 
-                        response resp;
-                        resp.status_code = status_code;
-                        resp.response_headers = std::move(response_headers);
-                        resp.response_body = std::move(body);
+                           response resp;
+                           resp.status_code = status_code;
+                           resp.response_headers = std::move(response_headers);
+                           resp.response_body = std::move(body);
 
-                        // A truncated or peer-closed connection already returned above, so anything
-                        // reaching here is a complete response on a still-open socket.
-                        if (detail::connection_is_reusable(connection_close, *buffer)) {
-                           connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
-                        }
-                        else if (connection_close) {
-                           detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
-                        }
-                        // Otherwise the peer sent more than it framed, and the connection closes when
-                        // socket_var is released. A TLS shutdown here would hold back a complete
-                        // response until that peer answered it.
+                           // A truncated or peer-closed connection already returned above, so anything
+                           // reaching here is a complete response on a still-open socket.
+                           if (detail::connection_is_reusable(connection_close, *buffer)) {
+                              connection_pool->return_connection(url.host, url.port, use_https, std::move(*socket_var));
+                           }
+                           else if (connection_close) {
+                              detail::close_socket(*socket_var, connection_pool->graceful_ssl_shutdown());
+                           }
+                           // Otherwise the peer sent more than it framed, and the connection closes when
+                           // socket_var is released. A TLS shutdown here would hold back a complete
+                           // response until that peer answered it.
 
-                        handler(std::move(resp));
-                     });
+                           handler(std::move(resp));
+                        }));
                },
                *socket_var);
          }
