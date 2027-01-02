@@ -691,7 +691,8 @@ namespace glz
    // Whether a keyed object writer leaves the field at index I of T out of its output, decided at
    // compile time: `never_written`, or `meta<T>::skip` excludes it from serialization. Every format's
    // object writer consults this one predicate, so a struct writes the same keys in each of them.
-   // Runtime exclusions (`skip_if`, `skip_null_members`, `skip_default_members`) are decided per value.
+   // Runtime exclusions (`skip_if`, `skip_null_members`, `skip_default_members`) are decided per value,
+   // by `skipped_at_runtime`.
    //
    // Consume it like `skipped_by_meta`, as the condition that guards the field's writer.
    template <auto Opts, class T, size_t I>
@@ -875,7 +876,7 @@ namespace glz
    }
 
    // Check if a custom_t field at index I is null, given the parent value and tie.
-   // Used by JSON/CBOR/BEVE write paths to skip null custom getter results.
+   // Used by the write paths to skip null custom getter results.
    template <class T, size_t I, class Value, class Tie, class Ctx>
    bool is_custom_field_null(Value&& value, Tie&& t, Ctx&& ctx)
    {
@@ -888,6 +889,83 @@ namespace glz
          }
       }();
       return custom_getter_is_null(custom_val, ctx);
+   }
+
+   // Whether `meta<T>::skip_if` excludes the field at index I, currently holding `member`, from
+   // serialization. Always false for a T without a `skip_if`.
+   //
+   // Object writers reach this through `skipped_at_runtime` unless their format does not implement the
+   // null and default exclusions that come with it.
+   template <class T, size_t I>
+   GLZ_ALWAYS_INLINE constexpr bool skipped_by_skip_if([[maybe_unused]] auto&& member)
+   {
+      if constexpr (meta_has_skip_if<T>) {
+         constexpr meta_context mctx{.op = operation::serialize};
+         return meta<T>::skip_if(member, reflect<T>::keys[I], mctx);
+      }
+      else {
+         return false;
+      }
+   }
+
+   // The same for a writer that has not resolved the member yet. The member is only reached when there
+   // is a skip_if to ask, since reaching it can run a getter that glz::meta<T> supplies.
+   template <class T, size_t I>
+   GLZ_ALWAYS_INLINE constexpr bool skipped_by_skip_if([[maybe_unused]] auto&& value, [[maybe_unused]] auto&& t)
+   {
+      if constexpr (meta_has_skip_if<T>) {
+         return skipped_by_skip_if<T, I>(get_member(value, reflected_element<T, I>(t)));
+      }
+      else {
+         return false;
+      }
+   }
+
+   // Whether a keyed object writer leaves the field at index I of T out of its output because of the
+   // value it currently holds: the per value counterpart of `skipped_on_write`, covering `skip_if`,
+   // `skip_null_members` and `skip_default_members`. `t` is the `to_tie` of a reflectable value.
+   //
+   // Formats that write a member count ahead of the members ask once to count and again to write. Both
+   // passes must go through this one predicate, or the count disagrees with what follows it. It is also
+   // why a user's `skip_if` has to give the same answer each time it is asked about the same value.
+   template <auto Opts, class T, size_t I>
+   GLZ_ALWAYS_INLINE bool skipped_at_runtime([[maybe_unused]] auto&& value, [[maybe_unused]] auto&& t,
+                                             [[maybe_unused]] is_context auto&& ctx)
+   {
+      using val_t = field_t<T, I>;
+
+      if constexpr (Opts.skip_null_members && always_null_t<val_t>) {
+         return true;
+      }
+      else {
+         if (skipped_by_skip_if<T, I>(value, t)) return true;
+
+         [[maybe_unused]] decltype(auto) member = reflected_element<T, I>(t);
+
+         if constexpr (Opts.skip_null_members && null_t<val_t>) {
+            if constexpr (nullable_wrapper<val_t>) {
+               if (!bool(member(value).val)) return true;
+            }
+            else if constexpr (nullable_value_t<val_t>) {
+               if (!get_member(value, member).has_value()) return true;
+            }
+            else {
+               if (!bool(get_member(value, member))) return true;
+            }
+         }
+         else if constexpr (Opts.skip_null_members && custom_getter_returns_nullable<val_t>()) {
+            if (is_custom_field_null<T, I>(value, t, ctx)) return true;
+         }
+         else if constexpr (Opts.skip_null_members && glaze_value_is_nullable<val_t>()) {
+            if (is_glaze_value_field_null<T, I>(value, t)) return true;
+         }
+
+         if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
+            if (is_default_value(get_member(value, member))) return true;
+         }
+
+         return false;
+      }
    }
 
    // Whether any member of T performs a file include. Only these objects pay for the key-bit

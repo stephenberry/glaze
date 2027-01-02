@@ -2534,6 +2534,10 @@ namespace glz
          request request_;
          asio::ip::tcp::endpoint remote_endpoint;
          asio::steady_timer idle_timer;
+         // The current wait for request headers, advanced by whichever ends it: the headers arriving or
+         // the idle timer expiring. Both can become ready at once, and cancelling an operation does not
+         // recall a completion that is already queued, so each has to claim the wait before acting.
+         std::atomic<uint64_t> header_wait{0};
          uint32_t request_count = 0;
          bool should_close = false;
          response response_; // Persists across keep-alive requests to reuse capacity
@@ -2544,6 +2548,9 @@ namespace glz
               remote_endpoint(std::move(endpoint)),
               idle_timer(socket.lowest_layer().get_executor())
          {}
+
+         // True for the first caller to end `wait`, false for one that finds it already over
+         bool claim_header_wait(uint64_t wait) noexcept { return header_wait.compare_exchange_strong(wait, wait + 1); }
       };
 
       // Helper for executing wrapping middleware chain
@@ -2646,28 +2653,35 @@ namespace glz
       // Start handling a new connection
       inline void start_connection(std::shared_ptr<connection_state> conn) { read_request(conn); }
 
-      // Start or reset the idle timer that bounds the wait for a request's headers
-      inline void start_idle_timer(std::shared_ptr<connection_state> conn)
+      // Start the idle timer that bounds `wait`, the wait for a request's headers
+      inline void start_idle_timer(std::shared_ptr<connection_state> conn, const uint64_t wait)
       {
          if (conn_config_.keep_alive_timeout == 0) {
             return; // No timeout configured
          }
 
          conn->idle_timer.expires_after(std::chrono::seconds(conn_config_.keep_alive_timeout));
-         conn->idle_timer.async_wait([conn](asio::error_code ec) {
-            if (!ec) {
-               // Timer expired - send FIN and cancel the pending read, so conn is released even
-               // if the peer never closes its side; socket closed via RAII when conn is destroyed
-               asio::error_code close_ec;
-               conn->socket.lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_send, close_ec);
-               conn->socket.lowest_layer().cancel(close_ec);
+         conn->idle_timer.async_wait([conn, wait](asio::error_code ec) {
+            if (ec || !conn->claim_header_wait(wait)) {
+               return; // Cancelled, or expired just as the headers arrived
             }
-            // If ec is operation_aborted, the timer was cancelled (new request arrived)
+            // Cancel the pending read, so conn is released even if the peer never closes its side; socket
+            // closed via RAII when conn is destroyed. Cancelling comes before the FIN, or a peer could
+            // answer the FIN while the read is still pending. The receive side is shut down as well for a
+            // read that had just completed: it would otherwise start another one, with no timer left to end it.
+            asio::error_code close_ec;
+            conn->socket.lowest_layer().cancel(close_ec);
+            conn->socket.lowest_layer().shutdown(asio::ip::tcp::socket::shutdown_both, close_ec);
          });
       }
 
-      // Cancel the idle timer (called when a new request starts)
-      inline void cancel_idle_timer(std::shared_ptr<connection_state> conn) { conn->idle_timer.cancel(); }
+      // End `wait` because the headers have settled it, one way or the other. Returns false when the idle
+      // timer got there first: it has closed the connection, and nothing more may be served on it.
+      [[nodiscard]] inline bool end_header_wait(const std::shared_ptr<connection_state>& conn, const uint64_t wait)
+      {
+         conn->idle_timer.cancel();
+         return conn->claim_header_wait(wait);
+      }
 
       // Parse result from try_parse_request
       enum struct parse_status { complete, incomplete, error };
@@ -2683,28 +2697,31 @@ namespace glz
       {
          // Start the idle timer for every request, the first included, so a peer that
          // never completes its headers cannot hold the connection open
-         start_idle_timer(conn);
+         const uint64_t wait = conn->header_wait.load();
+         start_idle_timer(conn, wait);
 
          // Check for pipelined data already in buffer
          if (conn->buf_len > 0) {
             auto result = parse_request(conn);
             if (result.status == parse_status::complete) {
-               cancel_idle_timer(conn);
+               if (!end_header_wait(conn, wait)) {
+                  return;
+               }
                conn->request_count++;
                serve_guarded(conn, [&] { finish_request(conn, result); });
                return;
             }
             else if (result.status == parse_status::error) {
-               cancel_idle_timer(conn);
+               std::ignore = end_header_wait(conn, wait);
                return; // error response already sent by try_parse_request
             }
          }
 
-         do_read_headers(conn);
+         do_read_headers(conn, wait);
       }
 
       // Read headers using async_read_until with dynamic_buffer wrapping our flat string
-      inline void do_read_headers(std::shared_ptr<connection_state> conn)
+      inline void do_read_headers(std::shared_ptr<connection_state> conn, const uint64_t wait)
       {
          // Trim read_buf to buf_len so dynamic_buffer starts from the right position
          conn->read_buf.resize(conn->buf_len);
@@ -2716,8 +2733,10 @@ namespace glz
                                            : (std::numeric_limits<std::size_t>::max)();
 
          asio::async_read_until(conn->socket, asio::dynamic_buffer(conn->read_buf, max_header_size), "\r\n\r\n",
-                                [this, conn](asio::error_code ec, std::size_t /*bytes_transferred*/) {
-                                   cancel_idle_timer(conn);
+                                [this, conn, wait](asio::error_code ec, std::size_t /*bytes_transferred*/) {
+                                   if (!end_header_wait(conn, wait)) {
+                                      return;
+                                   }
 
                                    if (ec == asio::error::not_found) {
                                       send_error_response_with_close(conn, 431, "Request Header Fields Too Large");

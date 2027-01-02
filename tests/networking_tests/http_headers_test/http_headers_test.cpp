@@ -1,5 +1,6 @@
 #include "glaze/net/http_headers.hpp"
 
+#include <algorithm>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -266,6 +267,26 @@ suite http_headers = [] {
       expect(fields.size() == 2U);
       expect(fields.first_value("A") == "1");
       expect(fields.first_value("B") == "2");
+   };
+
+   "erasing by the name of a stored field removes only matching fields"_test = [] {
+      glz::http_headers fields{{"A", "1"}, {"B", "2"}, {"a", "3"}, {"B", "4"}};
+
+      fields.erase(fields.front().name);
+
+      expect(std::ranges::equal(fields.values(), std::vector{"2"sv, "4"sv}))
+         << "the name to erase points into the headers, and moving the kept fields overwrote it";
+   };
+
+   "erasing by the long name of a stored field removes only matching fields"_test = [] {
+      const std::string erased(40, 'A');
+      const std::string kept(40, 'B');
+      glz::http_headers fields{{erased, "1"}, {kept, "2"}, {erased, "3"}, {kept, "4"}};
+
+      fields.erase(fields.front().name);
+
+      expect(std::ranges::equal(fields.values(), std::vector{"2"sv, "4"sv}))
+         << "the name to erase points into the headers, and moving the kept fields replaced its buffer";
    };
 
    "fields view iterates matching pairs in insertion order"_test = [] {

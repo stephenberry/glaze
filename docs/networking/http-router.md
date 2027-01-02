@@ -109,7 +109,7 @@ The request object provides:
 - `req.params` - Path parameters from route (e.g., `:id`) - **URL-decoded**, with `+` kept as a literal plus
 - `req.query` - Parsed query parameters - **URL-decoded**
 
-Decoded `:param` and `*wildcard` captures with a `..` component, a leading `/` or `\`, a leading Windows drive prefix (a single letter followed by `:`, such as `C:`), or a NUL byte (`%00`) do not match. Encoded separators elsewhere in a capture remain valid, as do colons anywhere else (`ab:c`, `notes/C:x`).
+Decoded `:param` and `*wildcard` captures with a `..` component, a final component of only dots and spaces that starts with `..` (Windows can read `..%20` as `..`), a leading `/` or `\`, a leading Windows drive prefix (a single letter followed by `:`, such as `C:`), or a NUL byte (`%00`) do not match. Encoded separators elsewhere in a capture remain valid, as do colons anywhere else (`ab:c`, `notes/C:x`).
 
 See [URL Utilities](url.md) for more details on query string parsing and URL decoding.
 

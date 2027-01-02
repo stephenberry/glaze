@@ -1,14 +1,22 @@
 // Tests for chunked transfer-encoding support in glz::http_client
 // Covers synchronous, asynchronous, and streaming paths
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <expected>
 #include <future>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "glaze/net/http_client.hpp"
 #include "glaze/net/http_server.hpp"
@@ -1651,6 +1659,109 @@ suite chunked_raw_socket_tests = [] {
       expect(!result.has_value()) << "Malformed chunk size should return an error";
    };
 
+   // RFC 9112 7.1: chunk-size = 1*HEXDIG. Each line starts with hex digits and then breaks the grammar.
+   static constexpr std::array<std::string_view, 5> malformed_size_lines{"0x5", "5junk", "5 5", "5;a\nb", "5;a\rb"};
+
+   auto chunked_response_with_size_line = [](std::string_view size_line) {
+      std::string raw =
+         "HTTP/1.1 200 OK\r\n"
+         "Transfer-Encoding: chunked\r\n"
+         "\r\n";
+      raw += size_line;
+      raw +=
+         "\r\n"
+         "Hello\r\n"
+         "0\r\n"
+         "\r\n";
+      return raw;
+   };
+
+   "raw_malformed_chunk_size_line_rejected"_test = [&] {
+      for (const auto size_line : malformed_size_lines) {
+         uint16_t port = 0;
+         auto server_thread = start_raw_server(port, chunked_response_with_size_line(size_line));
+
+         glz::http_client client;
+         auto result = client.get("http://127.0.0.1:" + std::to_string(port) + "/test");
+
+         server_thread.join();
+
+         expect(!result.has_value()) << "accepted chunk size line [" << size_line << "]";
+      }
+   };
+
+   "raw_malformed_chunk_size_line_async_rejected"_test = [&] {
+      for (const auto size_line : malformed_size_lines) {
+         uint16_t port = 0;
+         auto server_thread = start_raw_server(port, chunked_response_with_size_line(size_line));
+
+         glz::http_client client;
+         auto result = client.get_async("http://127.0.0.1:" + std::to_string(port) + "/test").get();
+
+         server_thread.join();
+
+         expect(!result.has_value()) << "accepted chunk size line [" << size_line << "]";
+      }
+   };
+
+   "raw_malformed_chunk_size_line_streaming_rejected"_test = [&] {
+      for (const auto size_line : malformed_size_lines) {
+         uint16_t port = 0;
+         auto server_thread = start_raw_server(port, chunked_response_with_size_line(size_line));
+
+         glz::http_client client;
+         std::atomic<bool> error_fired{false};
+         std::promise<void> done;
+         auto done_future = done.get_future();
+         std::atomic<bool> done_set{false};
+         auto finish = [&] {
+            if (!done_set.exchange(true)) done.set_value();
+         };
+
+         auto conn = client.stream_request_v2({
+            .url = "http://127.0.0.1:" + std::to_string(port) + "/test",
+            .body = {},
+            .headers = {},
+            .on_data = [](std::string_view) {},
+            .on_error = [&](std::error_code) { error_fired = true; },
+            .on_connect = {},
+            .on_disconnect = [&] { finish(); },
+         });
+
+         const bool disconnected = done_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+         server_thread.join();
+
+         expect(disconnected) << "stream did not end for chunk size line [" << size_line << "]";
+         expect(error_fired.load()) << "accepted chunk size line [" << size_line << "]";
+      }
+   };
+
+   "raw_chunk_size_bws_before_extension"_test = [&] {
+      uint16_t port = 0;
+      std::string raw =
+         "HTTP/1.1 200 OK\r\n"
+         "Transfer-Encoding: chunked\r\n"
+         "\r\n"
+         "5 ;ext=val\r\n"
+         "Hello\r\n"
+         "6\t;another\r\n"
+         " World\r\n"
+         "0 ;done\r\n"
+         "\r\n";
+
+      auto server_thread = start_raw_server(port, raw);
+
+      glz::http_client client;
+      auto result = client.get("http://127.0.0.1:" + std::to_string(port) + "/test");
+
+      server_thread.join();
+
+      expect(result.has_value()) << "RFC 9112 7.1.1 allows BWS between the chunk size and an extension";
+      if (result) {
+         expect(result->response_body == "Hello World");
+      }
+   };
+
    // A malicious server can send a chunk-size line near SIZE_MAX. chunk_size + 2 then wraps
    // in the chunk-body reader, the buffered-size check passes with a tiny length, and the
    // streaming reader would hand on_data a string_view of chunk_size bytes over a few-byte
@@ -1942,6 +2053,171 @@ suite chunked_raw_socket_tests = [] {
       if (result) {
          // Note: we don't decompress gzip, but chunked framing should still be decoded
          expect(result->response_body == "data");
+      }
+   };
+
+   // What each of the three readers makes of one raw response: the body, or the error.
+   using body_result = std::expected<std::string, std::error_code>;
+
+   auto read_sync = [&](const std::string& raw, size_t max_body) -> body_result {
+      uint16_t port = 0;
+      auto server_thread = start_raw_server(port, raw);
+
+      std::optional<glz::http_client> client{std::in_place};
+      client->max_response_body_size(max_body);
+      auto result = client->get("http://127.0.0.1:" + std::to_string(port) + "/test");
+      client.reset(); // closes the socket, so a server still writing is released
+
+      server_thread.join();
+      if (!result) return std::unexpected(result.error());
+      return result->response_body;
+   };
+
+   auto read_async = [&](const std::string& raw, size_t max_body) -> body_result {
+      uint16_t port = 0;
+      auto server_thread = start_raw_server(port, raw);
+
+      std::optional<glz::http_client> client{std::in_place};
+      client->max_response_body_size(max_body);
+      auto result = client->get_async("http://127.0.0.1:" + std::to_string(port) + "/test").get();
+      client.reset();
+
+      server_thread.join();
+      if (!result) return std::unexpected(result.error());
+      return result->response_body;
+   };
+
+   struct stream_result
+   {
+      std::string body{};
+      size_t largest_piece{};
+      size_t empty_pieces{};
+      std::vector<std::error_code> errors{};
+      size_t disconnects{};
+   };
+
+   auto read_stream = [&](const std::string& raw, size_t max_buffer_size) {
+      uint16_t port = 0;
+      auto server_thread = start_raw_server(port, raw);
+
+      stream_result result{};
+      std::promise<void> done;
+      auto done_future = done.get_future();
+      {
+         glz::http_client client;
+         auto conn = client.stream_request_v2({
+            .url = "http://127.0.0.1:" + std::to_string(port) + "/test",
+            .max_buffer_size = max_buffer_size,
+            .body = {},
+            .headers = {},
+            .on_data =
+               [&](std::string_view data) {
+                  result.body.append(data);
+                  result.largest_piece = (std::max)(result.largest_piece, data.size());
+                  result.empty_pieces += data.empty();
+               },
+            .on_error = [&](std::error_code ec) { result.errors.push_back(ec); },
+            .on_connect = {},
+            .on_disconnect =
+               [&] {
+                  if (++result.disconnects == 1) done.set_value();
+               },
+         });
+         expect(done_future.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+      }
+      server_thread.join();
+      return result;
+   };
+
+   const std::string chunked_head =
+      "HTTP/1.1 200 OK\r\n"
+      "Transfer-Encoding: chunked\r\n"
+      "\r\n";
+
+   auto hex = [](size_t value) {
+      std::array<char, 2 * sizeof(size_t)> digits{};
+      const auto end = std::to_chars(digits.data(), digits.data() + digits.size(), value, 16).ptr;
+      return std::string(digits.data(), end);
+   };
+
+   // The body limit is compared with a size the server chooses, so adding that size to the bytes
+   // already received can wrap past the limit and leave the client buffering without bound.
+   "raw_chunk_size_cannot_wrap_past_body_limit"_test = [&] {
+      const std::string received = "Hello!";
+      const size_t wraps_to_zero = (std::numeric_limits<size_t>::max)() - received.size() + 1;
+      const std::string raw = chunked_head + hex(received.size()) + "\r\n" + received + "\r\n" + hex(wraps_to_zero) +
+                              "\r\n" + std::string(100'000, 'x');
+
+      for (const auto& result : {read_sync(raw, 1000), read_async(raw, 1000)}) {
+         expect(!result.has_value());
+         if (!result) {
+            expect(result.error() == glz::http_client_error::response_too_large) << result.error().message();
+         }
+      }
+   };
+
+   "raw_chunked_body_limit_is_inclusive"_test = [&] {
+      const std::string raw = chunked_head + "5\r\nHello\r\n6\r\n World\r\n0\r\n\r\n";
+
+      for (const auto& result : {read_sync(raw, 11), read_async(raw, 11), read_sync(raw, 0), read_async(raw, 0)}) {
+         expect(result == body_result{"Hello World"});
+      }
+      for (const auto& result : {read_sync(raw, 10), read_async(raw, 10)}) {
+         expect(!result.has_value());
+         if (!result) {
+            expect(result.error() == glz::http_client_error::response_too_large) << result.error().message();
+         }
+      }
+   };
+
+   // RFC 9112 7.1: chunk = chunk-size [ chunk-ext ] CRLF chunk-data CRLF. Anything else after the
+   // data means the size and the data disagree, so where the next chunk starts is not known.
+   "raw_chunk_data_without_crlf_rejected"_test = [&] {
+      const auto protocol_error = std::make_error_code(std::errc::protocol_error);
+
+      // The small chunk arrives with the head, the large one has to be read from the socket
+      for (const size_t size : {size_t{5}, size_t{200'000}}) {
+         for (const std::string_view terminator : {"XX", "\rX", "X\n"}) {
+            const std::string raw = chunked_head + "2\r\nok\r\n" + hex(size) + "\r\n" + std::string(size, 'x') +
+                                    std::string(terminator) + "0\r\n\r\n";
+
+            for (const auto& result : {read_sync(raw, 0), read_async(raw, 0)}) {
+               expect(!result.has_value()) << "size " << size;
+               if (!result) {
+                  expect(result.error() == protocol_error) << result.error().message();
+               }
+            }
+
+            const auto streamed = read_stream(raw, 1024 * 1024);
+            expect(streamed.body == "ok") << "the malformed chunk must not be delivered";
+            expect(streamed.errors == std::vector{protocol_error});
+            expect(streamed.disconnects == 1u);
+         }
+      }
+   };
+
+   // The stream buffer has a fixed capacity and a read into it succeeds once it is full, so a chunk
+   // that does not fit has to be delivered in pieces rather than as one view past its end.
+   "raw_streaming_chunk_larger_than_buffer"_test = [&] {
+      constexpr size_t capacity = 1024;
+      for (const size_t size :
+           {capacity - 3, capacity - 2, capacity - 1, capacity, capacity + 1, 2 * capacity, 100 * capacity + 7}) {
+         std::string data(size, '\0');
+         for (size_t i = 0; i < size; ++i) {
+            data[i] = static_cast<char>('a' + i % 23);
+         }
+         const std::string chunk = hex(size) + "\r\n" + data;
+
+         const auto complete = read_stream(chunked_head + chunk + "\r\n5\r\nHello\r\n0\r\n\r\n", capacity);
+         expect(complete.body == data + "Hello") << "size " << size;
+         expect(complete.largest_piece <= capacity) << "size " << size;
+         expect(complete.empty_pieces == 0u) << "size " << size;
+         expect(complete.errors.empty()) << "size " << size;
+         expect(complete.disconnects == 1u);
+
+         const auto malformed = read_stream(chunked_head + chunk + "XX0\r\n\r\n", capacity);
+         expect(malformed.errors == std::vector{std::make_error_code(std::errc::protocol_error)}) << "size " << size;
+         expect(malformed.disconnects == 1u);
       }
    };
 };

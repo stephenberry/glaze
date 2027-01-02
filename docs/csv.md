@@ -4,7 +4,7 @@ Glaze supports [CSV](https://en.wikipedia.org/wiki/Comma-separated_values) readi
 
 By default Glaze writes out structures row-wise, which is more efficient if all the data is available at once. Column-wise CSV format is also supported.
 
-> Note that if you want containers to have their CSV data aligned, they need to be the same length.
+> Column-wise, the containers of a struct or map must all have the same length. If they do not, writing returns `constraint_violated` and writes nothing. Row-wise, they may differ.
 
 ## API
 

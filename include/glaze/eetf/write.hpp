@@ -235,6 +235,12 @@ namespace glz
                flush_buffer(b, ix);
             }
          }
+
+         if constexpr (Opts.layout == eetf::proplist_layout) {
+            if (n > 0) {
+               encode_list_tail(ctx, b, ix);
+            }
+         }
       }
    };
 
@@ -256,17 +262,6 @@ namespace glz
       {
          static constexpr auto N = reflect<T>::size;
 
-         if constexpr (Opts.layout == eetf::map_layout) {
-            encode_map_header(N, ctx, b, ix);
-         }
-         else {
-            encode_list_header(N, ctx, b, ix);
-         }
-
-         if (bool(ctx.error)) [[unlikely]] {
-            return;
-         }
-
          [[maybe_unused]] decltype(auto) t = [&]() -> decltype(auto) {
             if constexpr (reflectable<T>) {
                return to_tie(value);
@@ -276,21 +271,54 @@ namespace glz
             }
          }();
 
+         // The count precedes the members, so it has to leave out exactly the ones the loop below does
+         size_t member_count = 0;
          for_each<N>([&]<size_t I>() {
-            if constexpr (Opts.layout == eetf::proplist_layout) {
-               encode_tuple_header(2, ctx, b, ix);
-            }
-
-            static constexpr sv key = reflect<T>::keys[I];
-            serialize<EETF>::op<Opts>(key, ctx, b, ix);
-
-            decltype(auto) member = reflected_element<T, I>(t);
-
-            serialize<EETF>::op<Opts>(get_member(value, member), ctx, b, ix);
-            if constexpr (is_output_streaming<B>) {
-               flush_buffer(b, ix);
+            if constexpr (!skipped_on_write<Opts, T, I>) {
+               if (!skipped_by_skip_if<T, I>(value, t)) {
+                  ++member_count;
+               }
             }
          });
+
+         if constexpr (Opts.layout == eetf::map_layout) {
+            encode_map_header(member_count, ctx, b, ix);
+         }
+         else {
+            encode_list_header(member_count, ctx, b, ix);
+         }
+
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+
+         for_each<N>([&]<size_t I>() {
+            if constexpr (!skipped_on_write<Opts, T, I>) {
+               if (skipped_by_skip_if<T, I>(value, t)) {
+                  return;
+               }
+
+               if constexpr (Opts.layout == eetf::proplist_layout) {
+                  encode_tuple_header(2, ctx, b, ix);
+               }
+
+               static constexpr sv key = reflect<T>::keys[I];
+               serialize<EETF>::op<Opts>(key, ctx, b, ix);
+
+               decltype(auto) member = reflected_element<T, I>(t);
+
+               serialize<EETF>::op<Opts>(get_member(value, member), ctx, b, ix);
+               if constexpr (is_output_streaming<B>) {
+                  flush_buffer(b, ix);
+               }
+            }
+         });
+
+         if constexpr (Opts.layout == eetf::proplist_layout) {
+            if (member_count > 0) {
+               encode_list_tail(ctx, b, ix);
+            }
+         }
       }
    };
 

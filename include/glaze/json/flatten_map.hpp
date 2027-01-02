@@ -101,14 +101,18 @@ namespace glz
    void write_flatten_map_container(const T& value, is_context auto&& ctx, B&& b, auto& ix)
    {
       if constexpr (!check_opening_handled(Opts)) {
-         dump('[', b, ix);
+         if (!detail::emit_char(ctx, '[', b, ix)) [[unlikely]] {
+            return;
+         }
       }
 
       bool first = true;
 
       if (!empty_range(value) && Opts.prettify && check_new_lines_in_arrays(Opts)) {
          ctx.depth += check_indentation_width(Opts);
-         dump_newline_indent(check_indentation_char(Opts), ctx.depth, b, ix);
+         if (!detail::emit_newline_indent<Opts>(ctx, b, ix)) [[unlikely]] {
+            return;
+         }
       }
 
       for (auto&& [key, entry_val] : value) {
@@ -129,11 +133,13 @@ namespace glz
 
       if (!empty_range(value) && Opts.prettify && check_new_lines_in_arrays(Opts)) {
          ctx.depth -= check_indentation_width(Opts);
-         dump_newline_indent(check_indentation_char(Opts), ctx.depth, b, ix);
+         if (!detail::emit_newline_indent<Opts>(ctx, b, ix)) [[unlikely]] {
+            return;
+         }
       }
 
       if constexpr (!check_closing_handled(Opts)) {
-         dump(']', b, ix);
+         std::ignore = detail::emit_char(ctx, ']', b, ix);
       }
    }
 

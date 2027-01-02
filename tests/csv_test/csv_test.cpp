@@ -561,6 +561,35 @@ y,1,2,3,4,5,6,7,8,9,10
       }
    };
 
+   "empty map writes nothing"_test = [] {
+      // The buffer is fixed in size so that a write that never ends its rows fails instead of hanging.
+      auto writes_nothing = []<auto Opts>(const auto& map) {
+         std::array<char, 1024> buffer{};
+         const auto result = glz::write<Opts>(map, buffer);
+         expect(!result) << glz::format_error(result);
+         expect(result.count == 0) << result.count;
+      };
+
+      auto every_layout = [&](const auto& map) {
+         writes_nothing.template operator()<glz::opts_csv{}>(map);
+         writes_nothing.template operator()<glz::opts_csv{.use_headers = false}>(map);
+         writes_nothing.template operator()<glz::opts_csv{.layout = glz::colwise}>(map);
+         writes_nothing.template operator()<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(map);
+      };
+
+      every_layout(std::map<std::string, std::vector<int>>{});
+      every_layout(std::unordered_map<std::string, std::vector<std::string>>{});
+   };
+
+   "column wise map of empty columns writes only the header"_test = [] {
+      const std::map<std::string, std::vector<int>> m{{"a", {}}, {"b", {}}};
+
+      std::array<char, 1024> buffer{};
+      const auto result = glz::write<glz::opts_csv{.layout = glz::colwise}>(m, buffer);
+      expect(!result) << glz::format_error(result);
+      expect(std::string_view{buffer.data(), result.count} == "a,b\n");
+   };
+
    "std::unordered_map row wise"_test = [] {
       std::unordered_map<std::string, std::vector<uint64_t>> m;
       auto& x = m["x"];
@@ -2758,6 +2787,243 @@ suite csv_context_reuse = [] {
       const auto ec = glz::read<options>(second, good, ctx);
       expect(ec == glz::error_code::none) << glz::format_error(ec, good);
       expect(second == std::vector<std::vector<int>>{{1, 2, 3}, {4, 5, 6}});
+   };
+};
+
+// password_hash is never written and admin is never read, as in docs/skip-keys.md
+struct csv_account
+{
+   int id{};
+   std::string name{};
+   std::string password_hash{};
+   bool admin{};
+};
+
+template <>
+struct glz::meta<csv_account>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return (key == "password_hash" && ctx.op == operation::serialize) ||
+             (key == "admin" && ctx.op == operation::parse);
+   }
+};
+
+struct csv_accounts
+{
+   std::vector<int> id{};
+   std::vector<std::string> name{};
+   std::vector<std::string> password_hash{};
+   std::vector<int> admin{};
+};
+
+template <>
+struct glz::meta<csv_accounts>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return (key == "password_hash" && ctx.op == operation::serialize) ||
+             (key == "admin" && ctx.op == operation::parse);
+   }
+};
+
+// Nothing here is ever written
+struct csv_write_nothing
+{
+   std::vector<int> a{};
+   std::vector<int> b{};
+};
+
+template <>
+struct glz::meta<csv_write_nothing>
+{
+   static constexpr bool skip(const std::string_view, const meta_context& ctx)
+   {
+      return ctx.op == operation::serialize;
+   }
+};
+
+struct csv_array_then_scalars
+{
+   std::vector<std::array<int, 2>> v{};
+   std::vector<int> x{};
+   std::vector<int> hidden{};
+};
+
+template <>
+struct glz::meta<csv_array_then_scalars>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return key == "hidden" && ctx.op == operation::serialize;
+   }
+};
+
+suite csv_meta_skip = [] {
+   "struct with every column skipped writes nothing"_test = [] {
+      const csv_write_nothing value{{1, 2}, {3, 4}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(value, out));
+      expect(out.empty()) << out;
+
+      expect(not glz::write<glz::opts_csv{.layout = glz::rowwise}>(value, out));
+      expect(out.empty()) << out;
+   };
+
+   "column after a fixed array is delimited"_test = [] {
+      const csv_array_then_scalars value{{{1, 2}, {3, 4}}, {7, 8}, {9, 9}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(value, out));
+      expect(out == "v[0],v[1],x\n1,2,7\n3,4,8\n") << out;
+
+      csv_array_then_scalars parsed{};
+      const auto ec = glz::read<glz::opts_csv{.layout = glz::colwise}>(parsed, out);
+      expect(ec == glz::error_code::none) << glz::format_error(ec, out);
+      expect(parsed.v == value.v);
+      expect(parsed.x == value.x);
+   };
+
+   "vector of structs leaves serialize-skipped columns out"_test = [] {
+      const std::vector<csv_account> accounts{{1, "alice", "$2b$12$secret", true}, {2, "bob", "$2b$12$hunter2", false}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(accounts, out));
+      expect(out == "id,name,admin\n1,alice,1\n2,bob,0\n") << out;
+
+      std::string json{};
+      expect(not glz::write_json(accounts, json));
+      expect(json.find("secret") == std::string::npos);
+   };
+
+   "vector of structs does not read parse-skipped columns"_test = [] {
+      const std::string csv = "id,name,password_hash,admin\n1,mallory,x,1\n2,eve,y,true\n";
+      std::vector<csv_account> parsed{};
+      const auto ec = glz::read<glz::opts_csv{.layout = glz::colwise}>(parsed, csv);
+      expect(ec == glz::error_code::none) << glz::format_error(ec, csv);
+      expect(parsed.size() == 2);
+      expect(parsed[0].id == 1);
+      expect(parsed[0].name == "mallory");
+      expect(parsed[0].password_hash == "x");
+      expect(not parsed[0].admin);
+      expect(parsed[1].name == "eve");
+      expect(not parsed[1].admin);
+   };
+
+   "struct of columns honors meta skip"_test = [] {
+      const csv_accounts accounts{{1, 2}, {"alice", "bob"}, {"$2b$12$secret", "$2b$12$hunter2"}, {1, 0}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(accounts, out));
+      expect(out == "id,name,admin\n1,alice,1\n2,bob,0\n") << out;
+
+      out.clear();
+      expect(not glz::write<glz::opts_csv{.layout = glz::rowwise}>(accounts, out));
+      expect(out == "id,1,2\nname,alice,bob\nadmin,1,0\n") << out;
+
+      csv_accounts col{};
+      const std::string col_csv = "id,name,password_hash,admin\n1,mallory,x,1\n";
+      expect(not glz::read<glz::opts_csv{.layout = glz::colwise}>(col, col_csv));
+      expect(col.name == std::vector<std::string>{"mallory"});
+      expect(col.password_hash == std::vector<std::string>{"x"});
+      expect(col.admin.empty());
+
+      csv_accounts row{};
+      const std::string row_csv = "id,1\nname,mallory\npassword_hash,x\nadmin,1\n";
+      expect(not glz::read<glz::opts_csv{.layout = glz::rowwise}>(row, row_csv));
+      expect(row.name == std::vector<std::string>{"mallory"});
+      expect(row.password_hash == std::vector<std::string>{"x"});
+      expect(row.admin.empty());
+   };
+
+   "headerless csv keeps every column"_test = [] {
+      const std::vector<csv_account> accounts{{1, "alice", "h", true}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(accounts, out));
+      expect(out == "1,alice,h,1\n") << out;
+
+      std::vector<csv_account> parsed{};
+      expect(not glz::read<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(parsed, out));
+      expect(parsed.size() == 1);
+      expect(parsed[0].admin);
+   };
+};
+
+namespace csv_column_lengths
+{
+   struct columns
+   {
+      std::vector<int> a{};
+      std::vector<int> b{};
+   };
+
+   struct array_columns
+   {
+      std::vector<std::array<int, 2>> v{};
+      std::vector<int> n{};
+   };
+
+   struct with_skipped
+   {
+      std::vector<int> a{};
+      std::vector<int> hidden{};
+      std::vector<int> b{};
+   };
+}
+
+template <>
+struct glz::meta<csv_column_lengths::with_skipped>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context&) { return key == "hidden"; }
+};
+
+suite csv_uneven_column_tests = [] {
+   using namespace csv_column_lengths;
+
+   // Column-wise CSV has no way to say that a column ended before the others
+   static constexpr auto refuses = []<auto Opts>(const auto& value) {
+      std::array<char, 1024> buffer{};
+      const auto result = glz::write<Opts>(value, buffer);
+      expect(result.ec == glz::error_code::constraint_violated) << glz::format_error(result);
+      expect(result.custom_error_message == "CSV columns have different lengths") << result.custom_error_message;
+      expect(result.count == 0) << result.count;
+   };
+
+   static constexpr auto refuses_column_wise = [](const auto& value) {
+      refuses.template operator()<glz::opts_csv{.layout = glz::colwise}>(value);
+      refuses.template operator()<glz::opts_csv{.layout = glz::colwise, .use_headers = false}>(value);
+   };
+
+   "column wise map with uneven columns is an error"_test = [] {
+      using map = std::map<std::string, std::vector<int>>;
+      refuses_column_wise(map{{"a", {1, 2, 3}}, {"b", {4}}});
+      refuses_column_wise(map{{"a", {1}}, {"b", {4, 5, 6}}});
+      refuses_column_wise(map{{"a", {}}, {"b", {4, 5}}});
+      refuses_column_wise(map{{"a", {1, 2}}, {"b", {}}});
+      refuses_column_wise(map{{"a", {1, 2}}, {"b", {3, 4}}, {"c", {5}}});
+   };
+
+   "column wise struct with uneven columns is an error"_test = [] {
+      refuses_column_wise(columns{{1, 2, 3}, {4}});
+      refuses_column_wise(columns{{1}, {4, 5, 6}});
+      refuses_column_wise(columns{{}, {4, 5}});
+      refuses_column_wise(columns{{1, 2}, {}});
+      refuses_column_wise(array_columns{{{1, 2}, {3, 4}}, {7}});
+      refuses_column_wise(array_columns{{{1, 2}}, {7, 8}});
+   };
+
+   "a skipped member may differ in length"_test = [] {
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{.layout = glz::colwise}>(with_skipped{{1, 2}, {9}, {3, 4}}, out));
+      expect(out == "a,b\n1,3\n2,4\n") << out;
+   };
+
+   "row wise columns may differ in length"_test = [] {
+      const std::map<std::string, std::vector<int>> m{{"a", {1, 2, 3}}, {"b", {4}}};
+      std::string out{};
+      expect(not glz::write<glz::opts_csv{}>(m, out));
+      expect(out == "a,1,2,3\nb,4\n") << out;
+
+      out.clear();
+      expect(not glz::write<glz::opts_csv{}>(columns{{1, 2, 3}, {4}}, out));
+      expect(out == "a,1,2,3\nb,4\n") << out;
    };
 };
 

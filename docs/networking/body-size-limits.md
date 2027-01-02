@@ -75,4 +75,9 @@ glz::http_client client;
 client.max_response_header_size(16 * 1024); // 16 KB limit
 ```
 
+A chunked response has two more parts whose length only the server decides, and both are held to the same limit:
+
+- **Chunk-size lines**, including any chunk extensions. A longer line returns `response_headers_too_large`.
+- **The trailer section** after the last chunk. The body is already complete, so the response is still delivered, but the connection is closed instead of reused.
+
 Set to `0` for no limit. Default: `glz::http_default_max_response_header_size` (64 KB, matching the server's request header limit).

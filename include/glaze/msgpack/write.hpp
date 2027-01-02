@@ -627,7 +627,7 @@ namespace glz
 
       // Writes the members, with `prefix` emitted first so an internally tagged variant can splice its
       // discriminator into the same map. `Extra` is how many entries `prefix` adds to the header, so
-      // the count stays a compile-time constant and an ordinary object write carries no extra branch.
+      // the count stays a compile-time constant unless T has a skip_if.
       template <auto Opts, size_t Extra = 0, class Value, is_context Ctx, class B, class IX>
       GLZ_ALWAYS_INLINE static void write_members(Value&& value, Ctx&& ctx, B&& b, IX&& ix, auto&& prefix)
       {
@@ -640,7 +640,20 @@ namespace glz
             }
          }();
 
-         if (!msgpack::detail::write_map_header(ctx, count_members<Opts>() + Extra, b, ix)) [[unlikely]] {
+         // Only skip_if is decided per value here: this writer emits null and default members whatever
+         // skip_null_members and skip_default_members say.
+         size_t member_count = count_members<Opts>();
+         if constexpr (meta_has_skip_if<T>) {
+            for_each<N>([&]<size_t I>() {
+               if constexpr (!should_skip_field<Opts, I>()) {
+                  if (skipped_by_skip_if<T, I>(value, t)) {
+                     --member_count;
+                  }
+               }
+            });
+         }
+
+         if (!msgpack::detail::write_map_header(ctx, member_count + Extra, b, ix)) [[unlikely]] {
             return;
          }
          if constexpr (Extra) {
@@ -654,6 +667,10 @@ namespace glz
                return;
             }
             if constexpr (!should_skip_field<Opts, I>()) {
+               if (skipped_by_skip_if<T, I>(value, t)) {
+                  return;
+               }
+
                static constexpr sv key = reflect<T>::keys[I];
                if (!msgpack::detail::write_str_header(ctx, key.size(), b, ix)) [[unlikely]] {
                   return;

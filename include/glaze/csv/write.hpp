@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include "glaze/core/buffer_traits.hpp"
 #include "glaze/core/chrono.hpp"
 #include "glaze/core/opts.hpp"
@@ -25,6 +27,41 @@ namespace glz
                                                      std::forward<IX>(ix));
       }
    };
+
+   namespace detail
+   {
+      // Whether a CSV object writer leaves field I of T out. Only a layout keyed by headers can drop a
+      // column; a positional one (use_headers = false) keeps every member, as structs_as_arrays does.
+      template <auto Opts, class T, size_t I>
+      inline constexpr bool csv_skipped_on_write = check_use_headers(Opts) && skipped_on_write<Opts, T, I>;
+
+      // Whether a CSV object writer emits any field of T at all.
+      template <auto Opts, class T>
+      inline constexpr bool csv_writes_any = []<size_t... I>(std::index_sequence<I...>) {
+         return (!csv_skipped_on_write<Opts, T, I> || ...);
+      }(std::make_index_sequence<reflect<T>::size>{});
+
+      // The last field a CSV object writer emits, the one that takes no trailing delimiter.
+      template <auto Opts, class T>
+      inline constexpr size_t csv_last_written = []<size_t... I>(std::index_sequence<I...>) {
+         size_t last = 0;
+         ((last = csv_skipped_on_write<Opts, T, I> ? last : I), ...);
+         return last;
+      }(std::make_index_sequence<reflect<T>::size>{});
+
+      // Every row of a column-wise layout takes a value from each column, so the columns must all have the same
+      // length. `rows` holds the length of the columns checked so far.
+      inline void csv_check_column_length(is_context auto& ctx, std::optional<size_t>& rows, const size_t length)
+      {
+         if (!rows) {
+            rows = length;
+         }
+         else if (*rows != length) [[unlikely]] {
+            ctx.error = error_code::constraint_violated;
+            ctx.custom_error_message = "CSV columns have different lengths";
+         }
+      }
+   }
 
    template <glaze_value_t T>
    struct to<CSV, T>
@@ -402,8 +439,21 @@ namespace glz
             }
          }
          else {
-            // dump titles
             const auto n = value.size();
+            // Without columns there is nothing to write
+            if (n == 0) {
+               return;
+            }
+
+            std::optional<size_t> rows{};
+            for (auto& [name, data] : value) {
+               detail::csv_check_column_length(ctx, rows, data.size());
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
+            }
+
+            // dump titles
             if constexpr (check_use_headers(Opts)) {
                size_t i = 0;
                for (auto& [name, data] : value) {
@@ -431,16 +481,9 @@ namespace glz
                }
             }
 
-            size_t row = 0;
-            bool end = false;
-            while (true) {
+            for (size_t row = 0; row < *rows; ++row) {
                size_t i = 0;
                for (auto& [name, data] : value) {
-                  if (row >= data.size()) {
-                     end = true;
-                     break;
-                  }
-
                   serialize<CSV>::op<Opts>(data[row], ctx, b, ix);
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
@@ -457,10 +500,6 @@ namespace glz
                   }
                }
 
-               if (end) {
-                  break;
-               }
-
                if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                   return;
                }
@@ -468,8 +507,6 @@ namespace glz
                if constexpr (is_output_streaming<B>) {
                   flush_buffer(b, ix);
                }
-
-               ++row;
             }
          }
       }
@@ -493,8 +530,19 @@ namespace glz
             }
          }();
 
-         if constexpr (check_layout(Opts) == rowwise) {
+         // A field meta<T>::skip excludes from serialization is never visited, so its writer is
+         // never instantiated (see skipped_by_meta).
+         const auto for_each_written = [](auto&& write_field) {
             for_each<N>([&]<auto I>() {
+               if constexpr (!detail::csv_skipped_on_write<Opts, T, I>) {
+                  write_field.template operator()<I>();
+               }
+            });
+         };
+         [[maybe_unused]] static constexpr size_t last = detail::csv_last_written<Opts, T>;
+
+         if constexpr (check_layout(Opts) == rowwise) {
+            for_each_written([&]<auto I>() {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
@@ -561,9 +609,20 @@ namespace glz
             });
          }
          else {
+            std::optional<size_t> rows{};
+            for_each_written([&]<auto I>() {
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
+               detail::csv_check_column_length(ctx, rows, get_member(value, reflected_element<T, I>(t)).size());
+            });
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+
             // write titles
-            if constexpr (check_use_headers(Opts)) {
-               for_each<N>([&]<auto I>() {
+            if constexpr (check_use_headers(Opts) && detail::csv_writes_any<Opts, T>) {
+               for_each_written([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
                   }
@@ -592,7 +651,7 @@ namespace glz
                      serialize<CSV>::op<Opts>(key, ctx, b, ix);
                   }
 
-                  if constexpr (I != N - 1) {
+                  if constexpr (I != last) {
                      if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                         return;
                      }
@@ -606,11 +665,10 @@ namespace glz
                dump('\n', b, ix);
             }
 
-            size_t row = 0;
-            bool end = false;
-
-            while (true) {
-               for_each<N>([&]<auto I>() {
+            // Without columns there are no rows
+            const size_t n_rows = rows.value_or(0);
+            for (size_t row = 0; row < n_rows; ++row) {
+               for_each_written([&]<auto I>() {
                   if (bool(ctx.error)) [[unlikely]] {
                      return;
                   }
@@ -620,11 +678,6 @@ namespace glz
 
                   if constexpr (fixed_array_value_t<X>) {
                      decltype(auto) member = get_member(value, mem);
-                     if (row >= member.size()) {
-                        end = true;
-                        return;
-                     }
-
                      const auto n = member[0].size();
                      for (size_t i = 0; i < n; ++i) {
                         serialize<CSV>::op<Opts>(member[row][i], ctx, b, ix);
@@ -641,30 +694,23 @@ namespace glz
                   }
                   else {
                      decltype(auto) member = get_member(value, mem);
-                     if (row >= member.size()) {
-                        end = true;
-                        return;
-                     }
-
                      serialize<CSV>::op<Opts>(member[row], ctx, b, ix);
                      if (bool(ctx.error)) [[unlikely]] {
                         return;
                      }
+                  }
 
-                     if constexpr (I != N - 1) {
-                        if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
-                           return;
-                        }
-                        dump(csv_delimiter<Opts>(), b, ix);
+                  if constexpr (I != last) {
+                     if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
+                        return;
                      }
+                     dump(csv_delimiter<Opts>(), b, ix);
                   }
                });
 
-               if (end || bool(ctx.error)) {
-                  break;
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
                }
-
-               ++row;
 
                if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                   return;
@@ -687,16 +733,27 @@ namespace glz
       {
          static constexpr auto N = reflect<U>::size;
 
+         // A field meta<U>::skip excludes from serialization is never visited, so its writer is
+         // never instantiated (see skipped_by_meta).
+         const auto for_each_written = [](auto&& write_field) {
+            for_each<N>([&]<auto I>() {
+               if constexpr (!detail::csv_skipped_on_write<Opts, U, I>) {
+                  write_field.template operator()<I>();
+               }
+            });
+         };
+         [[maybe_unused]] static constexpr size_t last = detail::csv_last_written<Opts, U>;
+
          // Write headers (field names) if enabled
          if constexpr (check_use_headers(Opts)) {
-            for_each<N>([&]<auto I>() {
+            for_each_written([&]<auto I>() {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
                static constexpr sv key = reflect<U>::keys[I];
                serialize<CSV>::op<Opts>(key, ctx, b, ix);
 
-               if constexpr (I < N - 1) {
+               if constexpr (I != last) {
                   if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                      return;
                   }
@@ -718,7 +775,7 @@ namespace glz
             if (bool(ctx.error)) [[unlikely]] {
                return;
             }
-            for_each<N>([&]<auto I>() {
+            for_each_written([&]<auto I>() {
                if (bool(ctx.error)) [[unlikely]] {
                   return;
                }
@@ -733,7 +790,7 @@ namespace glz
 
                serialize<CSV>::op<Opts>(get_member(item, mem), ctx, b, ix);
 
-               if constexpr (I < N - 1) {
+               if constexpr (I != last) {
                   if (!ensure_space(ctx, b, ix + 1 + write_padding_bytes)) [[unlikely]] {
                      return;
                   }

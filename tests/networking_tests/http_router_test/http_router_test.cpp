@@ -789,6 +789,50 @@ struct glz::meta<ConfigService>
    static constexpr auto value = object(&T::getAllConfigs);
 };
 
+suite trailing_dot_or_space_capture_tests = [] {
+   "captures_reject_padded_dot_dot"_test = [] {
+      glz::http_router router;
+      router.get("/files/*path", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      router.get("/download/:name", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      for (const std::string target :
+           {"/files/..%20", "/files/..%20%2e", "/files/...", "/files/docs/..%20", "/files/docs%5c..%20",
+            "/files/..%20%2f", "/download/..%20", "/download/..%20%2e", "/download/docs%2f..%20"}) {
+         auto [handler, params] = router.match(glz::http_method::GET, target);
+         expect(handler == nullptr) << target;
+      }
+   };
+
+   "captures_accept_other_trailing_dots_and_spaces"_test = [] {
+      glz::http_router router;
+      router.get("/search/*query", [](const glz::request&, glz::response& res) { res.body("ok"); });
+      router.get("/company/:name", [](const glz::request&, glz::response& res) { res.body("ok"); });
+
+      for (const auto& [target, name] : {std::pair{"/company/Acme%20Inc.", "Acme Inc."},
+                                         {"/company/U.S.A.", "U.S.A."},
+                                         {"/company/Acme%20", "Acme "},
+                                         {"/company/..hidden", "..hidden"}}) {
+         auto [handler, params] = router.match(glz::http_method::GET, target);
+         expect(handler != nullptr) << target;
+         expect(params["name"] == name) << target;
+      }
+
+      auto [handler, params] = router.match(glz::http_method::GET, "/search/docs/what%20is%20this...");
+      expect(handler != nullptr);
+      expect(params["query"] == "docs/what is this...");
+   };
+
+   "match_pattern_unmatched_wildcard_terminates"_test = [] {
+      expect(!glz::match_pattern("aaaaaaaa", "*z"));
+      expect(!glz::match_pattern("aaaaaaaa", "*a*a*a*z"));
+      expect(glz::match_pattern("aaaaaaaa", "*a"));
+      expect(glz::match_pattern("aaaaaaaa", "*"));
+      expect(glz::match_pattern("a1", "*[0-9]"));
+      expect(glz::match_pattern("aa", "*a$"));
+      expect(glz::match_pattern("", "**"));
+      expect(glz::match_pattern("", "*$"));
+   };
+};
+
 suite route_replacement_tests = [] {
    "duplicate_direct_route_replaces_handler"_test = [] {
       glz::http_router router;

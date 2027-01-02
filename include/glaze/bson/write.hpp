@@ -694,40 +694,6 @@ namespace glz
             to<BSON, DT>::template op<Opts>(std::forward<T>(value), ctx, b, ix);
          }
       }
-
-      // Returns true iff the struct field at index I should be omitted from
-      // output under the given options (skip_null_members on an empty optional,
-      // skip_default_members on a default-valued field, etc.).
-      template <class T, auto Opts, size_t I, class Value, class Tie>
-      GLZ_ALWAYS_INLINE bool should_skip_field_runtime(const Value& value, [[maybe_unused]] const Tie& t,
-                                                       [[maybe_unused]] is_context auto& ctx) noexcept
-      {
-         using val_t = field_t<T, I>;
-
-         decltype(auto) member = reflected_element<T, I>(t);
-
-         if constexpr (Opts.skip_null_members && null_t<val_t>) {
-            if constexpr (always_null_t<val_t>) {
-               return true;
-            }
-            else if constexpr (nullable_value_t<val_t>) {
-               if (!get_member(value, member).has_value()) return true;
-            }
-            else {
-               if (!bool(get_member(value, member))) return true;
-            }
-         }
-         else if constexpr (Opts.skip_null_members && custom_getter_returns_nullable<val_t>()) {
-            if (custom_getter_is_null(get_member(value, member), ctx)) return true;
-         }
-         else if constexpr (Opts.skip_null_members && glaze_value_is_nullable<val_t>()) {
-            if (is_glaze_value_field_null<T, I>(value, t)) return true;
-         }
-         if constexpr (check_skip_default_members(Opts) && has_skippable_default<val_t>) {
-            if (is_default_value(get_member(value, member))) return true;
-         }
-         return false;
-      }
    } // namespace bson_detail
 
    // ==========================================================================
@@ -769,7 +735,7 @@ namespace glz
                return;
             }
             else {
-               if (bson_detail::should_skip_field_runtime<T, Opts, I>(value, t, ctx)) return;
+               if (skipped_at_runtime<Opts, T, I>(value, t, ctx)) return;
 
                decltype(auto) member = reflected_element<T, I>(t);
 

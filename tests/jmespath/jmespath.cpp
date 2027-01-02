@@ -488,6 +488,24 @@ suite tuple_slice_tests = [] {
       expect(glz::get<1>(target) == "a");
    };
 
+   "tuple slice of an array with whitespace around its elements"_test = [] {
+      // The space before a comma or the closing bracket was taken for the next element.
+      for (const std::string buffer : {"[1 , 2 , 3 ]", "[\n   1,\n   2,\n   3\n]"}) {
+         std::tuple<int, int> target{};
+         auto ec = glz::read_jmespath<"[1:]">(target, buffer);
+         expect(not ec) << glz::format_error(ec, buffer);
+         expect(target == std::tuple{2, 3});
+
+         target = {};
+         ec = glz::read_jmespath(glz::jmespath_expression{"[0:2]"}, target, buffer);
+         expect(not ec) << glz::format_error(ec, buffer);
+         expect(target == std::tuple{1, 2});
+      }
+
+      std::tuple<int, int> target{};
+      expect(glz::read_jmespath<"[0:2]">(target, std::string{"[1 2]"}) == glz::error_code::parse_error);
+   };
+
    "tuple slice start near INT32_MAX does not wrap"_test = [] {
       // start + I wrapped to a negative index for I >= 1, so the first array element was read
       // into the second tuple slot and the read reported success.
@@ -568,6 +586,7 @@ suite non_null_terminated_slice_bounds = [] {
    "nnt tuple slice stays in bounds"_test = [] {
       fuzz_slice_prefixes<std::tuple<int, int>, "[0:2]">("[1,2,3,4,5]");
       fuzz_slice_prefixes<std::tuple<int, int, int>, "[0:3]">("[1,2,3,4,5]");
+      fuzz_slice_prefixes<std::tuple<int, int>, "[1:3]">("[ 1 , 2 , 3 , 4 ]");
 
       std::vector<char> buf{};
       const std::string_view complete = "[7,8,9]";

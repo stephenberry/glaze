@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "glaze/ext/glaze_asio.hpp"
+#include "glaze/net/deadline_socket.hpp"
 #include "glaze/util/env.hpp"
 
 #ifdef GLZ_ENABLE_SSL
@@ -92,8 +93,8 @@
 namespace glz
 {
 #ifdef GLZ_ENABLE_SSL
-   // The TLS stream type used by the HTTP and WebSocket clients.
-   using ssl_socket = asio::ssl::stream<asio::ip::tcp::socket>;
+   // The TLS stream type used by the HTTP client.
+   using ssl_socket = asio::ssl::stream<detail::deadline_socket>;
 #endif
 
    // SSL error codes for detailed error reporting
@@ -174,7 +175,8 @@ namespace glz
    {
 #ifdef GLZ_ENABLE_SSL
       // Configure SNI and hostname verification for client TLS connections.
-      inline bool configure_ssl_client_hostname(ssl_socket& sock, const std::string& host)
+      template <class NextLayer>
+      bool configure_ssl_client_hostname(asio::ssl::stream<NextLayer>& sock, const std::string& host)
       {
          // RFC 6066 3: server_name carries a DNS name; an IPv4 or IPv6 literal is not permitted
          // there. The certificate is still checked against the address below.

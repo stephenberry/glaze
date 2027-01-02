@@ -132,10 +132,16 @@ namespace glz
       {
          constexpr uint8_t matrix = 0b00010'000;
          constexpr uint8_t tag = tag::extensions | matrix;
-         dump_type(tag, args...);
+         dump_type(ctx, tag, args...);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
 
          constexpr uint8_t layout = uint8_t(!T::IsRowMajor);
-         dump_type(layout, args...);
+         dump_type(ctx, layout, args...);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
 
          std::array<Eigen::Index, 2> extents{T::RowsAtCompileTime, T::ColsAtCompileTime};
          serialize<BEVE>::op<Opts>(extents, ctx, args...);
@@ -156,10 +162,16 @@ namespace glz
       {
          constexpr uint8_t matrix = 0b00010'000;
          constexpr uint8_t tag = tag::extensions | matrix;
-         dump_type(tag, args...);
+         dump_type(ctx, tag, args...);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
 
          constexpr uint8_t layout = uint8_t(!T::IsRowMajor);
-         dump_type(layout, args...);
+         dump_type(ctx, layout, args...);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
 
          std::array<Eigen::Index, 2> extents{value.rows(), value.cols()};
          serialize<BEVE>::op<Opts>(extents, ctx, args...);
@@ -346,16 +358,26 @@ namespace glz
       template <auto Opts>
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
-         dump('[', b, ix);
+         if (!detail::emit_char(ctx, '[', b, ix)) [[unlikely]] {
+            return;
+         }
          using RowColT = std::array<Eigen::Index, 2>;
          RowColT extents{value.rows(), value.cols()};
          to<JSON, RowColT>::template op<Opts>(extents, ctx, b, ix);
-         dump(',', b, ix);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         if (!detail::emit_char(ctx, ',', b, ix)) [[unlikely]] {
+            return;
+         }
 
          std::span<const typename T::Scalar> view(value.data(), value.size());
          using Value = std::remove_cvref_t<decltype(view)>;
          to<JSON, Value>::template op<Opts>(view, ctx, b, ix);
-         dump(']', b, ix);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         std::ignore = detail::emit_char(ctx, ']', b, ix);
       }
    };
 

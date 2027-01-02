@@ -6,9 +6,12 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <initializer_list>
 #include <map>
 #include <string>
+#include <tuple>
 #include <variant>
+#include <vector>
 
 #include "glaze/eetf/eetf_to_json.hpp"
 #include "glaze/eetf/read.hpp"
@@ -844,6 +847,417 @@ suite eetf_to_json_tests = [] {
       std::string round_trip{};
       expect(!glz::read_json(round_trip, json)) << json;
       expect(round_trip == payload);
+   };
+};
+
+// Untrusted input through the reader. Each case here read past the end of its buffer or
+// trusted a wire count before the fix; under ASan the test binary is the oracle for the
+// over-reads, and the error code is the check that the count is now refused.
+suite etf_untrusted_input_tests = [] {
+   "truncated_list_header_is_unexpected_end"_test = [] {
+      // version | LIST_EXT, and nothing else: the 4 byte arity is not in the buffer
+      const std::array<uint8_t, 2> buffer{131, uint8_t(ERL_LIST_EXT)};
+      std::vector<int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
+   "list_arity_beyond_buffer_is_not_allocated"_test = [] {
+      // version | LIST_EXT | arity 0x7FFFFFFF, no elements. A six byte message must not reach
+      // the allocator with a count of two billion.
+      const std::array<uint8_t, 6> buffer{131, uint8_t(ERL_LIST_EXT), 0x7F, 0xFF, 0xFF, 0xFF};
+      std::vector<int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
+   "truncated_tuple_element_is_unexpected_end"_test = [] {
+      // version | SMALL_TUPLE_EXT arity 2, no elements. Used to leave both members at their
+      // defaults and report success.
+      const std::array<uint8_t, 3> buffer{131, uint8_t(ERL_SMALL_TUPLE_EXT), 2};
+      std::tuple<int32_t, int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+   };
+
+   "map_entry_count_beyond_buffer_is_unexpected_end"_test = [] {
+      // version | MAP_EXT | arity 0xFFFFFFFF, no entries
+      const std::array<uint8_t, 6> buffer{131, uint8_t(ERL_MAP_EXT), 0xFF, 0xFF, 0xFF, 0xFF};
+      std::map<std::string, std::string> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
+   "truncated_skipped_value_is_unexpected_end"_test = [] {
+      // version | MAP_EXT arity 1 | SMALL_ATOM_UTF8_EXT 'b' (a key the struct does not have) |
+      // LIST_EXT and nothing else: skipping the unknown value runs off the end of the buffer.
+      const std::array<uint8_t, 10> buffer{131, uint8_t(ERL_MAP_EXT), 0, 0, 0, 1, uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1,
+                                           'b', uint8_t(ERL_LIST_EXT)};
+      simple value{};
+      constexpr auto opts = glz::eetf::eetf_opts{.format = glz::EETF, .error_on_unknown_keys = false};
+      const auto ec = glz::read<opts>(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+   };
+
+   "short_terms_at_the_end_of_the_buffer_are_read"_test = [] {
+      // STRING_EXT and ATOM_EXT carry a two byte length, so a term holding one byte is four bytes
+      // long, shorter than the header of a term whose length takes four.
+      std::string buffer{};
+      expect(not glz::write_term(std::string{"a"}, buffer));
+      expect(buffer.size() == 5u);
+      std::string text{};
+      auto ec = glz::read_term(text, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(text == "a") << text;
+
+      // Erlang sends a list of small integers as a string: [5]
+      const std::array<uint8_t, 5> list{131, uint8_t(ERL_STRING_EXT), 0, 1, 5};
+      std::vector<int32_t> values{};
+      ec = glz::read_term(values, list);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(values == std::vector<int32_t>{5});
+
+      for (const auto tag : {ERL_ATOM_EXT, ERL_ATOM_UTF8_EXT}) {
+         const std::array<uint8_t, 5> term{131, uint8_t(tag), 0, 1, 'a'};
+         glz::eetf::atom atom{};
+         ec = glz::read_term(atom, term);
+         expect(not ec) << glz::format_error(ec, "");
+         expect(atom == "a");
+      }
+   };
+
+   "truncated_string_length_is_unexpected_end"_test = [] {
+      const std::array<uint8_t, 3> buffer{131, uint8_t(ERL_STRING_EXT), 0};
+      std::string value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(ec.ec == glz::error_code::unexpected_end) << glz::format_error(ec, "");
+      expect(value.empty());
+   };
+
+   "skip_over_references_lands_on_next_entry"_test = [] {
+      // Two entries: an unknown key 'b' whose value is a reference term, then 'a' : 5. The skip
+      // must consume exactly the reference (2 byte count, atom, creation, 4 bytes per id), so the
+      // second key is read where it starts. Both reference forms, since their creation widths
+      // differ and the count must not be mistaken for the tag that selects the width.
+      constexpr auto opts = glz::eetf::eetf_opts{.format = glz::EETF, .error_on_unknown_keys = false};
+
+      std::vector<uint8_t> buffer{131, uint8_t(ERL_MAP_EXT), 0, 0, 0, 2}; // version, map arity 2
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'b'}); // key 'b'
+      buffer.insert(buffer.end(), {uint8_t(ERL_NEW_REFERENCE_EXT), 0, 1}); // count 1
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 4, 'n', 'o', 'd', 'e'}); // node "node"
+      buffer.insert(buffer.end(), {0}); // creation, one byte
+      buffer.insert(buffer.end(), {0, 0, 0, 7}); // id
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'a', uint8_t(ERL_SMALL_INTEGER_EXT), 5});
+      simple value{};
+      const auto ec = glz::read<opts>(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value.a == 5);
+
+      buffer.clear();
+      buffer.insert(buffer.end(), {131, uint8_t(ERL_MAP_EXT), 0, 0, 0, 2}); // version, map arity 2
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'b'}); // key 'b'
+      buffer.insert(buffer.end(), {uint8_t(ERL_NEWER_REFERENCE_EXT), 0, 2}); // count 2
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 4, 'n', 'o', 'd', 'e'}); // node "node"
+      buffer.insert(buffer.end(), {0, 0, 0, 0}); // creation, four bytes
+      buffer.insert(buffer.end(), {0, 0, 0, 1, 0, 0, 0, 2}); // two ids
+      buffer.insert(buffer.end(), {uint8_t(ERL_SMALL_ATOM_UTF8_EXT), 1, 'a', uint8_t(ERL_SMALL_INTEGER_EXT), 5});
+      simple value2{};
+      const auto ec2 = glz::read<opts>(value2, buffer);
+      expect(not ec2) << glz::format_error(ec2, "");
+      expect(value2.a == 5);
+   };
+
+   "valid_list_still_reads"_test = [] {
+      const std::array<uint8_t, 11> buffer{
+         131, // version
+         uint8_t(ERL_LIST_EXT),
+         0,
+         0,
+         0,
+         2, // arity 2
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         7, //
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         9, //
+         uint8_t(ERL_NIL_EXT), // tail
+      };
+      std::vector<int32_t> value{};
+      const auto ec = glz::read_term(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value == std::vector<int32_t>{7, 9});
+   };
+
+   "valid_skipped_value_still_skips"_test = [] {
+      const std::array<uint8_t, 16> buffer{
+         131, // version
+         uint8_t(ERL_MAP_EXT),
+         0,
+         0,
+         0,
+         2, // arity 2
+         uint8_t(ERL_SMALL_ATOM_UTF8_EXT),
+         1,
+         'b', // key 'b': not a member of `simple`
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         3, // ... skipped
+         uint8_t(ERL_SMALL_ATOM_UTF8_EXT),
+         1,
+         'a', // key 'a'
+         uint8_t(ERL_SMALL_INTEGER_EXT),
+         5, // value 5
+      };
+      simple value{};
+      constexpr auto opts = glz::eetf::eetf_opts{.format = glz::EETF, .error_on_unknown_keys = false};
+      const auto ec = glz::read<opts>(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value.a == 5);
+   };
+};
+
+// "secret" is excluded by key, "token" by value
+struct eetf_skipped
+{
+   int a = 1;
+   std::string secret = "secret";
+   std::string token = "hidden";
+   int b = 2;
+};
+
+template <>
+struct glz::meta<eetf_skipped>
+{
+   static constexpr bool skip(const std::string_view key, const meta_context& ctx)
+   {
+      return ctx.op == operation::serialize && key == "secret";
+   }
+
+   template <class T>
+   static constexpr bool skip_if(T&& value, const std::string_view key, const meta_context&)
+   {
+      if constexpr (std::same_as<std::decay_t<T>, std::string>) {
+         return key == "token" && value == "hidden";
+      }
+      else {
+         return false;
+      }
+   }
+};
+
+struct eetf_skipped_mirror
+{
+   int a = -1;
+   std::string secret = "unread";
+   std::string token = "unread";
+   int b = -1;
+};
+
+// The arity precedes the members, so it has to leave out the same ones
+suite eetf_skip_tests = [] {
+   const auto check = []<uint8_t Layout>(const std::string_view layout) {
+      const auto mirror_of = [&](const eetf_skipped& value) {
+         std::string buffer{};
+         expect(not glz::write_term<Layout>(value, buffer)) << layout;
+         eetf_skipped_mirror mirror{};
+         const auto ec = glz::read_term<Layout>(mirror, buffer);
+         expect(not ec) << layout << ": " << glz::format_error(ec, "");
+         return mirror;
+      };
+
+      const auto skipped = mirror_of({});
+      expect(skipped.a == 1) << layout;
+      expect(skipped.secret == "unread") << layout << ": a key skip excludes was written";
+      expect(skipped.token == "unread") << layout << ": a value skip_if excludes was written";
+      expect(skipped.b == 2) << layout;
+
+      const auto kept = mirror_of({.token = "shown"});
+      expect(kept.a == 1) << layout;
+      expect(kept.secret == "unread") << layout;
+      expect(kept.token == "shown") << layout;
+      expect(kept.b == 2) << layout;
+   };
+
+   "skip_and_skip_if_map_layout"_test = [&] { check.template operator()<glz::eetf::map_layout>("map"); };
+   "skip_and_skip_if_proplist_layout"_test = [&] { check.template operator()<glz::eetf::proplist_layout>("proplist"); };
+};
+
+struct eetf_pair
+{
+   int a{};
+   int b{};
+   bool operator==(const eetf_pair&) const = default;
+};
+
+struct eetf_no_members
+{};
+
+// Every list here is followed by another member, which is read from the wrong place if the list's tail
+// is left behind
+struct eetf_lists
+{
+   eetf_pair first{};
+   std::vector<double> doubles{};
+   std::map<std::string, int> map{};
+   std::map<std::string, eetf_pair> pairs{};
+   std::vector<int> empty{};
+   int last{};
+   bool operator==(const eetf_lists&) const = default;
+};
+
+suite eetf_list_tail_tests = [] {
+   const auto bytes = [](const std::initializer_list<int> values) {
+      std::string result{};
+      for (const auto value : values) {
+         result.push_back(static_cast<char>(value));
+      }
+      return result;
+   };
+
+   // Without the final ERL_NIL_EXT these are not terms: Erlang's binary_to_term rejects them
+   "proplist_ends_with_a_tail"_test = [&] {
+      const auto expected = bytes({131,
+                                   ERL_LIST_EXT,
+                                   0,
+                                   0,
+                                   0,
+                                   2, //
+                                   ERL_SMALL_TUPLE_EXT,
+                                   2,
+                                   ERL_SMALL_ATOM_UTF8_EXT,
+                                   1,
+                                   'a',
+                                   ERL_SMALL_INTEGER_EXT,
+                                   1, //
+                                   ERL_SMALL_TUPLE_EXT,
+                                   2,
+                                   ERL_SMALL_ATOM_UTF8_EXT,
+                                   1,
+                                   'b',
+                                   ERL_SMALL_INTEGER_EXT,
+                                   2, //
+                                   ERL_NIL_EXT});
+      std::string buffer{};
+      expect(not glz::write_term<proplist_layout>(eetf_pair{1, 2}, buffer));
+      expect(buffer == expected);
+
+      const std::map<glz::eetf::atom, int> map{{"a"_atom, 1}, {"b"_atom, 2}};
+      buffer.clear();
+      expect(not glz::write_term<proplist_layout>(map, buffer));
+      expect(buffer == expected);
+   };
+
+   // The header of an empty list is already the whole list
+   "empty_proplist_is_a_single_nil"_test = [&] {
+      const auto expected = bytes({131, ERL_NIL_EXT});
+      std::string buffer{};
+      expect(not glz::write_term<proplist_layout>(eetf_no_members{}, buffer));
+      expect(buffer == expected);
+
+      buffer.clear();
+      expect(not glz::write_term<proplist_layout>(std::map<std::string, int>{}, buffer));
+      expect(buffer == expected);
+
+      eetf_pair value{3, 4};
+      expect(not glz::read_term<proplist_layout>(value, buffer));
+      expect(value == eetf_pair{3, 4});
+   };
+
+   "members_after_a_list_round_trip"_test = [] {
+      const eetf_lists value{.first = {1, 2},
+                             .doubles = {1.5, 2.5},
+                             .map = {{"k", 3}, {"l", 4}},
+                             .pairs = {{"m", {5, 6}}, {"n", {7, 8}}},
+                             .empty = {},
+                             .last = 9};
+      const auto check = [&]<uint8_t Layout>() {
+         std::string buffer{};
+         expect(not glz::write_term<Layout>(value, buffer));
+         eetf_lists result{};
+         const auto ec = glz::read_term<Layout>(result, buffer);
+         expect(not ec) << glz::format_error(ec, "");
+         expect(result == value);
+
+         // Every proper prefix is missing something, the last tail included
+         for (size_t n = 0; n < buffer.size(); ++n) {
+            const std::vector<char> prefix(buffer.begin(), buffer.begin() + n);
+            eetf_lists partial{};
+            expect(bool(glz::read_term<Layout>(partial, prefix))) << n;
+         }
+      };
+      check.template operator()<map_layout>();
+      check.template operator()<proplist_layout>();
+   };
+
+   "malformed_list_tails_are_errors"_test = [&] {
+      const auto list = [&](const std::initializer_list<int> tail) {
+         return bytes({131, ERL_LIST_EXT, 0, 0, 0, 1, ERL_SMALL_INTEGER_EXT, 7}) + bytes(tail);
+      };
+      const auto proplist = [&](const std::initializer_list<int> tail) {
+         return bytes({131, ERL_LIST_EXT, 0, 0, 0, 1, ERL_SMALL_TUPLE_EXT, 2, ERL_SMALL_ATOM_UTF8_EXT, 1, 'a',
+                       ERL_SMALL_INTEGER_EXT, 7}) +
+                bytes(tail);
+      };
+      std::vector<int> values{};
+      eetf_pair pair{};
+      std::map<std::string, int> map{};
+
+      expect(not glz::read_term(values, list({ERL_NIL_EXT})));
+      expect(values == std::vector<int>{7});
+      expect(not glz::read_term<proplist_layout>(pair, proplist({ERL_NIL_EXT})));
+      expect(pair.a == 7);
+      expect(not glz::read_term<proplist_layout>(map, proplist({ERL_NIL_EXT})));
+      expect(map.at("a") == 7);
+
+      // Truncated before the tail
+      expect(glz::read_term(values, list({})) == glz::error_code::unexpected_end);
+      expect(glz::read_term<proplist_layout>(pair, proplist({})) == glz::error_code::unexpected_end);
+      expect(glz::read_term<proplist_layout>(map, proplist({})) == glz::error_code::unexpected_end);
+
+      // An improper list, [7 | 8]
+      expect(glz::read_term(values, list({ERL_SMALL_INTEGER_EXT, 8})) == glz::error_code::syntax_error);
+      expect(glz::read_term<proplist_layout>(pair, proplist({ERL_SMALL_INTEGER_EXT, 8})) ==
+             glz::error_code::syntax_error);
+      expect(glz::read_term<proplist_layout>(map, proplist({ERL_SMALL_INTEGER_EXT, 8})) ==
+             glz::error_code::syntax_error);
+   };
+
+   // Erlang writes the empty list as ERL_NIL_EXT alone, but a list header with no elements is also a
+   // term, and unlike the short form it has a tail
+   "zero_length_list_header_has_a_tail"_test = [&] {
+      const auto buffer = bytes({131,
+                                 ERL_MAP_EXT,
+                                 0,
+                                 0,
+                                 0,
+                                 2, //
+                                 ERL_SMALL_ATOM_UTF8_EXT,
+                                 5,
+                                 'e',
+                                 'm',
+                                 'p',
+                                 't',
+                                 'y', //
+                                 ERL_LIST_EXT,
+                                 0,
+                                 0,
+                                 0,
+                                 0,
+                                 ERL_NIL_EXT, //
+                                 ERL_SMALL_ATOM_UTF8_EXT,
+                                 4,
+                                 'l',
+                                 'a',
+                                 's',
+                                 't',
+                                 ERL_SMALL_INTEGER_EXT,
+                                 9});
+      eetf_lists value{.empty = {1, 2}};
+      const auto ec = glz::read_term(value, buffer);
+      expect(not ec) << glz::format_error(ec, "");
+      expect(value.empty.empty());
+      expect(value.last == 9);
    };
 };
 

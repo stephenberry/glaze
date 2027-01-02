@@ -27,5 +27,6 @@ foreach(case IN ITEMS
     )
     set_tests_properties(${target} PROPERTIES
         PASS_REGULAR_EXPRESSION "the same keys holding the same types"
-        RESOURCE_LOCK glz_build_tree)
+        RESOURCE_LOCK glz_build_tree
+        LABELS compile_rejection)
 endforeach()

@@ -396,7 +396,12 @@ namespace glz
             ++it;
             const auto end = value.end();
             for (; it != end; ++it) {
-               dump('\n', b, ix);
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
+               if (!detail::emit_char(ctx, '\n', b, ix)) [[unlikely]] {
+                  return;
+               }
                // A record boundary is the one point where no value is half-written, so it is
                // where a streaming buffer can release what it has. Without this the window
                // grows with the document, even though every record is independent.
@@ -427,6 +432,9 @@ namespace glz
 
          using V = std::decay_t<T>;
          for_each<N>([&]<auto I>() {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
             if constexpr (glaze_array_t<V>) {
                serialize<JSON>::op<Opts>(get_member(value, glz::get<I>(meta_v<T>)), ctx, b, ix);
             }
@@ -435,7 +443,12 @@ namespace glz
             }
             constexpr bool needs_new_line = I < N - 1;
             if constexpr (needs_new_line) {
-               dump('\n', b, ix);
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
+               if (!detail::emit_char(ctx, '\n', b, ix)) [[unlikely]] {
+                  return;
+               }
                if constexpr (is_output_streaming<B>) {
                   flush_buffer(b, ix);
                }
@@ -462,6 +475,9 @@ namespace glz
 
          using V = std::decay_t<T>;
          for_each<N>([&]<auto I>() {
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
             if constexpr (glaze_array_t<V>) {
                serialize<JSON>::op<Opts>(value.*std::get<I>(meta_v<V>), ctx, b, ix);
             }
@@ -470,7 +486,12 @@ namespace glz
             }
             constexpr bool needs_new_line = I < N - 1;
             if constexpr (needs_new_line) {
-               dump('\n', b, ix);
+               if (bool(ctx.error)) [[unlikely]] {
+                  return;
+               }
+               if (!detail::emit_char(ctx, '\n', b, ix)) [[unlikely]] {
+                  return;
+               }
                if constexpr (is_output_streaming<B>) {
                   flush_buffer(b, ix);
                }

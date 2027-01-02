@@ -749,6 +749,11 @@ namespace glz
    inline constexpr bool toml_may_hold_null_v =
       !is_specialization_v<V, custom_t> && (is_variant<V> || (glaze_value_t<V> && !custom_write<V>));
 
+   // A range of pairs (or a C array of them), which the concatenate option writes as the table a map would be
+   template <class T>
+   concept toml_pair_range =
+      (writable_array_t<T> && pair_t<range_value_t<T>>) || (std::is_array_v<T> && pair_t<std::remove_extent_t<T>>);
+
    // Dispatches a value to the appropriate writer for use inside an inline context
    // (the value of a key in an inline table, or an element of an inline array).
    // Inside such a context the value must be inline TOML: no multi-line `key = value`
@@ -840,6 +845,10 @@ namespace glz
          using val_t = field_t<Type, I>;
 
          if constexpr (!skipped_on_write<Options, Type, I>) {
+            if (skipped_by_skip_if<Type, I>(value, t)) {
+               return;
+            }
+
             // Check if nullable and null
             if constexpr (null_t<val_t>) {
                if constexpr (always_null_t<val_t>) {
@@ -1015,7 +1024,7 @@ namespace glz
       else if constexpr (is_variant<val_t>) {
          std::visit([&](auto&& alt) { write_inline_value<Options>(alt, ctx, b, ix); }, val);
       }
-      else if constexpr (writable_map_t<val_t>) {
+      else if constexpr (writable_map_t<val_t> || (toml_pair_range<val_t> && check_concatenate(Options))) {
          write_inline_map<Options>(std::forward<V>(val), ctx, b, ix);
       }
       else if constexpr (glaze_object_t<val_t> || reflectable<val_t>) {
@@ -1376,6 +1385,10 @@ namespace glz
          using val_t = field_t<T, I>;
 
          if constexpr (!skipped_on_write<Options, T, I>) {
+            if (skipped_by_skip_if<T, I>(value, t)) {
+               return;
+            }
+
             // Skip null fields
             if (is_null_field.template operator()<I>()) {
                return;
@@ -1428,6 +1441,10 @@ namespace glz
          using val_t = field_t<T, I>;
 
          if constexpr (!skipped_on_write<Options, T, I>) {
+            if (skipped_by_skip_if<T, I>(value, t)) {
+               return;
+            }
+
             // Skip null fields
             if (is_null_field.template operator()<I>()) {
                return;
@@ -1451,7 +1468,7 @@ namespace glz
       requires(writable_array_t<T> || writable_map_t<T>)
    struct to<TOML, T>
    {
-      static constexpr bool map_like_array = writable_array_t<T> && pair_t<range_value_t<T>>;
+      static constexpr bool map_like_array = toml_pair_range<T>;
 
       // Array elements always sit inside `[ ... ]`, which only admits inline TOML.
       // Routing through write_inline_value forces nested structs, maps, arrays, and

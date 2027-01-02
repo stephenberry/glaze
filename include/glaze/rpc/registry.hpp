@@ -137,6 +137,23 @@ namespace glz
       bool validate_trailing_whitespace = true;
    };
 
+   namespace detail
+   {
+      // A member the registry calls rather than reads and writes
+      template <class V>
+      concept registry_callable = std::is_invocable_v<V> || is_invocable_concrete<V> || is_function_ptr_invocable<V> ||
+                                  std::is_member_function_pointer_v<V>;
+
+      // Whether the member at index I of T gets no endpoint of its own because meta<T>::skip keeps it out
+      // of the object's output or input. Its path would read or write the value directly and bypass the
+      // skip, while the object's endpoint serves it under the skip rules. A skip says how a value is
+      // serialized, so it does not withdraw a function: calling one is not a way around it.
+      template <class T, size_t I>
+      inline constexpr bool hidden_from_registry =
+         !registry_callable<field_t<T, I>> &&
+         (skipped_by_meta<T, I, operation::serialize> || skipped_by_meta<T, I, operation::parse>);
+   }
+
    // This registry does not support adding methods from RPC calls or adding methods once RPC calls can be made.
    template <auto Opts = opts{}, uint32_t Proto = REPE>
    struct registry
@@ -188,7 +205,7 @@ namespace glz
 
          using impl = registry_impl<read_opts, Proto>;
 
-         for_each<N>([&]<auto I>() {
+         const auto register_member = [&]<auto I>() {
             decltype(auto) func = [&]() -> decltype(auto) {
                if constexpr (reflectable<T>) {
                   return get_member(value, get<I>(t));
@@ -295,6 +312,14 @@ namespace glz
                   // We can't remove const here, because const fields need to be able to be written
                   impl::template register_variable_endpoint<std::remove_reference_t<Func>>(full_key, func, *this);
                }
+            }
+         };
+
+         // A hidden member is never visited, rather than returned from early, so that its endpoint is not
+         // instantiated: its type may be one that cannot be serialized (see skipped_by_meta).
+         for_each<N>([&]<auto I>() {
+            if constexpr (!hidden_from_registry<T, I>) {
+               register_member.template operator()<I>();
             }
          });
       }

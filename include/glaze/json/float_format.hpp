@@ -55,7 +55,9 @@ namespace glz
          }
 
          if constexpr (check_quoted_num(Opts)) {
-            dump('"', b, ix);
+            if (!detail::emit_char(ctx, '"', b, ix)) [[unlikely]] {
+               return;
+            }
          }
 
 #if GLZ_USE_STD_FORMAT_FLOAT
@@ -117,7 +119,7 @@ namespace glz
 #endif
 
          if constexpr (check_quoted_num(Opts)) {
-            dump('"', b, ix);
+            std::ignore = detail::emit_char(ctx, '"', b, ix);
          }
       }
    };

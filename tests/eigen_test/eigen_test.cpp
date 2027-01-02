@@ -10,6 +10,8 @@
 #include <iostream>
 #include <iterator>
 #include <random>
+#include <span>
+#include <string>
 
 #include "glaze/beve/beve_to_json.hpp"
 #include "glaze/cbor/read.hpp"
@@ -743,6 +745,26 @@ int main()
       bounded_t ok_beve;
       expect(not glz::read_beve(ok_beve, fits_beve));
       expect(ok_beve == fits);
+   };
+
+   "matrices stop at the end of a fixed-size buffer"_test = [] {
+      const auto check = [](auto&& write) {
+         bool fits = false;
+         for (size_t capacity = 0; capacity <= 512; ++capacity) {
+            std::string storage(capacity + 64, '\x7f');
+            std::span<char> buffer(storage.data(), capacity);
+            const auto result = write(buffer);
+            expect(result.count <= capacity) << capacity;
+            expect(storage.find_first_not_of('\x7f', capacity) == std::string::npos) << capacity;
+            fits = not result;
+         }
+         expect(fits) << "512 bytes are enough for each of these";
+      };
+      const Eigen::MatrixXd dynamic = Eigen::MatrixXd::Identity(3, 3);
+      const Eigen::Matrix3d fixed = Eigen::Matrix3d::Identity();
+      check([&](auto& buffer) { return glz::write_json(dynamic, buffer); });
+      check([&](auto& buffer) { return glz::write_beve(dynamic, buffer); });
+      check([&](auto& buffer) { return glz::write_beve(fixed, buffer); });
    };
 
    // Two negative extents multiply back to a positive size(), so a negative header would

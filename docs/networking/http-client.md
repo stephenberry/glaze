@@ -34,6 +34,7 @@ int main() {
 
 - **Connection Pooling**: Automatically reuses connections for better performance, with stale-connection detection (timestamp eviction + active TCP peek)
 - **Redirect Following**: Opt-in automatic following of 3xx responses, with RFC 9110 method rewriting and cross-origin credential stripping
+- **Request Timeout**: Opt-in limit on the whole of a synchronous or asynchronous request, from name lookup to the last byte of the body
 - **Transparent Retry**: Idempotent requests (GET, HEAD, OPTIONS, PUT, DELETE, TRACE) are retried once on connection-level failures when the server has not yet started responding. POST and PATCH are never auto-retried.
 - **Chunked Transfer-Encoding**: Transparent decoding of chunked responses across synchronous, asynchronous, and streaming paths
 - **Asynchronous Operations**: Non-blocking requests with futures or completion handlers
@@ -365,7 +366,7 @@ struct stream_request_params_v2 {
 -   `url`: The URL to request.
 -   `timeout`: How long to wait for the response headers (default is 30s). If it runs out first, `on_error` receives `std::errc::timed_out` and `on_disconnect` follows.
 -   `strategy`: Can be `bulk_transfer` (default, larger chunks, better throughput) or `immediate_delivery` (smaller chunks, lower latency)
--   `max_buffer_size`: Larger buffer can decrease dropouts and increase throughput at cost of memory usage. (default is 1 MiB)
+-   `max_buffer_size`: Larger buffer can decrease dropouts and increase throughput at cost of memory usage. (default is 1 MiB) A chunk of a chunked response that does not fit is delivered over several `on_data` calls.
 -   `body`: The HTTP Body to send.
 -   `headers`: The HTTP headers to send.
 -   `on_data`: A callback that's called when data is received.
@@ -532,6 +533,31 @@ Two errors are specific to this path:
 A space in the target is percent-encoded rather than rejected, matching browsers and curl.
 
 Both are returned in place of the response, so the last 3xx of an over-long chain is not handed back. Set `max_redirects(0)` and follow the chain yourself if you need to see each hop.
+
+## Request Timeout
+
+By default a request waits for as long as the server keeps it waiting. Set `request_timeout` to bound every synchronous and asynchronous request the client makes:
+
+```cpp
+glz::http_client client;
+client.request_timeout(std::chrono::seconds(10));
+
+auto response = client.get("https://api.example.com/data");
+if (!response && response.error() == std::errc::timed_out) {
+    // No complete response within 10 seconds
+}
+```
+
+The limit covers the whole request, from the call to the last byte of the body: name lookup, connecting, the TLS handshake, the [transparent retry](#transparent-retry) and any [redirects](#following-redirects) followed. Leave room for the slowest response you expect, because a body that is still arriving when the limit runs out is cut off too.
+
+A request that times out returns `std::errc::timed_out` and is not retried, and its connection is closed rather than returned to the pool. The server may still have received the request and acted on it.
+
+- **Default.** `0`, which means no limit. Like the other client settings, change it only while no request is in flight.
+- **Different limits.** The setting belongs to the client, so use a client for each limit you need.
+- **External executors.** Synchronous requests keep to the limit whether or not anyone is running the executor. Asynchronous ones need it to be running, as they do to make any progress.
+- **Streaming requests.** `stream_request_v2` has a `timeout` parameter of its own, which covers the wait for the response headers.
+
+A name lookup cannot be interrupted. The request still returns on time, and the lookup finishes by itself in the background. Destroying a client that created its own worker threads waits for an asynchronous lookup still in progress.
 
 ## Response Structure
 
@@ -747,7 +773,7 @@ For streaming requests (`stream_request_v2`), chunked data is delivered incremen
 1. **Idle timeout.** Entries returned to the pool more than `pool_idle_timeout` ago are evicted before reuse. The default is 4 seconds, chosen to be just under uvicorn's default 5s `--timeout-keep-alive`. Tune to slightly less than your server's keep-alive idle timeout if it differs.
 2. **Active liveness check.** For plain TCP sockets, a non-blocking `MSG_PEEK` checks whether the peer has already sent FIN or RST. SSL sockets skip the active peek (it would only see ciphertext) and rely on timestamp eviction plus the transparent-retry path.
 
-A connection goes back to the pool only after a complete response that leaves it open, so never after `Connection: close`, an HTTP/1.0 response without `Connection: keep-alive` (RFC 9112 9.3), or `101 Switching Protocols`. Interim (`1xx`) responses ahead of the final one are discarded on every path (RFC 9110 15.2); a reply that sends more than 16 fails with `std::errc::protocol_error`.
+A connection goes back to the pool only after a complete response that leaves it open, so never after `Connection: close`, an HTTP/1.0 response without `Connection: keep-alive` (RFC 9112 9.3), `101 Switching Protocols`, or a response that arrived with more bytes than it framed. Interim (`1xx`) responses ahead of the final one are discarded on every path (RFC 9110 15.2); a reply that sends more than 16 fails with `std::errc::protocol_error`.
 
 ```cpp
 glz::http_client client;

@@ -1560,7 +1560,7 @@ namespace glz
             return;
          }
          if (!view.data()) {
-            dump<false>("null", b, ix);
+            std::ignore = detail::emit_literal<"null">(ctx, b, ix);
             return;
          }
 
