@@ -1823,6 +1823,11 @@ suite msgpack_allocation_limits_tests = [] {
    };
 };
 
+struct msgpack_separate_pairs_opts : glz::opts
+{
+   bool concatenate = false;
+};
+
 int main()
 {
    using namespace local_aggregates;
@@ -2685,19 +2690,104 @@ int main()
    // Bounded buffer overflow tests for MessagePack
    {
       "msgpack pair is a map with one entry"_test = [] {
-         const std::vector<std::pair<std::string, int>> original{{"a", 1}, {"b", 2}};
+         const std::pair<std::string, int> original{"a", 1};
          std::string buffer{};
          expect(!glz::write_msgpack(original, buffer));
-         // fixarray of 2, then two fixmaps of 1
-         expect(buffer == std::string("\x92\x81\xa1" "a" "\x01\x81\xa1" "b" "\x02"));
+         expect(buffer == std::string_view("\x81\xa1"
+                                           "a"
+                                           "\x01"));
 
-         std::vector<std::pair<std::string, int>> decoded{};
+         std::pair<std::string, int> decoded{};
          expect(!glz::read_msgpack(decoded, buffer));
          expect(decoded == original);
 
-         std::pair<std::string, int> one{};
-         const std::string two_entries{"\x82\xa1" "a" "\x01\xa1" "b" "\x02"};
-         expect(glz::read_msgpack(one, two_entries).ec == glz::error_code::syntax_error);
+         const std::string two_entries{
+            "\x82\xa1"
+            "a"
+            "\x01\xa1"
+            "b"
+            "\x02"};
+         expect(glz::read_msgpack(decoded, two_entries).ec == glz::error_code::syntax_error);
+      };
+
+      // As in JSON, where it is {"b":1,"a":2,"b":3}
+      "msgpack range of pairs is one map"_test = [] {
+         const std::vector<std::pair<std::string, int>> original{{"b", 1}, {"a", 2}, {"b", 3}};
+         const std::string_view expected{
+            "\x83\xa1"
+            "b"
+            "\x01\xa1"
+            "a"
+            "\x02\xa1"
+            "b"
+            "\x03"};
+         std::string buffer{};
+         expect(!glz::write_msgpack(original, buffer));
+         expect(buffer == expected);
+
+         // The order and the repeated key are kept, and what was there before is not
+         std::vector<std::pair<std::string, int>> decoded{{"old", 9}};
+         expect(!glz::read_msgpack(decoded, buffer));
+         expect(decoded == original);
+
+         std::array<std::pair<std::string, int>, 4> larger{};
+         larger[3] = {"old", 9};
+         expect(!glz::read_msgpack(larger, buffer));
+         expect(larger[2] == original[2]);
+         expect(larger[3] == std::pair<std::string, int>{});
+
+         std::array<std::pair<std::string, int>, 2> smaller{};
+         expect(glz::read_msgpack(smaller, buffer).ec == glz::error_code::exceeded_static_array_size);
+
+         std::set<std::pair<std::string, int>> sorted{};
+         expect(!glz::read_msgpack(sorted, buffer));
+         expect(sorted.size() == 3u);
+
+         decoded = {{"old", 9}};
+         expect(!glz::read_msgpack(decoded, std::string{"\x80"}));
+         expect(decoded.empty());
+      };
+
+      "msgpack range of pairs is an array of maps without concatenate"_test = [] {
+         constexpr msgpack_separate_pairs_opts opts{{.format = glz::MSGPACK}};
+         const std::vector<std::pair<std::string, int>> original{{"a", 1}, {"b", 2}};
+         std::string buffer{};
+         expect(!glz::write<opts>(original, buffer));
+         expect(buffer == std::string_view("\x92\x81\xa1"
+                                           "a"
+                                           "\x01\x81\xa1"
+                                           "b"
+                                           "\x02"));
+
+         std::vector<std::pair<std::string, int>> decoded{};
+         expect(!glz::read<opts>(decoded, buffer));
+         expect(decoded == original);
+      };
+
+      "msgpack pairs with null values are skipped like null members"_test = [] {
+         using entry = std::pair<std::string, std::optional<int>>;
+         const std::vector<entry> original{{"a", 1}, {"b", std::nullopt}};
+         std::string buffer{};
+         expect(!glz::write_msgpack(original, buffer));
+         expect(buffer == std::string_view("\x81\xa1"
+                                           "a"
+                                           "\x01"));
+         expect(!glz::write_msgpack(original[1], buffer));
+         expect(buffer == std::string_view("\x80"));
+         entry decoded{"unchanged", 7};
+         expect(!glz::read_msgpack(decoded, buffer));
+         expect(decoded == entry{"unchanged", 7});
+
+         constexpr glz::opts keep_nulls{.format = glz::MSGPACK, .skip_null_members = false};
+         expect(!glz::write<keep_nulls>(original, buffer));
+         expect(buffer == std::string_view("\x82\xa1"
+                                           "a"
+                                           "\x01\xa1"
+                                           "b"
+                                           "\xc0"));
+         std::vector<entry> all{};
+         expect(!glz::read_msgpack(all, buffer));
+         expect(all == original);
       };
 
       "msgpack write to std::array with sufficient space succeeds"_test = [] {
