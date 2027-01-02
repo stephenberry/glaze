@@ -2,12 +2,75 @@
 // For the license information refer to glaze.hpp
 
 #include <ut/ut.hpp>
+#include <memory>
 #include <variant>
 
 #include "glaze/core/convert_struct.hpp"
 #include "glaze/glaze.hpp"
 
 using namespace ut;
+
+namespace pointer_probe_regression
+{
+
+   struct with_pointer
+   {
+      int id{};
+      const char* name{};
+   };
+
+   static_assert(glz::detail::count_members<with_pointer> == 2);
+
+   struct with_nullptr
+   {
+      std::nullptr_t nothing{};
+   };
+
+   static_assert(glz::detail::count_members<with_nullptr> == 1);
+
+   struct with_union
+   {
+      int tag{};
+      union {
+         int i;
+         double d;
+      };
+   };
+
+   static_assert(glz::detail::count_members<with_union> == 2);
+
+   struct mixed_fields
+   {
+      const char* first{};
+      std::string_view view{};
+      std::nullptr_t nothing{};
+      std::unique_ptr<int> owned{};
+      const char* const last{};
+   };
+
+   static_assert(glz::detail::count_members<mixed_fields> == 5);
+
+   suite pointer_probe_tests = [] {
+      "writes_all_fields_when_c_string_is_first"_test = [] {
+         struct record
+         {
+            const char* name{};
+            int id{};
+         };
+         expect(glz::write_json(record{"Ada", 7}).value() == R"({"name":"Ada","id":7})");
+      };
+
+      "round_trips_nullptr_member_as_json_null"_test = [] {
+         const with_nullptr source{};
+         constexpr auto opts = glz::opts{.skip_null_members = false};
+         const auto json = glz::write<opts>(source).value();
+         expect(json == R"({"nothing":null})");
+         with_nullptr restored{};
+         expect(!glz::read_json(restored, json));
+         expect(glz::write<opts>(restored).value() == json);
+      };
+   };
+}
 
 struct test_type
 {
