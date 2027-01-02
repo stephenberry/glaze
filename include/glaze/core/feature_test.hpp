@@ -18,10 +18,20 @@
 // Can be enabled via:
 // 1. CMake option: glaze_ENABLE_REFLECTION26
 // 2. Compiler define: -DGLZ_REFLECTION26=1
-// 3. Automatic detection via __cpp_lib_reflection or __cpp_impl_reflection
+// 3. Automatic detection via __cpp_lib_reflection / __cpp_impl_reflection, or
+//    Bloomberg clang-p2996 (__has_feature(reflection) && __has_feature(expansion_statements))
 #ifndef GLZ_REFLECTION26
 #if defined(__cpp_lib_reflection) || defined(__cpp_impl_reflection)
 #define GLZ_REFLECTION26 1
+#elif defined(__clang__) && __cplusplus > 202302L && defined(__has_feature) && __has_include(<meta>)
+// Bloomberg clang-p2996 defines neither feature-test macro, and Glaze's P2996 backend
+// also relies on `template for` (-fexpansion-statements) and <meta>. The compiler accepts its
+// reflection flags before C++26 too, but its <meta> does not compile there.
+#if __has_feature(reflection) && __has_feature(expansion_statements)
+#define GLZ_REFLECTION26 1
+#else
+#define GLZ_REFLECTION26 0
+#endif
 #else
 #define GLZ_REFLECTION26 0
 #endif
