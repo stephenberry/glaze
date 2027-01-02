@@ -47,7 +47,7 @@ On 32-bit systems, BEVE length headers using 8-byte encoding (for values > 2^30)
 
 ### User-Configurable Allocation Limits
 
-For applications that need stricter control over memory allocation, Glaze provides compile-time options to limit the maximum size of strings and arrays during parsing.
+For applications that need stricter control over memory allocation, Glaze provides compile-time options to limit the maximum size of strings (`max_string_length`), arrays (`max_array_size`), and maps (`max_map_size`) during parsing. They apply to BEVE, CBOR, MessagePack, and JSONB.
 
 #### Global Limits via Custom Options
 

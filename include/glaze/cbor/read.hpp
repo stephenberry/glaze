@@ -1717,6 +1717,7 @@ namespace glz
 
          if (additional_info == info::indefinite) {
             // Indefinite-length map
+            size_t count = 0;
             while (true) {
                if (it >= end) [[unlikely]] {
                   ctx.error = error_code::unexpected_end;
@@ -1729,6 +1730,12 @@ namespace glz
                if (peek == initial_byte(major::simple, simple::break_code)) {
                   ++it;
                   break;
+               }
+
+               // A break code rather than a count ends this map, so the caller's entry limit is
+               // enforced as the map grows instead of up front.
+               if (exceeds_max_map_size<Opts>(ctx, ++count)) [[unlikely]] {
+                  return;
                }
 
                Key key{};

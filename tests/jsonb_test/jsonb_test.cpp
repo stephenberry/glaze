@@ -3284,4 +3284,99 @@ suite view_key_escape_guard = [] {
    };
 };
 
+struct jsonb_limited_opts : glz::opts
+{
+   uint32_t format = glz::JSONB;
+   size_t max_string_length = 8;
+   size_t max_array_size = 4;
+   size_t max_map_size = 2;
+};
+
+struct jsonb_limited_context : glz::context
+{
+   size_t max_string_length = 8;
+   size_t max_array_size = 4;
+   size_t max_map_size = 2;
+};
+
+suite jsonb_allocation_limits_tests = [] {
+   // Reads `buffer` under the compile-time limits and under the runtime ones, which must agree.
+   auto read_limited = [](auto& out, const std::string& buffer) {
+      const auto ec = glz::read<jsonb_limited_opts{}>(out, buffer);
+      jsonb_limited_context ctx{};
+      const auto runtime_ec = glz::read<glz::opts{.format = glz::JSONB}>(out, buffer, ctx);
+      expect(ec.ec == runtime_ec.ec);
+      return ec.ec;
+   };
+
+   "jsonb max_string_length rejects oversized strings"_test = [&] {
+      std::string buffer{};
+      expect(not glz::write_jsonb(std::string(9, 'x'), buffer));
+      std::string out{};
+      expect(read_limited(out, buffer) == glz::error_code::invalid_length);
+
+      expect(not glz::write_jsonb(std::string(8, 'x'), buffer));
+      expect(read_limited(out, buffer) == glz::error_code::none);
+      expect(out == std::string(8, 'x'));
+   };
+
+   "jsonb max_array_size rejects oversized arrays"_test = [&] {
+      std::string buffer{};
+      expect(not glz::write_jsonb(std::vector<int>{1, 2, 3, 4, 5}, buffer));
+
+      std::vector<int> vec{};
+      expect(read_limited(vec, buffer) == glz::error_code::invalid_length);
+      expect(vec.size() == 4) << "reading stops at the limit";
+      std::deque<int> deq{};
+      expect(read_limited(deq, buffer) == glz::error_code::invalid_length);
+      std::array<int, 8> arr{};
+      expect(read_limited(arr, buffer) == glz::error_code::invalid_length);
+      glz::generic generic{};
+      expect(read_limited(generic, buffer) == glz::error_code::invalid_length);
+
+      expect(not glz::read_jsonb(vec, buffer));
+      expect(vec.size() == 5);
+
+      expect(not glz::write_jsonb(std::vector<int>{1, 2, 3, 4}, buffer));
+      expect(read_limited(vec, buffer) == glz::error_code::none);
+      expect(vec == std::vector<int>{1, 2, 3, 4});
+      expect(read_limited(arr, buffer) == glz::error_code::none);
+   };
+
+   "jsonb max_map_size rejects oversized maps"_test = [&] {
+      std::string buffer{};
+      expect(not glz::write_jsonb(std::map<std::string, int>{{"a", 1}, {"b", 2}, {"c", 3}}, buffer));
+
+      std::map<std::string, int> ordered{};
+      expect(read_limited(ordered, buffer) == glz::error_code::invalid_length);
+      std::unordered_map<std::string, int> unordered{};
+      expect(read_limited(unordered, buffer) == glz::error_code::invalid_length);
+      glz::generic generic{};
+      expect(read_limited(generic, buffer) == glz::error_code::invalid_length);
+
+      expect(not glz::write_jsonb(std::map<std::string, int>{{"a", 1}, {"b", 2}}, buffer));
+      expect(read_limited(ordered, buffer) == glz::error_code::none);
+      expect(ordered == std::map<std::string, int>{{"a", 1}, {"b", 2}});
+   };
+
+   "jsonb max_string_length applies to map keys"_test = [&] {
+      std::string buffer{};
+      expect(not glz::write_jsonb(std::map<std::string, int>{{"123456789", 1}}, buffer));
+      std::map<std::string, int> out{};
+      expect(read_limited(out, buffer) == glz::error_code::invalid_length);
+      expect(out.empty());
+
+      expect(not glz::write_jsonb(std::map<std::string, int>{{"12345678", 1}}, buffer));
+      expect(read_limited(out, buffer) == glz::error_code::none);
+      expect(out.size() == 1);
+   };
+
+   "jsonb limits apply to nested containers"_test = [&] {
+      std::string buffer{};
+      expect(not glz::write_jsonb(std::map<std::string, std::vector<int>>{{"a", {1, 2, 3, 4, 5}}}, buffer));
+      std::map<std::string, std::vector<int>> out{};
+      expect(read_limited(out, buffer) == glz::error_code::invalid_length);
+   };
+};
+
 int main() { return 0; }

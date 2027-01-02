@@ -252,14 +252,21 @@ namespace glz
    // Maximum length for string allocations when reading. 0 means no limit (default).
    // When set, strings exceeding this length will fail with error_code::invalid_length.
    // Useful for preventing memory exhaustion attacks from malicious input.
-   // Currently applies to BEVE format.
+   // Applies to the BEVE, CBOR, MSGPACK, and JSONB formats.
 
    // ---
    // size_t max_array_size = 0;
    // Maximum size for array/vector allocations when reading. 0 means no limit (default).
    // When set, arrays exceeding this size will fail with error_code::invalid_length.
    // Useful for preventing memory exhaustion attacks from malicious input.
-   // Currently applies to BEVE format.
+   // Applies to the BEVE, CBOR, MSGPACK, and JSONB formats.
+
+   // ---
+   // size_t max_map_size = 0;
+   // Maximum number of entries in a map when reading. 0 means no limit (default).
+   // When set, maps exceeding this size will fail with error_code::invalid_length.
+   // Useful for preventing memory exhaustion attacks from malicious input.
+   // Applies to the BEVE, CBOR, MSGPACK, and JSONB formats.
 
    // ---
    // bool allocate_raw_pointers = false;
@@ -846,6 +853,62 @@ namespace glz
       else {
          return 0; // 0 means no limit
       }
+   }
+
+   // User-configured allocation limits (docs/security.md): the compile-time max_string_length,
+   // max_array_size and max_map_size options and their runtime glz::context counterparts.
+   template <auto Opts>
+   GLZ_ALWAYS_INLINE bool exceeds_max_string_length(is_context auto& ctx, size_t n) noexcept
+   {
+      if constexpr (check_max_string_length(Opts) > 0) {
+         if (n > check_max_string_length(Opts)) [[unlikely]] {
+            ctx.error = error_code::invalid_length;
+            return true;
+         }
+      }
+      if constexpr (has_runtime_max_string_length<std::decay_t<decltype(ctx)>>) {
+         if (ctx.max_string_length > 0 && n > ctx.max_string_length) [[unlikely]] {
+            ctx.error = error_code::invalid_length;
+            return true;
+         }
+      }
+      return false;
+   }
+
+   template <auto Opts>
+   GLZ_ALWAYS_INLINE bool exceeds_max_array_size(is_context auto& ctx, size_t n) noexcept
+   {
+      if constexpr (check_max_array_size(Opts) > 0) {
+         if (n > check_max_array_size(Opts)) [[unlikely]] {
+            ctx.error = error_code::invalid_length;
+            return true;
+         }
+      }
+      if constexpr (has_runtime_max_array_size<std::decay_t<decltype(ctx)>>) {
+         if (ctx.max_array_size > 0 && n > ctx.max_array_size) [[unlikely]] {
+            ctx.error = error_code::invalid_length;
+            return true;
+         }
+      }
+      return false;
+   }
+
+   template <auto Opts>
+   GLZ_ALWAYS_INLINE bool exceeds_max_map_size(is_context auto& ctx, size_t n) noexcept
+   {
+      if constexpr (check_max_map_size(Opts) > 0) {
+         if (n > check_max_map_size(Opts)) [[unlikely]] {
+            ctx.error = error_code::invalid_length;
+            return true;
+         }
+      }
+      if constexpr (has_runtime_max_map_size<std::decay_t<decltype(ctx)>>) {
+         if (ctx.max_map_size > 0 && n > ctx.max_map_size) [[unlikely]] {
+            ctx.error = error_code::invalid_length;
+            return true;
+         }
+      }
+      return false;
    }
 
    consteval bool check_allocate_raw_pointers(auto&& Opts)
