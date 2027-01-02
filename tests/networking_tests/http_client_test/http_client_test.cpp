@@ -1611,115 +1611,20 @@ suite glz_http_client_tests = [] {
    };
 };
 
-// Raw TCP server that sends HTTP responses without Content-Length or chunked encoding
-// (EOF-delimited body, per RFC 7230 §3.3.3)
-class eof_delimited_server
+// Answers the request on each connection with `reply`, which may be empty, then closes the connection
+// or resets it. It goes on accepting until stop(), because one request may take two connections: the
+// client retries an idempotent request whose connection fails before any of the response is read. A
+// listener nobody accepts from still completes the retry's connect, and a blocking request then waits on
+// it for ever. On Windows a reset can fail even a request that was answered, as it discards whatever the
+// client has not read yet.
+class canned_reply_server
 {
   public:
-   eof_delimited_server() = default;
-   ~eof_delimited_server() { stop(); }
+   enum class ending { close, reset };
 
-   bool start(const std::string& response_body)
-   {
-      try {
-         acceptor_ = std::make_unique<asio::ip::tcp::acceptor>(
-            io_, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
-         port_ = acceptor_->local_endpoint().port();
-
-         server_thread_ = std::thread([this, response_body]() {
-            try {
-               asio::ip::tcp::socket socket(io_);
-               acceptor_->accept(socket);
-
-               // Read the request (drain it)
-               asio::streambuf request_buf;
-               asio::read_until(socket, request_buf, "\r\n\r\n");
-
-               // Send response with Connection: close but no Content-Length or Transfer-Encoding
-               std::string http_response =
-                  "HTTP/1.1 200 OK\r\n"
-                  "Content-Type: application/json\r\n"
-                  "Connection: close\r\n"
-                  "\r\n" +
-                  response_body;
-
-               asio::write(socket, asio::buffer(http_response));
-               socket.shutdown(asio::ip::tcp::socket::shutdown_both);
-               socket.close();
-            }
-            catch (...) {
-            }
-         });
-
-         return true;
-      }
-      catch (...) {
-         return false;
-      }
-   }
-
-   bool start_with_reset()
-   {
-      try {
-         acceptor_ = std::make_unique<asio::ip::tcp::acceptor>(
-            io_, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
-         port_ = acceptor_->local_endpoint().port();
-
-         server_thread_ = std::thread([this]() {
-            try {
-               asio::ip::tcp::socket socket(io_);
-               acceptor_->accept(socket);
-
-               asio::streambuf request_buf;
-               asio::read_until(socket, request_buf, "\r\n\r\n");
-
-               // Send headers and partial body, then reset the connection
-               std::string http_response =
-                  "HTTP/1.1 200 OK\r\n"
-                  "Content-Type: application/json\r\n"
-                  "Connection: close\r\n"
-                  "\r\n"
-                  "partial";
-
-               asio::write(socket, asio::buffer(http_response));
-
-               // Force a RST by setting linger to 0 and closing
-               asio::socket_base::linger option(true, 0);
-               socket.set_option(option);
-               socket.close();
-            }
-            catch (...) {
-            }
-         });
-
-         return true;
-      }
-      catch (...) {
-         return false;
-      }
-   }
-
-   void stop()
-   {
-      if (acceptor_) acceptor_->close();
-      if (server_thread_.joinable()) server_thread_.join();
-   }
-
-   uint16_t port() const { return port_; }
-   std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_); }
-
-  private:
-   asio::io_context io_;
-   std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
-   std::thread server_thread_;
-   uint16_t port_{0};
-};
-
-class host_header_server
-{
-  public:
-   host_header_server() = default;
-   ~host_header_server() { stop(); }
+   explicit canned_reply_server(std::string reply, ending how = ending::close) : reply_(std::move(reply)), ending_(how)
+   {}
+   ~canned_reply_server() { stop(); }
 
    bool start()
    {
@@ -1727,41 +1632,8 @@ class host_header_server
          acceptor_ = std::make_unique<asio::ip::tcp::acceptor>(
             io_, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0));
          port_ = acceptor_->local_endpoint().port();
-
-         server_thread_ = std::thread([this]() {
-            try {
-               asio::ip::tcp::socket socket(io_);
-               acceptor_->accept(socket);
-
-               asio::streambuf request_buf;
-               asio::read_until(socket, request_buf, "\r\n\r\n");
-
-               std::istream request_stream(&request_buf);
-               std::string line;
-               std::getline(request_stream, line);
-
-               while (std::getline(request_stream, line) && line != "\r") {
-                  if (!line.empty() && line.back() == '\r') line.pop_back();
-                  if (line.rfind("Host: ", 0) == 0) {
-                     host_header_ = line.substr(6);
-                     break;
-                  }
-               }
-
-               const std::string http_response =
-                  "HTTP/1.1 200 OK\r\n"
-                  "Content-Length: 0\r\n"
-                  "Connection: close\r\n"
-                  "\r\n";
-
-               asio::write(socket, asio::buffer(http_response));
-               socket.shutdown(asio::ip::tcp::socket::shutdown_both);
-               socket.close();
-            }
-            catch (...) {
-            }
-         });
-
+         accept();
+         server_thread_ = std::thread([this]() { io_.run(); });
          return true;
       }
       catch (...) {
@@ -1771,21 +1643,73 @@ class host_header_server
 
    void stop()
    {
-      if (acceptor_) acceptor_->close();
+      io_.stop();
       if (server_thread_.joinable()) server_thread_.join();
+      // Ends any connection still waiting to be accepted, and so the request waiting on it.
+      asio::error_code ignored;
+      if (acceptor_) acceptor_->close(ignored);
    }
 
    uint16_t port() const { return port_; }
    std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_); }
-   const std::string& host_header() const { return host_header_; }
+
+   // Written on the server's thread, so read these only after stop().
+   int connections() const { return connections_; }
+   const std::string& last_request_head() const { return last_request_head_; }
 
   private:
+   void accept()
+   {
+      acceptor_->async_accept([this](asio::error_code ec, asio::ip::tcp::socket socket) {
+         if (ec) return;
+         ++connections_;
+         serve(std::make_shared<asio::ip::tcp::socket>(std::move(socket)));
+         accept();
+      });
+   }
+
+   void serve(std::shared_ptr<asio::ip::tcp::socket> socket)
+   {
+      auto request = std::make_shared<asio::streambuf>();
+      asio::async_read_until(
+         *socket, *request, "\r\n\r\n", [this, socket, request](asio::error_code ec, std::size_t head_size) {
+            if (ec) return;
+            last_request_head_.assign(static_cast<const char*>(request->data().data()), head_size);
+            asio::async_write(*socket, asio::buffer(reply_), [this, socket](asio::error_code, std::size_t) {
+               asio::error_code ignored;
+               if (ending_ == ending::reset) {
+                  socket->set_option(asio::socket_base::linger(true, 0), ignored); // close() then sends a RST
+               }
+               else {
+                  socket->shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
+               }
+               socket->close(ignored);
+            });
+         });
+   }
+
+   std::string reply_;
+   ending ending_;
    asio::io_context io_;
    std::unique_ptr<asio::ip::tcp::acceptor> acceptor_;
    std::thread server_thread_;
    uint16_t port_{0};
-   std::string host_header_;
+   int connections_{0};
+   std::string last_request_head_;
 };
+
+// A response with neither a Content-Length nor chunks to frame its body, which therefore ends where the
+// connection does (RFC 9112 6.3).
+std::string eof_delimited_reply(std::string_view body)
+{
+   std::string reply =
+      "HTTP/1.1 200 OK\r\n"
+      "Content-Type: application/json\r\n"
+      "Connection: close\r\n"
+      "\r\n";
+   reply.append(body);
+   return reply;
+}
 
 // Answers every request with `reply`, which may be empty, then sends nothing, holding the
 // connection open until the client closes it or `stall` passes.
@@ -2032,8 +1956,8 @@ suite stream_disconnect_tests = [] {
 suite eof_delimited_tests = [] {
    "sync_eof_delimited_body"_test = [] {
       const std::string expected_body = R"({"name":"Hue Bridge","modelid":"BSB002"})";
-      eof_delimited_server server;
-      expect(server.start(expected_body)) << "EOF-delimited server should start";
+      canned_reply_server server{eof_delimited_reply(expected_body)};
+      expect(server.start()) << "EOF-delimited server should start";
 
       glz::http_client client;
       auto result = client.get(server.base_url() + "/api/0/config");
@@ -2049,8 +1973,8 @@ suite eof_delimited_tests = [] {
 
    "async_eof_delimited_body"_test = [] {
       const std::string expected_body = R"({"name":"Hue Bridge","modelid":"BSB002"})";
-      eof_delimited_server server;
-      expect(server.start(expected_body)) << "EOF-delimited server should start";
+      canned_reply_server server{eof_delimited_reply(expected_body)};
+      expect(server.start()) << "EOF-delimited server should start";
 
       glz::http_client client;
 
@@ -2079,8 +2003,8 @@ suite eof_delimited_tests = [] {
    "sync_eof_delimited_max_body_size"_test = [] {
       // Body larger than the limit
       const std::string large_body(1024, 'X');
-      eof_delimited_server server;
-      expect(server.start(large_body)) << "EOF-delimited server should start";
+      canned_reply_server server{eof_delimited_reply(large_body)};
+      expect(server.start()) << "EOF-delimited server should start";
 
       glz::http_client client;
       client.max_response_body_size(100); // limit well below body size
@@ -2093,8 +2017,8 @@ suite eof_delimited_tests = [] {
 
    "async_eof_delimited_max_body_size"_test = [] {
       const std::string large_body(1024, 'X');
-      eof_delimited_server server;
-      expect(server.start(large_body)) << "EOF-delimited server should start";
+      canned_reply_server server{eof_delimited_reply(large_body)};
+      expect(server.start()) << "EOF-delimited server should start";
 
       glz::http_client client;
       client.max_response_body_size(100);
@@ -2119,8 +2043,8 @@ suite eof_delimited_tests = [] {
 
    "sync_eof_delimited_connection_reset"_test = [] {
       // Server that resets the connection after sending partial data
-      eof_delimited_server server;
-      expect(server.start_with_reset()) << "Server should start";
+      canned_reply_server server{eof_delimited_reply("partial"), canned_reply_server::ending::reset};
+      expect(server.start()) << "Server should start";
 
       glz::http_client client;
       auto result = client.get(server.base_url() + "/api/0/config");
@@ -2134,11 +2058,30 @@ suite eof_delimited_tests = [] {
 
       server.stop();
    };
+
+   // What a client on Windows can see of the test above: the connection fails with none of the response
+   // read. A GET is then retried on a new connection, once, and the second failure is reported.
+   "sync_reset_before_the_response_is_retried_once"_test = [] {
+      canned_reply_server server{"", canned_reply_server::ending::reset};
+      expect(server.start()) << "Server should start";
+
+      glz::http_client client;
+      auto request = std::async(std::launch::async, [&] { return client.get(server.base_url() + "/"); });
+      expect(request.wait_for(std::chrono::seconds(5)) == std::future_status::ready) << "GET never returned";
+
+      server.stop();
+      expect(!request.get().has_value()) << "GET should fail when every connection is reset";
+      expect(server.connections() == 2) << "expected one retry, got " << server.connections() << " connections";
+   };
 };
 
 suite host_header_tests = [] {
    "http_request_host_header_includes_port"_test = [] {
-      host_header_server server;
+      canned_reply_server server{
+         "HTTP/1.1 200 OK\r\n"
+         "Content-Length: 0\r\n"
+         "Connection: close\r\n"
+         "\r\n"};
       expect(server.start()) << "Host header server should start";
 
       glz::http_client client;
@@ -2151,8 +2094,9 @@ suite host_header_tests = [] {
          expect(result->status_code == 200) << "Status should be 200";
       }
 
-      const std::string expected_host = "127.0.0.1:" + std::to_string(server.port());
-      expect(server.host_header() == expected_host) << "Host header should include authority port";
+      const std::string expected_host = "\r\nHost: 127.0.0.1:" + std::to_string(server.port()) + "\r\n";
+      expect(server.last_request_head().find(expected_host) != std::string::npos)
+         << "Host header should include authority port";
    };
 };
 
