@@ -22,3 +22,38 @@ endif()
 add_test(NAME ${PROJECT_NAME} COMMAND ${PROJECT_NAME})
 
 target_code_coverage(${PROJECT_NAME} AUTO ALL)
+
+# Verifies automatic P2996 detection in glaze/core/feature_test.hpp without -DGLZ_REFLECTION26=1
+add_executable(p2996_autodetect_test p2996_autodetect_test.cpp)
+
+target_include_directories(p2996_autodetect_test PRIVATE
+    "${glaze_SOURCE_DIR}/include"
+    "${glaze_SOURCE_DIR}/tests"
+)
+
+if(MSVC)
+    target_compile_options(p2996_autodetect_test PRIVATE /GR- /bigobj /W4 /wd4459 /wd4805)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+    target_compile_options(p2996_autodetect_test PRIVATE
+        -fno-exceptions
+        -fno-rtti
+        -Wall
+        -Wextra
+        -pedantic
+        -Wno-missing-braces
+    )
+endif()
+
+target_compile_options(p2996_autodetect_test PRIVATE
+    -freflection
+)
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    target_compile_options(p2996_autodetect_test PRIVATE
+        -fexpansion-statements
+    )
+endif()
+
+add_test(NAME p2996_autodetect_test COMMAND p2996_autodetect_test)
+
+target_code_coverage(p2996_autodetect_test AUTO ALL)
