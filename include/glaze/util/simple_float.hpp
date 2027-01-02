@@ -963,113 +963,48 @@ namespace glz::simple_float
 #endif
 
       // ============================================================================
-      // Legacy long double tables for float (still accurate enough)
-      // ============================================================================
-
-      inline constexpr long double pow10_pos[] = {1e1L, 1e2L, 1e4L, 1e8L, 1e16L, 1e32L, 1e64L, 1e128L, 1e256L};
-
-      inline constexpr long double pow10_neg[] = {1e-1L, 1e-2L, 1e-4L, 1e-8L, 1e-16L, 1e-32L, 1e-64L, 1e-128L, 1e-256L};
-
-      GLZ_ALWAYS_INLINE constexpr long double scale_by_pow10(long double value, int32_t exp10) noexcept
-      {
-         if (exp10 == 0 || value == 0.0L) return value;
-
-         bool negative_exp = exp10 < 0;
-         uint32_t e = static_cast<uint32_t>(negative_exp ? -exp10 : exp10);
-
-         long double result = value;
-         unsigned idx = 0;
-
-         while (e != 0 && idx < 9) {
-            if (e & 1u) {
-               result *= (negative_exp ? pow10_neg[idx] : pow10_pos[idx]);
-            }
-            e >>= 1;
-            ++idx;
-         }
-
-         return result;
-      }
-
-      // ============================================================================
-      // Fast path for float parsing using 64-bit arithmetic
+      // Fast path for float parsing using exact double arithmetic
       // ============================================================================
 
       // Exact powers of 10 that fit in a double without rounding error
       inline constexpr double exact_pow10[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
                                                1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
-      // Fast float parsing for common cases (small exponents, normal values)
+      // Fast float parsing for common cases (exact double inputs, away from float midpoints)
       // Returns true if fast path succeeded, false if 128-bit path needed
-      GLZ_ALWAYS_INLINE bool try_fast_float_parse(uint64_t mantissa, int32_t exp10, bool negative,
-                                                  float& result) noexcept
+      GLZ_ALWAYS_INLINE constexpr bool try_fast_float_parse(uint64_t mantissa, int32_t exp10, bool negative,
+                                                            float& result) noexcept
       {
-         // Fast path uses double precision arithmetic which has 53-bit mantissa.
-         // For float (24-bit mantissa), this gives us ~29 bits of headroom for error.
-         // We can safely handle exponents in [-22, 22] where powers of 10 are exact in double.
+         // Both mantissa (<= 2^53) and 10^|exp10| (|exp10| <= 22) are exact in IEEE-754 double,
+         // so a single multiply or divide rounds to d within <= 0.5 ULP of double.
+         // In this range, d is always a normal float (1e-22 <= d <= 2^53 * 1e22 < FLT_MAX).
+         // Double rounding to float can only disagree with direct rounding when d lands on an
+         // exact float midpoint (low 29 bits of the double equal 1 << 28); fall back to the
+         // exact 128-bit/big-integer path in that case.
+         if constexpr (sizeof(double) == 8 && std::numeric_limits<double>::digits == 53 &&
+                       std::numeric_limits<float>::digits == 24) {
+            constexpr uint64_t max_exact_double_mantissa = uint64_t(1) << 53;
+            constexpr uint64_t float_round_mask = (uint64_t(1) << 29) - 1;
+            constexpr uint64_t float_midpoint = uint64_t(1) << 28;
 
-         if (exp10 >= -22 && exp10 <= 22 && mantissa != 0) {
-            double d = static_cast<double>(mantissa);
-            if (exp10 >= 0) {
-               d *= exact_pow10[exp10];
-            }
-            else {
-               d /= exact_pow10[-exp10];
-            }
-
-            // Check if result is a normal float (not subnormal, zero, or overflow)
-            float f = static_cast<float>(d);
-            uint32_t bits;
-            std::memcpy(&bits, &f, sizeof(bits));
-            uint32_t exp_field = (bits >> 23) & 0xFF;
-
-            // Only use fast path for normal floats (exp_field in [1, 254])
-            if (exp_field != 0 && exp_field != 0xFF) {
-               result = negative ? -f : f;
-               return true;
-            }
-         }
-
-         // Extended range using long double (80-bit or 128-bit on some
-         // platforms). On platforms where long double is the same as double
-         // (e.g. ARM64 macOS, MSVC) this path offers no extra precision and
-         // can mis-round hard cases by 1 ULP; skip it and let the 128-bit
-         // correctly-rounded slow path handle exp10 outside [-22, 22].
-         if constexpr (std::numeric_limits<long double>::digits > std::numeric_limits<double>::digits) {
-            if (exp10 >= -45 && exp10 <= 38 && mantissa != 0) {
-               long double ld = static_cast<long double>(mantissa);
-               ld = scale_by_pow10(ld, exp10);
-
-               // Check bounds before converting to float
-               constexpr long double float_max = 3.402823466e+38L;
-               constexpr long double float_min_normal = 1.175494351e-38L;
-
-               if (ld >= float_min_normal && ld <= float_max) {
-                  float f = static_cast<float>(ld);
-                  uint32_t bits;
-                  std::memcpy(&bits, &f, sizeof(bits));
-                  uint32_t exp_field = (bits >> 23) & 0xFF;
-
-                  if (exp_field != 0 && exp_field != 0xFF) {
-                     result = negative ? -f : f;
-                     return true;
-                  }
+            if (exp10 >= -22 && exp10 <= 22 && mantissa != 0 && mantissa <= max_exact_double_mantissa) {
+               double d = static_cast<double>(mantissa);
+               if (exp10 >= 0) {
+                  d *= exact_pow10[exp10];
                }
-               else if (ld >= -float_max && ld <= -float_min_normal) {
-                  float f = static_cast<float>(ld);
-                  uint32_t bits;
-                  std::memcpy(&bits, &f, sizeof(bits));
-                  uint32_t exp_field = (bits >> 23) & 0xFF;
+               else {
+                  d /= exact_pow10[-exp10];
+               }
 
-                  if (exp_field != 0 && exp_field != 0xFF) {
-                     result = negative ? -f : f;
-                     return true;
-                  }
+               if ((std::bit_cast<uint64_t>(d) & float_round_mask) != float_midpoint) [[likely]] {
+                  const float f = static_cast<float>(d);
+                  result = negative ? -f : f;
+                  return true;
                }
             }
          }
 
-         return false; // Need slow path for subnormals and edge cases
+         return false; // Need exact 128-bit/big-integer path
       }
 
       // ============================================================================

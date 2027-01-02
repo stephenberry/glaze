@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -847,10 +848,31 @@ void check_halfway_neighbors(float_bits_t<T> lower_bits, int& failures)
    std::vector<std::pair<std::string, T>> cases = {
       {to_scientific(halfway.digits + std::string(30, '0') + '1', halfway.exp10 - 31), upper},
       {to_scientific(below, below_exp10), lower},
+      {to_scientific(halfway.digits, halfway.exp10), tie},
    };
-   // Short ties never truncate; for float they take a separate fast path
-   if (std::is_same_v<T, double> || halfway.digits.size() > 19) {
-      cases.emplace_back(to_scientific(halfway.digits, halfway.exp10), tie);
+
+   // Also test non-truncated prefixes (<= 19 significant digits) around float midpoints,
+   // which exercise the float fast path when exp10 is in [-22, 22].
+   if constexpr (std::is_same_v<T, float>) {
+      for (const size_t len : {size_t{16}, size_t{17}, size_t{18}, size_t{19}}) {
+         if (halfway.digits.size() > len) {
+            std::string pref = halfway.digits.substr(0, len);
+            const int pref_exp10 = halfway.exp10 + static_cast<int>(halfway.digits.size() - len);
+            cases.emplace_back(to_scientific(pref, pref_exp10), lower);
+
+            std::string pref_up = pref;
+            for (size_t i = pref_up.size(); i-- > 0;) {
+               if (pref_up[i] < '9') {
+                  ++pref_up[i];
+                  break;
+               }
+               pref_up[i] = '0';
+            }
+            if (pref_up[0] != '0') {
+               cases.emplace_back(to_scientific(pref_up, pref_exp10), upper);
+            }
+         }
+      }
    }
 
    for (const auto& [input, expected] : cases) {
@@ -959,6 +981,109 @@ suite long_mantissa_tests = [] {
       expect(read_opts_size<double>("1" + zeros + "e-500") == 1.0);
       expect(read_opts_size<double>("1" + zeros + "1e-501") == 1.0);
       expect(read_opts_size<float>("0." + zeros + "1e500") == 0.1f);
+   };
+
+   "float_midpoint_double_rounding_regression"_test = [] {
+      // Inputs near or at binary32 midpoints that previously suffered double rounding in
+      // try_fast_float_parse (double path with mantissa > 2^53 or near-midpoint division,
+      // and legacy long double scaling).
+      const std::vector<std::string> inputs = {
+         "1.271586640427813e-7",
+         "-1.271586640427813e-7",
+         "1.394177289171239e-7",
+         "3.528674454855718e-7",
+         "5.004108734130859375e2",
+         "-5.004108734130859375e2",
+         "6.56129669189453125e2",
+         "4.0559071044921875e3",
+         "7.038531E-26",
+         "-7.038531E-26",
+         "1.05460764025830025e-28",
+         "16777217",
+         "16777219",
+         "9007199254740993",
+      };
+
+      for (const auto& input : inputs) {
+         float expected{};
+         expect(!glz::read<glz::opts{}>(expected, input)) << input;
+         const float actual = read_opts_size<float>(input);
+         expect(std::bit_cast<uint32_t>(actual) == std::bit_cast<uint32_t>(expected)) << input;
+      }
+   };
+
+   "differential_midpoint_and_random_parsing"_test = [] {
+      auto check_both = []<class T>(const std::string& input, int& failures) {
+         using bits_type = float_bits_t<T>;
+         T got{};
+         T ref{};
+         const char* const first = input.data();
+         const char* const last = first + input.size();
+         const auto [sf_ptr, sf_ec] = glz::simple_float::from_chars<false>(first, last, got);
+#if !defined(_LIBCPP_VERSION) || \
+   (defined(_LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT) && _LIBCPP_AVAILABILITY_HAS_FROM_CHARS_FLOATING_POINT)
+         const auto [ref_ptr, ref_ec] = std::from_chars(first, last, ref);
+#else
+         const auto [ref_ptr, ref_ec] = glz::from_chars<false>(first, last, ref);
+#endif
+
+         bool ok = (sf_ptr == ref_ptr) && (sf_ec == ref_ec);
+         if (ok && ref_ec == std::errc{}) {
+            ok = (std::bit_cast<bits_type>(got) == std::bit_cast<bits_type>(ref));
+         }
+         if (!ok) {
+            if (failures == 0) {
+               std::cerr << "reference mismatch for " << input << std::endl;
+            }
+            ++failures;
+         }
+      };
+
+      std::mt19937_64 rng(3168);
+      int failures = 0;
+
+      // Targeted probe: mantissa <= 2^53, exp10 in [-22, 22] right around float midpoints
+      for (int i = 0; i < 4000; ++i) {
+         const uint32_t exp = 55u + static_cast<uint32_t>(rng() % 190u);
+         const uint32_t frac = static_cast<uint32_t>(rng() & 0x7FFFFFu);
+         const uint64_t fm = (uint64_t(1) << 23) | frac;
+         const int fe = static_cast<int>(exp) - 127 - 23;
+         const double mid = std::ldexp(static_cast<double>(2 * fm + 1), fe - 1);
+
+         const int q = static_cast<int>(rng() % 45) - 22;
+         const double scale =
+            (q >= 0) ? glz::simple_float::detail::exact_pow10[q] : (1.0 / glz::simple_float::detail::exact_pow10[-q]);
+         const double m_approx = mid / scale;
+         if (m_approx >= 10.0 && m_approx <= static_cast<double>(uint64_t(1) << 53) - 10.0) {
+            const uint64_t m0 = static_cast<uint64_t>(std::llround(m_approx));
+            for (int64_t delta = -1; delta <= 1; ++delta) {
+               const std::string s =
+                  std::to_string(static_cast<uint64_t>(static_cast<int64_t>(m0) + delta)) + 'e' + std::to_string(q);
+               check_both.template operator()<float>(s, failures);
+               check_both.template operator()<float>('-' + s, failures);
+            }
+         }
+      }
+
+      // Random decimals of varying lengths and exponents for both float and double
+      for (int i = 0; i < 20000; ++i) {
+         const int ndigits = 1 + static_cast<int>(rng() % 30);
+         std::string s;
+         if (rng() & 1) s += '-';
+         s += static_cast<char>('1' + rng() % 9);
+         if (ndigits > 1 && (rng() & 1)) s += '.';
+         for (int k = 1; k < ndigits; ++k) {
+            s += static_cast<char>('0' + rng() % 10);
+         }
+         const int span = (i % 2 == 0) ? 90 : 650;
+         const int exp = static_cast<int>(rng() % span) - span / 2;
+         s += 'e' + std::to_string(exp);
+
+         check_both.template operator()<float>(s, failures);
+         check_both.template operator()<double>(s, failures);
+      }
+
+      expect(failures == 0) << failures << " mismatches against reference parser";
    };
 };
 
