@@ -264,7 +264,7 @@ bool should_suppress_error(const std::error_code& ec)
    return false;
 }
 
-// Test HTTPS server - constructed during global initialization
+// Test HTTPS server, which starts when it is constructed
 class TestHTTPSServer
 {
    glz::https_server server_;
@@ -379,13 +379,17 @@ class TestHTTPSServer
 };
 
 // Relative scratch paths in this file resolve inside a private directory rather than
-// wherever the binary was launched from. This must precede g_server, which writes its
-// certificates during static initialization, and the first suite, which ut runs from
-// its constructor.
+// wherever the binary was launched from. It is made before main runs, and so before the
+// test server writes its certificates there.
 const glz_test::scratch_directory scratch{"http_client_ssl_test"};
 
-// Global test server - initialized before tests run
-static TestHTTPSServer g_server;
+// The server shared by the tests. It starts on first use and not as a global, which could
+// come before asio's own globals are initialized.
+TestHTTPSServer& test_server()
+{
+   static TestHTTPSServer server;
+   return server;
+}
 
 // A deliberately permissive TLS server that offers exactly one protocol version, used to
 // probe what the client is willing to negotiate. Its security level is dropped to 0 so the
@@ -465,17 +469,84 @@ static bool client_negotiates(int version)
    return result.has_value();
 }
 
-// Test suite
-suite https_client_tests = [] {
+// Completes the handshake and answers one request, then leaves the connection open and says nothing more.
+// A TLS close waits for the peer's close_notify, and this peer never sends one.
+class TLSServerWithoutCloseNotify
+{
+   asio::io_context io_;
+   asio::ip::tcp::acceptor acceptor_;
+   std::promise<void> released_;
+   std::thread thread_;
+   uint16_t port_{};
+
+  public:
+   explicit TLSServerWithoutCloseNotify(std::string reply)
+      : acceptor_(io_, asio::ip::tcp::endpoint(asio::ip::make_address("127.0.0.1"), 0)),
+        port_(acceptor_.local_endpoint().port())
+   {
+      thread_ = std::thread([this, reply = std::move(reply), released = released_.get_future()]() {
+         try {
+            asio::ssl::context ctx(asio::ssl::context::tls_server);
+            ctx.use_certificate_chain_file("client_test_cert.pem");
+            ctx.use_private_key_file("client_test_key.pem", asio::ssl::context::pem);
+            asio::ssl::stream<asio::ip::tcp::socket> stream(io_, ctx);
+            acceptor_.accept(stream.lowest_layer());
+            stream.handshake(asio::ssl::stream_base::server);
+            asio::streambuf request;
+            asio::read_until(stream, request, "\r\n\r\n");
+            asio::write(stream, asio::buffer(reply));
+            released.wait_for(std::chrono::seconds(10));
+         }
+         catch (const std::exception&) {
+         }
+      });
+   }
+
+   ~TLSServerWithoutCloseNotify()
+   {
+      released_.set_value();
+      if (thread_.joinable()) thread_.join();
+   }
+
+   std::string url() const { return "https://127.0.0.1:" + std::to_string(port_) + "/"; }
+};
+
+// The client refuses this response and closes the connection, which must not outlast the request's limit
+void request_timeout_tests()
+{
+   "closing_a_tls_connection_keeps_to_the_request_timeout"_test = [] {
+      if (!test_server().is_initialized()) return; // it made the certificates
+      for (const bool async : {false, true}) {
+         TLSServerWithoutCloseNotify server{"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"};
+         glz::http_client client;
+         client.set_ssl_verify_mode(asio::ssl::verify_none);
+         client.max_response_body_size(10).request_timeout(std::chrono::milliseconds(500));
+
+         const auto start = std::chrono::steady_clock::now();
+         const auto result = async ? client.get_async(server.url()).get() : client.get(server.url());
+         const auto elapsed = std::chrono::steady_clock::now() - start;
+
+         expect(!result.has_value());
+         if (!result) {
+            expect(result.error() == make_error_code(glz::http_client_error::response_too_large))
+               << result.error().message();
+         }
+         expect(elapsed < std::chrono::seconds(5)) << (async ? "async" : "sync") << " request waited for the peer";
+      }
+   };
+}
+
+void https_client_tests()
+{
    "https_get_request"_test = [] {
-      if (!g_server.is_initialized()) {
+      if (!test_server().is_initialized()) {
          expect(false) << "Server not initialized";
          return;
       }
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
-      auto result = client.get(g_server.base_url() + "/health");
+      auto result = client.get(test_server().base_url() + "/health");
       expect(result.has_value()) << "HTTPS GET should succeed";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -484,11 +555,11 @@ suite https_client_tests = [] {
    };
 
    "https_post_request"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
-      auto result = client.post(g_server.base_url() + "/echo", "test body");
+      auto result = client.post(test_server().base_url() + "/echo", "test body");
       expect(result.has_value()) << "HTTPS POST should succeed";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -497,11 +568,11 @@ suite https_client_tests = [] {
    };
 
    "https_put_request"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
-      auto result = client.put(g_server.base_url() + "/echo", "put body");
+      auto result = client.put(test_server().base_url() + "/echo", "put body");
       expect(result.has_value()) << "HTTPS PUT should succeed";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -509,12 +580,12 @@ suite https_client_tests = [] {
    };
 
    "https_post_json"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
       TestData data{"Hello TLS", 42};
-      auto result = client.post_json(g_server.base_url() + "/json", data);
+      auto result = client.post_json(test_server().base_url() + "/json", data);
       expect(result.has_value()) << "HTTPS POST JSON should succeed";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -526,11 +597,11 @@ suite https_client_tests = [] {
    };
 
    "https_large_response"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
-      auto result = client.get(g_server.base_url() + "/large");
+      auto result = client.get(test_server().base_url() + "/large");
       expect(result.has_value()) << "Should handle large HTTPS response";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -539,7 +610,7 @@ suite https_client_tests = [] {
    };
 
    "https_custom_headers"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
@@ -547,7 +618,7 @@ suite https_client_tests = [] {
       headers.set("X-Custom-Header", "CustomValue");
       headers.set("Authorization", "Bearer test-token");
 
-      auto result = client.get(g_server.base_url() + "/headers", headers);
+      auto result = client.get(test_server().base_url() + "/headers", headers);
       expect(result.has_value()) << "HTTPS with custom headers should succeed";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -563,21 +634,21 @@ suite https_client_tests = [] {
    };
 
    "ssl_verify_mode_none"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
-      auto result = client.get(g_server.base_url() + "/health");
+      auto result = client.get(test_server().base_url() + "/health");
       expect(result.has_value()) << "verify_none should allow self-signed certs";
    };
 
    "https_connection_reuse"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
       for (int i = 0; i < 5; ++i) {
-         auto result = client.get(g_server.base_url() + "/health");
+         auto result = client.get(test_server().base_url() + "/health");
          expect(result.has_value()) << "Request " << i << " should succeed";
          if (result.has_value()) {
             expect(result->status_code == 200);
@@ -586,11 +657,11 @@ suite https_client_tests = [] {
    };
 
    "https_status_codes"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
-      auto result_404 = client.get(g_server.base_url() + "/status/404");
+      auto result_404 = client.get(test_server().base_url() + "/status/404");
       expect(result_404.has_value()) << "Should receive 404 response";
       if (result_404.has_value()) {
          expect(result_404->status_code == 404) << "Status code should be 404";
@@ -606,22 +677,22 @@ suite https_client_tests = [] {
    };
 
    "https_hostname_mismatch_fails_with_default_verify"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       glz::http_client client;
       client.configure_ssl_context([](asio::ssl::context& ctx) { ctx.load_verify_file("client_test_cert.pem"); });
 
       // Certificate SAN is DNS-only (localhost), so this IP host must fail hostname verification.
-      auto result = client.get(g_server.base_url() + "/health");
+      auto result = client.get(test_server().base_url() + "/health");
       expect(!result.has_value()) << "Hostname mismatch should fail with default verify mode";
    };
 
    "protocol_detection"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
 
-      auto https_result = client.get(g_server.base_url() + "/health");
+      auto https_result = client.get(test_server().base_url() + "/health");
       expect(https_result.has_value()) << "HTTPS URL should work";
    };
 
@@ -690,7 +761,7 @@ suite https_client_tests = [] {
    };
 
    "graceful_ssl_shutdown_requests_work"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       // Test with graceful shutdown enabled (default)
       {
@@ -698,7 +769,7 @@ suite https_client_tests = [] {
          client.set_ssl_verify_mode(asio::ssl::verify_none);
          expect(client.graceful_ssl_shutdown() == true);
 
-         auto result = client.get(g_server.base_url() + "/health");
+         auto result = client.get(test_server().base_url() + "/health");
          expect(result.has_value()) << "Request should succeed with graceful shutdown enabled";
          if (result.has_value()) {
             expect(result->status_code == 200);
@@ -711,7 +782,7 @@ suite https_client_tests = [] {
          client.set_ssl_verify_mode(asio::ssl::verify_none);
          client.set_graceful_ssl_shutdown(false);
 
-         auto result = client.get(g_server.base_url() + "/health");
+         auto result = client.get(test_server().base_url() + "/health");
          expect(result.has_value()) << "Request should succeed with graceful shutdown disabled";
          if (result.has_value()) {
             expect(result->status_code == 200);
@@ -750,7 +821,7 @@ suite https_client_tests = [] {
    };
 
    "configure_ssl_context_with_requests"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       glz::http_client client;
 
@@ -758,7 +829,7 @@ suite https_client_tests = [] {
       client.configure_ssl_context([](asio::ssl::context& ctx) { ctx.set_verify_mode(asio::ssl::verify_none); });
 
       // Make request after configuration
-      auto result = client.get(g_server.base_url() + "/health");
+      auto result = client.get(test_server().base_url() + "/health");
       expect(result.has_value()) << "Request should succeed after configure_ssl_context";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -766,13 +837,13 @@ suite https_client_tests = [] {
    };
 
    "configure_system_ca_certificates_allows_verified_https"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       glz::http_client client;
       auto configured = client.configure_system_ca_certificates("client_test_cert.pem");
       expect(configured.has_value()) << "Explicit CA bundle configuration should succeed";
 
-      auto result = client.get("https://localhost:" + std::to_string(g_server.port()) + "/health");
+      auto result = client.get("https://localhost:" + std::to_string(test_server().port()) + "/health");
       expect(result.has_value()) << "Verified HTTPS request should succeed with configured CA bundle";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -857,7 +928,7 @@ suite https_client_tests = [] {
    };
 
    "configure_system_ca_certificates_env_fallback_integration"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       env_var_guard cert_file{"SSL_CERT_FILE"};
       env_var_guard cert_dir{"SSL_CERT_DIR"};
@@ -868,7 +939,7 @@ suite https_client_tests = [] {
       auto configured = client.configure_system_ca_certificates("definitely_missing_bundle.pem");
       expect(configured.has_value()) << "Configuration should fall back to SSL_CERT_FILE";
 
-      auto result = client.get("https://localhost:" + std::to_string(g_server.port()) + "/health");
+      auto result = client.get("https://localhost:" + std::to_string(test_server().port()) + "/health");
       expect(result.has_value()) << "Verified HTTPS request should succeed via env fallback";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -893,21 +964,21 @@ suite https_client_tests = [] {
    // succeed therefore succeeded because of the anchor it added, not because
    // verification was off.
    "https_fails_without_added_ca"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       glz::http_client client;
-      auto result = client.get("https://localhost:" + std::to_string(g_server.port()) + "/health");
+      auto result = client.get("https://localhost:" + std::to_string(test_server().port()) + "/health");
       expect(!result.has_value()) << "Self-signed server must not verify against platform trust anchors";
    };
 
    "add_ca_certificate_file_allows_verified_https"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       glz::http_client client;
       auto added = client.add_ca_certificate_file("client_test_cert.pem");
       expect(added.has_value()) << "Adding a CA bundle file should succeed";
 
-      auto result = client.get("https://localhost:" + std::to_string(g_server.port()) + "/health");
+      auto result = client.get("https://localhost:" + std::to_string(test_server().port()) + "/health");
       expect(result.has_value()) << "Verified HTTPS request should succeed with the added CA";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -915,7 +986,7 @@ suite https_client_tests = [] {
    };
 
    "add_ca_certificates_pem_allows_verified_https"_test = [read_pem] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       auto pem = read_pem("client_test_cert.pem");
       expect(pem.has_value()) << "Test certificate should be readable";
@@ -925,7 +996,7 @@ suite https_client_tests = [] {
       auto added = client.add_ca_certificates_pem(*pem);
       expect(added.has_value()) << "Adding an in-memory PEM bundle should succeed";
 
-      auto result = client.get("https://localhost:" + std::to_string(g_server.port()) + "/health");
+      auto result = client.get("https://localhost:" + std::to_string(test_server().port()) + "/health");
       expect(result.has_value()) << "Verified HTTPS request should succeed with the embedded CA";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -935,7 +1006,7 @@ suite https_client_tests = [] {
    // A PEM bundle holds many concatenated certificates; verify the whole bundle is
    // consumed and that a later anchor does not displace an earlier one.
    "add_ca_certificates_pem_accepts_concatenated_bundle"_test = [read_pem] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       expect(CertificateGenerator::generate_certificates("unrelated_ca_test", "unrelated-ca.invalid"))
          << "Second test certificate should generate";
@@ -949,7 +1020,7 @@ suite https_client_tests = [] {
       auto added = client.add_ca_certificates_pem(*unrelated_pem + *server_pem);
       expect(added.has_value()) << "A multi-certificate PEM bundle should load in full";
 
-      auto result = client.get("https://localhost:" + std::to_string(g_server.port()) + "/health");
+      auto result = client.get("https://localhost:" + std::to_string(test_server().port()) + "/health");
       expect(result.has_value()) << "The server anchor later in the bundle should still be trusted";
       if (result.has_value()) {
          expect(result->status_code == 200);
@@ -957,7 +1028,7 @@ suite https_client_tests = [] {
    };
 
    "add_ca_certificate_calls_are_additive"_test = [read_pem] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       // Generated unconditionally: reusing whatever a previous test or run left behind
       // would make this depend on test order and let a stale artifact satisfy it.
@@ -971,7 +1042,7 @@ suite https_client_tests = [] {
       // Adding a second, unrelated anchor must not drop the first.
       expect(client.add_ca_certificates_pem(*unrelated_pem).has_value());
 
-      auto result = client.get("https://localhost:" + std::to_string(g_server.port()) + "/health");
+      auto result = client.get("https://localhost:" + std::to_string(test_server().port()) + "/health");
       expect(result.has_value()) << "First anchor should still verify after a second is added";
    };
 
@@ -1032,7 +1103,7 @@ suite https_client_tests = [] {
    };
 
    "concurrent_requests_with_ssl"_test = [] {
-      if (!g_server.is_initialized()) return;
+      if (!test_server().is_initialized()) return;
 
       glz::http_client client;
       client.set_ssl_verify_mode(asio::ssl::verify_none);
@@ -1046,7 +1117,7 @@ suite https_client_tests = [] {
          futures.push_back(std::async(std::launch::async, [&client]() {
             int success_count = 0;
             for (int r = 0; r < requests_per_thread; ++r) {
-               auto result = client.get(g_server.base_url() + "/health");
+               auto result = client.get(test_server().base_url() + "/health");
                if (result.has_value() && result->status_code == 200) {
                   ++success_count;
                }
@@ -1077,14 +1148,16 @@ suite https_client_tests = [] {
          expect(url_result->path == "/path") << "Path should be /path";
       }
    };
-};
+}
 
 int main()
 {
    std::cout << "HTTP Client TLS/HTTPS Tests" << std::endl;
    std::cout << "============================" << std::endl;
-   std::cout << "Server initialized: " << (g_server.is_initialized() ? "yes" : "no") << std::endl;
-   std::cout << "Server URL: " << g_server.base_url() << std::endl << std::endl;
+   std::cout << "Server initialized: " << (test_server().is_initialized() ? "yes" : "no") << std::endl;
+   std::cout << "Server URL: " << test_server().base_url() << std::endl << std::endl;
 
-   return 0;
+   // Called from here rather than run as global suites, for the same reason as test_server()
+   request_timeout_tests();
+   https_client_tests();
 }

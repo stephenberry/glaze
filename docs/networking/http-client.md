@@ -34,6 +34,7 @@ int main() {
 
 - **Connection Pooling**: Automatically reuses connections for better performance, with stale-connection detection (timestamp eviction + active TCP peek)
 - **Redirect Following**: Opt-in automatic following of 3xx responses, with RFC 9110 method rewriting and cross-origin credential stripping
+- **Request Timeout**: Opt-in limit on the whole of a synchronous or asynchronous request, from name lookup to the last byte of the body
 - **Transparent Retry**: Idempotent requests (GET, HEAD, OPTIONS, PUT, DELETE, TRACE) are retried once on connection-level failures when the server has not yet started responding. POST and PATCH are never auto-retried.
 - **Chunked Transfer-Encoding**: Transparent decoding of chunked responses across synchronous, asynchronous, and streaming paths
 - **Asynchronous Operations**: Non-blocking requests with futures or completion handlers
@@ -532,6 +533,31 @@ Two errors are specific to this path:
 A space in the target is percent-encoded rather than rejected, matching browsers and curl.
 
 Both are returned in place of the response, so the last 3xx of an over-long chain is not handed back. Set `max_redirects(0)` and follow the chain yourself if you need to see each hop.
+
+## Request Timeout
+
+By default a request waits for as long as the server keeps it waiting. Set `request_timeout` to bound every synchronous and asynchronous request the client makes:
+
+```cpp
+glz::http_client client;
+client.request_timeout(std::chrono::seconds(10));
+
+auto response = client.get("https://api.example.com/data");
+if (!response && response.error() == std::errc::timed_out) {
+    // No complete response within 10 seconds
+}
+```
+
+The limit covers the whole request, from the call to the last byte of the body: name lookup, connecting, the TLS handshake, the [transparent retry](#transparent-retry) and any [redirects](#following-redirects) followed. Leave room for the slowest response you expect, because a body that is still arriving when the limit runs out is cut off too.
+
+A request that times out returns `std::errc::timed_out` and is not retried, and its connection is closed rather than returned to the pool. The server may still have received the request and acted on it.
+
+- **Default.** `0`, which means no limit. Like the other client settings, change it only while no request is in flight.
+- **Different limits.** The setting belongs to the client, so use a client for each limit you need.
+- **External executors.** Synchronous requests keep to the limit whether or not anyone is running the executor. Asynchronous ones need it to be running, as they do to make any progress.
+- **Streaming requests.** `stream_request_v2` has a `timeout` parameter of its own, which covers the wait for the response headers.
+
+A name lookup cannot be interrupted. The request still returns on time, and the lookup finishes by itself in the background. Destroying a client that created its own worker threads waits for an asynchronous lookup still in progress.
 
 ## Response Structure
 
