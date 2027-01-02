@@ -4,7 +4,7 @@ include(cmake/prelude.cmake)
 
 project(
     glaze
-    VERSION 10.0.0
+    VERSION 10.0.1
     LANGUAGES CXX
 )
 
