@@ -398,7 +398,8 @@ namespace glz
          }
 
          // Check if string needs quoting
-         if (yaml::needs_quoting<check_escape_control_characters(Opts)>(str)) {
+         constexpr bool in_flow = yaml::check_flow_style(Opts) || yaml::check_flow_context(Opts);
+         if (yaml::needs_quoting<check_escape_control_characters(Opts), in_flow>(str)) {
             // Double-quoted style is required for strings with characters that need
             // escape sequences (\r, \0, control chars) since single-quoted strings
             // have no escape mechanism for these.

@@ -472,3 +472,38 @@ suite issue_3160_tests = [] {
       expect(bool(glz::read_yaml(m, std::string_view{"{a: 1,# c\n b: 2}"})));
    };
 };
+
+// A bracket or brace ends a plain scalar inside a flow collection, wherever it stands, so a string
+// holding one is quoted there. In block style only a leading one needs quotes.
+suite yaml_flow_indicator_quoting = [] {
+   "flow sequence of strings with brackets and braces"_test = [] {
+      constexpr glz::yaml::yaml_opts flow{.flow_style = true};
+      const std::vector<std::string> original{"arr[0]", "a{b", "x}", "plain"};
+      std::string buffer{};
+      expect(!glz::write<flow>(original, buffer));
+      expect(buffer == "['arr[0]', 'a{b', 'x}', plain]") << buffer;
+
+      std::vector<std::string> parsed{};
+      const auto ec = glz::read_yaml(parsed, buffer);
+      expect(!ec) << glz::format_error(ec, buffer);
+      expect(parsed == original);
+   };
+
+   "flow mapping keys and values with brackets and braces"_test = [] {
+      constexpr glz::yaml::yaml_opts flow{.flow_style = true};
+      const std::map<std::string, std::string> original{{"k[0]", "v}"}, {"path", "/users/{id}"}};
+      std::string buffer{};
+      expect(!glz::write<flow>(original, buffer));
+      expect(buffer == "{'k[0]': 'v}', path: '/users/{id}'}") << buffer;
+
+      std::map<std::string, std::string> parsed{};
+      const auto ec = glz::read_yaml(parsed, buffer);
+      expect(!ec) << glz::format_error(ec, buffer);
+      expect(parsed == original);
+   };
+
+   "block style keeps the plain scalar"_test = [] {
+      const std::map<std::string, std::string> original{{"path", "/users/{id}"}};
+      expect(glz::write_yaml(original).value() == "path: /users/{id}\n");
+   };
+};

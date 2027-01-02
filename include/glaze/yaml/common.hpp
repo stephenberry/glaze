@@ -1634,7 +1634,9 @@ namespace glz::yaml
    // force quoting, so the common path pays nothing for control-character conformance;
    // rejecting a spec-invalid control byte is the reader's job. When it is on, any byte
    // outside YAML's c-printable set forces a quoted style and gets escaped as \xXX.
-   template <bool EscapeControls = false>
+   // InFlow is set inside a flow collection, where a bracket or brace anywhere in a plain
+   // scalar ends it (ns-plain-safe excludes the flow indicators there).
+   template <bool EscapeControls = false, bool InFlow = false>
    inline bool needs_quoting(std::string_view s) noexcept
    {
       if (s.empty()) return true;
@@ -1660,6 +1662,11 @@ namespace glz::yaml
       for (char c : s) {
          if (c == ':' || c == '#' || c == ',') {
             return true;
+         }
+         if constexpr (InFlow) {
+            if (c == '[' || c == ']' || c == '{' || c == '}') {
+               return true;
+            }
          }
          if constexpr (EscapeControls) {
             // Subsumes \n, \r and \t, which are themselves control characters.
