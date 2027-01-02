@@ -4462,3 +4462,113 @@ suite buffer_without_member_empty = [] {
       expect(glz::format_error(glz::read_json(value, empty), empty).size() > 0);
    };
 };
+
+namespace empty_pair_object
+{
+   struct holder
+   {
+      int a{};
+      std::pair<std::string, std::optional<int>> p{};
+      int z{};
+   };
+
+   // Reads doc into a copy of initial, once null terminated and once not, and hands each result to check along with
+   // the nesting depth the read left behind. The unterminated buffer is a heap allocation of exactly the document's
+   // size, so that a sanitizer sees any read past its end.
+   template <glz::opts Base = glz::opts{}, class T>
+   void read_both(const std::string_view doc, const T& initial, auto&& check)
+   {
+      {
+         const std::string buffer{doc};
+         T value = initial;
+         glz::context ctx{};
+         const auto ec = glz::read<glz::opt_true<Base, &glz::opts::null_terminated>>(value, buffer, ctx);
+         check(value, ec, ctx.depth);
+      }
+      {
+         const std::vector<char> buffer{doc.begin(), doc.end()};
+         T value = initial;
+         glz::context ctx{};
+         const auto ec = glz::read<glz::opt_false<Base, &glz::opts::null_terminated>>(
+            value, std::string_view{buffer.data(), buffer.size()}, ctx);
+         check(value, ec, ctx.depth);
+      }
+   }
+}
+
+suite empty_pair_object_tests = [] {
+   using namespace empty_pair_object;
+
+   "members after an empty pair are read"_test = [] {
+      const holder initial{.a = 1, .p = {"kept", 5}, .z = 2};
+      for (const std::string_view doc :
+           {R"({"a":4,"p":{},"z":6})", R"({"a":4,"p":{ },"z":6})", "{\"a\":4,\"p\":{\n\t},\"z\":6}"}) {
+         read_both(doc, initial, [&](const holder& value, const glz::error_ctx& ec, const uint32_t depth) {
+            expect(not ec) << glz::format_error(ec, doc);
+            expect(ec.count == doc.size()) << doc;
+            expect(depth == 0) << doc;
+            expect(value.a == 4) << doc;
+            expect(value.p == initial.p) << doc;
+            expect(value.z == 6) << doc;
+         });
+      }
+   };
+
+   "an array of objects holding null valued pairs round trips"_test = [] {
+      // One more element than the depth limit, so a level leaked or released twice per pair would not go unnoticed.
+      const std::vector<holder> source(glz::max_recursive_depth_limit + 1, holder{.a = 4, .p = {"k", {}}, .z = 6});
+      const auto doc = glz::write_json(source).value_or("error");
+      expect(doc.starts_with(R"([{"a":4,"p":{},"z":6},{"a":4,"p":{},"z":6},)")) << doc;
+
+      read_both(doc, std::vector<holder>{},
+                [&](const std::vector<holder>& value, const glz::error_ctx& ec, const uint32_t depth) {
+                   expect(not ec) << glz::format_error(ec, doc);
+                   expect(depth == 0);
+                   expect(value.size() == source.size());
+                   expect(std::ranges::all_of(value, [](const holder& x) { return x.a == 4 && x.z == 6; }));
+                });
+   };
+
+   "a lone empty pair is consumed to its closing brace"_test = [] {
+      for (const std::string_view doc : {"{}", "{ }", "{\n}"}) {
+         const auto check = [&](const auto& initial) {
+            read_both(doc, initial, [&](const auto& value, const glz::error_ctx& ec, const uint32_t depth) {
+               expect(not ec) << glz::format_error(ec, doc);
+               expect(ec.count == doc.size()) << doc;
+               expect(depth == 0) << doc;
+               expect(value == initial) << doc;
+            });
+         };
+         check(std::pair<std::string, int>{"kept", 5});
+         check(std::pair<int, int>{3, 5}); // a key that is not a string takes its own path through the reader
+      }
+   };
+
+   "truncation around an empty pair reports unexpected_end"_test = [] {
+      const auto rejects = [](const std::string_view doc, const auto& initial) {
+         read_both(doc, initial, [&](const auto&, const glz::error_ctx& ec, uint32_t) {
+            expect(ec == glz::error_code::unexpected_end) << doc;
+         });
+      };
+      for (const std::string_view doc : {"{", "{ "}) {
+         rejects(doc, std::pair<std::string, int>{});
+      }
+      for (const std::string_view doc :
+           {R"({"a":4,"p":{)", R"({"a":4,"p":{ )", R"({"a":4,"p":{})", R"({"a":4,"p":{} )", R"({"a":4,"p":{},)"}) {
+         rejects(doc, holder{});
+      }
+   };
+
+   "error_on_missing_keys rejects an empty pair"_test = [] {
+      static constexpr glz::opts options{.error_on_missing_keys = true};
+      const auto rejects = [](const std::string_view doc, const auto& initial) {
+         read_both<options>(doc, initial, [&](const auto&, const glz::error_ctx& ec, uint32_t) {
+            expect(ec == glz::error_code::missing_key) << doc;
+            expect(ec.count == doc.find('}')) << doc; // the error points at the brace, as it does for objects
+         });
+      };
+      rejects("{}", std::pair<std::string, int>{});
+      rejects("{ }", std::pair<std::string, int>{});
+      rejects(R"({"a":4,"p":{},"z":6})", holder{});
+   };
+};

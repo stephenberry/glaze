@@ -2763,7 +2763,15 @@ namespace glz
          if (*it == '}') {
             --ctx.depth;
             if constexpr (Opts.error_on_missing_keys) {
-               ctx.error = error_code::missing_key;
+               ctx.error = error_code::missing_key; // leaves the iterator at the brace, within the buffer
+            }
+            else {
+               ++it;
+               if constexpr (not Opts.null_terminated) {
+                  if (it == end) {
+                     ctx.error = error_code::end_reached;
+                  }
+               }
             }
             return;
          }
