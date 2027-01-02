@@ -4128,6 +4128,21 @@ suite cbor_byte_and_char_array_tests = [] {
       std::array<char, 4> small{};
       expect(bool(glz::read_cbor(small, big_buffer)));
    };
+
+   // The writer emits a text string for std::vector<char>, so the reader must accept it too.
+   "cbor std::vector<char> round trips"_test = [] {
+      std::vector<char> src{'h', 'i'};
+      std::string buffer{};
+      expect(not glz::write_cbor(src, buffer));
+      std::vector<char> dst{};
+      expect(not glz::read_cbor(dst, buffer));
+      expect(dst == src);
+
+      // Indefinite-length text string: 0x7f, "hi", "!", break.
+      std::vector<char> indefinite{};
+      expect(not glz::read_cbor(indefinite, std::string{"\x7f\x62hi\x61!\xff", 7}));
+      expect(indefinite == (std::vector<char>{'h', 'i', '!'}));
+   };
 };
 
 // Follow-up to #2650: CBOR treats std::byte and uint8_t/unsigned char ranges uniformly.

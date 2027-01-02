@@ -222,6 +222,33 @@ suite header_tests = [] {
       expect(out.empty());
    };
 
+   // The writer emits TEXT for char containers, so the reader must accept them too.
+   "std::vector<char> and std::array<char, N> round-trip"_test = [] {
+      std::vector<char> src{'h', 'i'};
+      std::string buf;
+      expect(not glz::write_jsonb(src, buf));
+      std::vector<char> dst{};
+      expect(not glz::read_jsonb(dst, buf));
+      expect(dst == src);
+
+      std::array<char, 2> array_src{'h', 'i'};
+      std::string array_buf;
+      expect(not glz::write_jsonb(array_src, array_buf));
+      std::array<char, 2> array_dst{};
+      expect(not glz::read_jsonb(array_dst, array_buf));
+      expect(array_dst == array_src);
+
+      std::array<char, 8> padded{'Z', 'Z', 'Z', 'Z', 'Z', 'Z', 'Z', 'Z'};
+      expect(not glz::read_jsonb(padded, array_buf));
+      expect(std::string_view(padded.data(), 2) == "hi");
+      for (size_t i = 2; i < padded.size(); ++i) {
+         expect(padded[i] == '\0');
+      }
+
+      std::array<char, 1> small{};
+      expect(bool(glz::read_jsonb(small, array_buf)));
+   };
+
    "long string triggers u8_follows header"_test = [] {
       std::string s(100, 'x');
       std::string buf;
