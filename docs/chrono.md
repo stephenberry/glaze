@@ -237,6 +237,8 @@ struct Event {
 
 The clock type alone decides the default representation (ISO 8601 for `system_clock`, numeric count for `steady_clock`, and so on). When a single field needs a different shape, the per-field wrappers below decouple the *format* from the *type*. They are applied inside `glz::object(...)` within a `glz::meta<T>` specialization and require `#include "glaze/chrono.hpp"`.
 
+A [JSON Schema](./json-schema.md) describes such a field by what it writes: `date_format` is a `string`, and `epoch_count` has the type of `Duration::rep` (`integer` for the standard units, `number` for a floating-point rep).
+
 ### `glz::date_format` — custom strftime-subset pattern
 
 `glz::date_format(&T::member, "pattern")` serializes a `system_clock` or `utc_clock` time point (or a `year_month_day`) using a `strftime`-style pattern instead of ISO 8601:

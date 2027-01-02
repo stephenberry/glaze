@@ -23,6 +23,12 @@
 
 namespace glz
 {
+   // Defined in glaze/json/chrono_format.hpp
+   template <class T>
+   struct date_format_t;
+   template <class Duration, class T>
+   struct epoch_count_t;
+
    // Heap-allocated nullable wrapper. Same API as std::optional<T>, but stores the value
    // out-of-line (8 bytes inline instead of sizeof(T) + padding) — used by schema to keep
    // sparsely populated fields cheap.
@@ -419,6 +425,35 @@ namespace glz
          merge(dst.ExtAdvanced, src.ExtAdvanced);
       }
 
+      // The chrono field wrappers are described by the type they are written as, not by the wrapper
+      template <class T>
+      struct schema_value
+      {
+         using type = T;
+      };
+
+      template <class T>
+      struct schema_value<date_format_t<T>>
+      {
+         using type = std::string;
+      };
+
+      template <class Duration, class T>
+      struct schema_value<epoch_count_t<Duration, T>>
+      {
+         using type = typename Duration::rep;
+      };
+
+      template <class T>
+      using schema_value_t = typename schema_value<std::decay_t<T>>::type;
+
+      // A type whose glz::meta value is itself one of these wrappers
+      template <class T>
+      concept wraps_schema_value = glaze_value_t<T> && requires {
+         requires !std::same_as<schema_value_t<member_t<T, meta_wrapper_t<T>>>,
+                                std::decay_t<member_t<T, meta_wrapper_t<T>>>>;
+      };
+
       template <class T = void>
       struct to_json_schema
       {
@@ -465,6 +500,9 @@ namespace glz
             else if constexpr (has_mimic<T>) {
                // Type with mimic declaration: use the mimic type's schema
                to_json_schema<mimic_type<T>>::template op<Opts>(s, defs);
+            }
+            else if constexpr (wraps_schema_value<T>) {
+               to_json_schema<schema_value_t<member_t<T, meta_wrapper_t<T>>>>::template op<Opts>(s, defs);
             }
             else if constexpr (detail::custom_read_input_type<T>::has_custom) {
                // Type with custom read/write: infer schema from input type
@@ -1015,7 +1053,7 @@ namespace glz
             s.prefixItems = std::vector<schema>(N);
             for_each<N>([&]<auto I>() {
                if constexpr (glaze_array_t<V>) {
-                  using element_t = std::decay_t<member_t<V, decltype(glz::get<I>(meta_v<V>))>>;
+                  using element_t = schema_value_t<member_t<V, decltype(glz::get<I>(meta_v<V>))>>;
                   auto& item_schema = (*s.prefixItems)[I];
                   to_json_schema<element_t>::template op<Opts>(item_schema, defs);
                }
@@ -1135,7 +1173,7 @@ namespace glz
 
             s.properties = std::map<sv, schema, std::less<>>();
             for_each<N>([&]<auto I>() {
-               using val_t = std::decay_t<refl_t<T, I>>;
+               using val_t = schema_value_t<refl_t<T, I>>;
 
                static constexpr sv key = reflect<T>::keys[I];
                if constexpr (schema_requires_key<T, I, Opts>()) {
