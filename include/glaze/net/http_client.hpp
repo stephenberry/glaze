@@ -2210,7 +2210,7 @@ namespace glz
          using clock = std::chrono::steady_clock;
          const auto now = clock::now();
          // A limit past the end of the clock's range is as good as none
-         if (request_timeout_ <= clock::duration::zero() || request_timeout_ > clock::time_point::max() - now) {
+         if (request_timeout_ <= clock::duration::zero() || request_timeout_ > (clock::time_point::max)() - now) {
             return {};
          }
          return now + request_timeout_;
