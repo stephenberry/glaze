@@ -28,6 +28,9 @@ struct my_struct
 };
 ```
 
+With headers enabled, an empty `v3s` still produces the names `v3s[0]`, `v3s[1]`, and `v3s[2]` in either layout.
+The width comes from `std::array<int, 3>`. In row-wise output, the next member starts on a new line.
+
 Reading/Writing column-wise:
 
 ```c++

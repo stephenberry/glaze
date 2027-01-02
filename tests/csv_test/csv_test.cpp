@@ -139,6 +139,34 @@ struct non_finite_columns
 const glz_test::scratch_directory scratch{"csv_test"};
 
 suite csv_tests = [] {
+   "write empty fixed array columns"_test = [] {
+      my_struct obj{};
+      std::string out{};
+
+      expect(!glz::write_csv<glz::colwise>(obj, out));
+      expect(out == "num1,num2,maybe,v3s[0],v3s[1],v3s[2]\n");
+
+      expect(!glz::write_csv(obj, out));
+      expect(out == "num1,\nnum2,\nmaybe,\nv3s[0],\nv3s[1],\nv3s[2],");
+
+      expect(!glz::write<glz::opts_csv{.use_headers = false}>(obj, out));
+      expect(out == "\n\n\n");
+
+      struct array_first
+      {
+         std::vector<std::array<int, 2>> a{};
+         std::vector<int> b{};
+      };
+      array_first mixed{};
+      expect(!glz::write_csv(mixed, out));
+      expect(out == "a[0],\na[1],\nb,\n");
+
+      mixed.a.push_back({1, 2});
+      mixed.b.push_back(3);
+      expect(!glz::write_csv(mixed, out));
+      expect(out == "a[0],1\na[1],2\nb,3\n");
+   };
+
    "read/write column wise"_test = [] {
       std::string input_col =
          R"(num1,num2,maybe,v3s[0],v3s[1],v3s[2]
