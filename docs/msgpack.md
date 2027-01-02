@@ -163,6 +163,18 @@ Set `structs_as_arrays` to write the members positionally instead, dropping the 
 
 > **Wire format change.** Glaze 8.3.0 and earlier wrote a struct with no `glz::meta` as a positional array while writing one with a `glz::meta` as a map. Both are now maps.
 
+## Pairs
+
+A `std::pair` is written as a map with one entry, and a range of pairs as one map holding all of them, as in JSON:
+
+```cpp
+std::vector<std::pair<std::string, int>> entries{{"b", 1}, {"a", 2}};
+std::string buffer{};
+auto ec = glz::write_msgpack(entries, buffer); // fixmap(2): {"b": 1, "a": 2}
+```
+
+Reading a map into a range of pairs keeps the order of the entries and any repeated keys. Set the [`concatenate`](options.md#concatenate) option to `false` to write and read an array of one-entry maps instead.
+
 ## Variants and `glz::generic`
 
 A variant takes the shape its `glz::meta` declares, exactly as it does in JSON and BEVE:

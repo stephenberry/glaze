@@ -730,14 +730,37 @@ namespace glz
       }
    };
 
-   template <writable_map_t T>
+   // A pair is a map with one entry, or with none when its value is a null that is skipped
+   template <pair_t T>
    struct to<MSGPACK, T>
    {
       template <auto Opts, class Value, is_context Ctx, class B, class IX>
       GLZ_ALWAYS_INLINE static void op(Value&& value, Ctx&& ctx, B&& b, IX&& ix)
       {
+         const auto& [k, v] = value;
+         if (skip_member<Opts>(v)) {
+            std::ignore = msgpack::detail::write_map_header(ctx, 0, b, ix);
+            return;
+         }
+         if (!msgpack::detail::write_map_header(ctx, 1, b, ix)) [[unlikely]] {
+            return;
+         }
+         serialize<MSGPACK>::op<Opts>(k, ctx, b, ix);
+         if (bool(ctx.error)) [[unlikely]] {
+            return;
+         }
+         serialize<MSGPACK>::op<Opts>(v, ctx, b, ix);
+      }
+   };
+
+   namespace msgpack::detail
+   {
+      // Writes a map, or a range of pairs as if it were one.
+      template <auto Opts, class Value, is_context Ctx, class B, class IX>
+      GLZ_ALWAYS_INLINE void write_entries(Value&& value, Ctx&& ctx, B&& b, IX&& ix)
+      {
          using map_t = std::remove_cvref_t<Value>;
-         using val_t = std::remove_cvref_t<detail::iterator_second_type<map_t>>;
+         using val_t = std::remove_cvref_t<glz::detail::iterator_second_type<map_t>>;
          constexpr bool may_skip = null_t<val_t> && Opts.skip_null_members;
 
          size_t count = value.size();
@@ -748,7 +771,7 @@ namespace glz
             }
          }
 
-         if (!msgpack::detail::write_map_header(ctx, count, b, ix)) [[unlikely]] {
+         if (!write_map_header(ctx, count, b, ix)) [[unlikely]] {
             return;
          }
          for (auto&& item : value) {
@@ -765,6 +788,16 @@ namespace glz
             }
          }
       }
+   }
+
+   template <writable_map_t T>
+   struct to<MSGPACK, T>
+   {
+      template <auto Opts, class Value, is_context Ctx, class B, class IX>
+      GLZ_ALWAYS_INLINE static void op(Value&& value, Ctx&& ctx, B&& b, IX&& ix)
+      {
+         msgpack::detail::write_entries<Opts>(value, ctx, b, ix);
+      }
    };
 
 #ifdef _MSC_VER
@@ -774,6 +807,14 @@ namespace glz
    template <writable_array_t T>
    struct to<MSGPACK, T>
    {
+      // Pairs are written as one map, unless `concatenate` is off
+      template <auto Opts, class Value, is_context Ctx, class B, class IX>
+         requires(pair_t<range_value_t<T>> && check_concatenate(Opts) == true)
+      GLZ_ALWAYS_INLINE static void op(Value&& value, Ctx&& ctx, B&& b, IX&& ix)
+      {
+         msgpack::detail::write_entries<Opts>(value, ctx, b, ix);
+      }
+
       template <auto Opts, class Value, is_context Ctx, class B, class IX>
       GLZ_ALWAYS_INLINE static void op(Value&& value, Ctx&& ctx, B&& b, IX&& ix)
       {

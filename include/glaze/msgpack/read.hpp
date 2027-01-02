@@ -938,11 +938,125 @@ namespace glz
       }
    };
 
+   // A pair is a map with one entry. An empty map leaves it unchanged, as its value was a null that the
+   // writer skipped.
+   template <pair_t T>
+   struct from<MSGPACK, T>
+   {
+      template <auto Opts, class Value, is_context Ctx, class It, class End>
+      GLZ_ALWAYS_INLINE static void op(Value&& value, uint8_t tag, Ctx&& ctx, It& it, const End& end) noexcept
+      {
+         depth_guard guard{ctx};
+         if (!guard) [[unlikely]] {
+            return;
+         }
+
+         size_t len{};
+         if (!msgpack::read_map_length(ctx, tag, it, end, len)) {
+            return;
+         }
+         if (len == 0) {
+            if constexpr (Opts.error_on_missing_keys) {
+               ctx.error = error_code::missing_key;
+            }
+            return;
+         }
+         if (len != 1) [[unlikely]] {
+            ctx.error = error_code::syntax_error;
+            return;
+         }
+
+         parse<MSGPACK>::template op<Opts>(value.first, ctx, it, end);
+         if (ctx.error != error_code::none) {
+            return;
+         }
+         parse<MSGPACK>::template op<Opts>(value.second, ctx, it, end);
+      }
+   };
+
+   namespace msgpack::detail
+   {
+      // Reads a map into a range of pairs. No key is looked up: the range is overwritten with the
+      // entries in the order they come, repeated keys included.
+      template <auto Opts, class Value, is_context Ctx, class It, class End>
+      void read_entries(Value& value, uint8_t tag, Ctx&& ctx, It& it, const End& end) noexcept
+      {
+         depth_guard guard{ctx};
+         if (!guard) [[unlikely]] {
+            return;
+         }
+
+         size_t len{};
+         if (!read_map_length(ctx, tag, it, end, len)) {
+            return;
+         }
+         if (exceeds_max_map_size<Opts>(ctx, len)) [[unlikely]] {
+            return;
+         }
+
+         const auto read_entry = [&](auto& entry) {
+            parse<MSGPACK>::template op<Opts>(entry.first, ctx, it, end);
+            if (ctx.error == error_code::none) {
+               parse<MSGPACK>::template op<Opts>(entry.second, ctx, it, end);
+            }
+         };
+
+         if constexpr (emplace_backable<Value>) {
+            if (exceeds_capacity(value, len, ctx)) [[unlikely]] {
+               return;
+            }
+            value.clear();
+            if constexpr (has_reserve<Value>) {
+               // Capped by the input that remains, as in the map reader, so that a tiny header cannot
+               // ask for a huge allocation
+               const size_t remaining = size_t(end - it);
+               value.reserve(len < remaining ? len : remaining);
+            }
+            for (size_t i = 0; i < len && ctx.error == error_code::none; ++i) {
+               value.emplace_back();
+               read_entry(value.back());
+            }
+         }
+         else if constexpr (emplaceable<Value>) {
+            value.clear();
+            for (size_t i = 0; i < len; ++i) {
+               range_value_t<Value> entry{};
+               read_entry(entry);
+               if (ctx.error != error_code::none) {
+                  return;
+               }
+               value.emplace(std::move(entry));
+            }
+         }
+         else {
+            if (len > value.size()) {
+               ctx.error = error_code::exceeded_static_array_size;
+               return;
+            }
+            size_t i = 0;
+            for (; i < len && ctx.error == error_code::none; ++i) {
+               read_entry(value[i]);
+            }
+            for (; i < value.size(); ++i) {
+               value[i] = {};
+            }
+         }
+      }
+   }
+
    // for set-like containers (emplaceable but not emplace_backable)
    template <class T>
       requires(writable_array_t<T> && !emplace_backable<T> && emplaceable<T>)
    struct from<MSGPACK, T>
    {
+      // Pairs are read from one map, unless `concatenate` is off
+      template <auto Opts, class Value, is_context Ctx, class It, class End>
+         requires(pair_t<range_value_t<T>> && check_concatenate(Opts) == true)
+      GLZ_ALWAYS_INLINE static void op(Value&& value, uint8_t tag, Ctx&& ctx, It& it, const End& end) noexcept
+      {
+         msgpack::detail::read_entries<Opts>(value, tag, ctx, it, end);
+      }
+
       template <auto Opts, class Value, is_context Ctx, class It, class End>
       GLZ_ALWAYS_INLINE static void op(Value&& value, uint8_t tag, Ctx&& ctx, It& it, const End& end) noexcept
       {
@@ -977,6 +1091,14 @@ namespace glz
       requires(writable_array_t<T> && (emplace_backable<T> || !emplaceable<T>))
    struct from<MSGPACK, T>
    {
+      // Pairs are read from one map, unless `concatenate` is off
+      template <auto Opts, class Value, is_context Ctx, class It, class End>
+         requires(pair_t<range_value_t<T>> && check_concatenate(Opts) == true)
+      GLZ_ALWAYS_INLINE static void op(Value&& value, uint8_t tag, Ctx&& ctx, It& it, const End& end) noexcept
+      {
+         msgpack::detail::read_entries<Opts>(value, tag, ctx, it, end);
+      }
+
       template <auto Opts, class Value, is_context Ctx, class It, class End>
       GLZ_ALWAYS_INLINE static void op(Value&& value, uint8_t tag, Ctx&& ctx, It& it, const End& end) noexcept
       {
