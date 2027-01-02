@@ -4091,6 +4091,9 @@ namespace glz
       else if constexpr (readable_map_t<V>) {
          return kind::map;
       }
+      else if constexpr (pair_range_t<V>) {
+         return kind::sequence | kind::map; // one map, or a list of one-entry maps
+      }
       else if constexpr (readable_array_t<V>) {
          return kind::sequence;
       }

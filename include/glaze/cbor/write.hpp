@@ -400,6 +400,46 @@ namespace glz
       }
    };
 
+   namespace cbor_detail
+   {
+      // Writes a map, or a range of pairs as if it were one
+      template <auto Opts, class T>
+      void write_entries(T&& value, is_context auto&& ctx, auto&& b, auto& ix)
+      {
+         using map_t = std::remove_cvref_t<T>;
+         using val_t = std::remove_cvref_t<detail::iterator_second_type<map_t>>;
+         constexpr bool may_skip = null_t<val_t> && Opts.skip_null_members;
+
+         size_t count = value.size();
+         if constexpr (may_skip) {
+            count = 0;
+            for (auto&& [k, v] : value) {
+               (void)k;
+               if (!skip_member<Opts>(v)) ++count;
+            }
+         }
+
+         if (!encode_arg(ctx, cbor::major::map, count, b, ix)) [[unlikely]] {
+            return;
+         }
+
+         for (auto&& [k, v] : value) {
+            if constexpr (may_skip) {
+               if (skip_member<Opts>(v)) continue;
+            }
+            serialize<CBOR>::op<Opts>(k, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            serialize<CBOR>::op<Opts>(v, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            if constexpr (is_output_streaming<decltype(b)>) {
+               flush_buffer(b, ix);
+            }
+         }
+      }
+   }
+
    // Arrays (std::vector, std::array, std::deque, etc.)
    // Note: eigen_t types have their own specialization in glaze/ext/eigen.hpp
    // Contiguous byte-like ranges are excluded here; they are written as CBOR byte strings above.
@@ -407,6 +447,14 @@ namespace glz
       requires(!eigen_t<T> && !contiguous_byte_range<std::remove_cvref_t<T>>)
    struct to<CBOR, T> final
    {
+      // A range of pairs is written as one map, unless `concatenate` is off
+      template <auto Opts>
+         requires(pair_range_t<T> && check_concatenate(Opts) == true)
+      static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
+      {
+         cbor_detail::write_entries<Opts>(value, ctx, b, ix);
+      }
+
       template <auto Opts>
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
@@ -498,51 +546,25 @@ namespace glz
       template <auto Opts>
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
-         using map_t = std::remove_cvref_t<decltype(value)>;
-         using val_t = std::remove_cvref_t<detail::iterator_second_type<map_t>>;
-         constexpr bool may_skip = null_t<val_t> && Opts.skip_null_members;
-
-         size_t count = value.size();
-         if constexpr (may_skip) {
-            count = 0;
-            for (auto&& [k, v] : value) {
-               (void)k;
-               if (!skip_member<Opts>(v)) ++count;
-            }
-         }
-
-         if (!cbor_detail::encode_arg(ctx, cbor::major::map, count, b, ix)) [[unlikely]] {
-            return;
-         }
-
-         for (auto&& [k, v] : value) {
-            if constexpr (may_skip) {
-               if (skip_member<Opts>(v)) continue;
-            }
-            serialize<CBOR>::op<Opts>(k, ctx, b, ix);
-            if (bool(ctx.error)) [[unlikely]]
-               return;
-            serialize<CBOR>::op<Opts>(v, ctx, b, ix);
-            if (bool(ctx.error)) [[unlikely]]
-               return;
-            if constexpr (is_output_streaming<decltype(b)>) {
-               flush_buffer(b, ix);
-            }
-         }
+         cbor_detail::write_entries<Opts>(value, ctx, b, ix);
       }
    };
 
-   // Pairs
+   // Pairs: a map with one entry, or with none when its value is a null that is skipped
    template <pair_t T>
    struct to<CBOR, T> final
    {
       template <auto Opts>
       GLZ_ALWAYS_INLINE static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
+         const auto& [k, v] = value;
+         if (skip_member<Opts>(v)) {
+            std::ignore = cbor_detail::encode_arg_cx<0>(ctx, cbor::major::map, b, ix);
+            return;
+         }
          if (!cbor_detail::encode_arg_cx<1>(ctx, cbor::major::map, b, ix)) [[unlikely]] {
             return;
          }
-         const auto& [k, v] = value;
          serialize<CBOR>::op<Opts>(k, ctx, b, ix);
          if (bool(ctx.error)) [[unlikely]]
             return;

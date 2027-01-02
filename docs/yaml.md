@@ -236,6 +236,31 @@ person:
 person: {name: John, age: 30}
 ```
 
+### Pairs
+
+A `std::pair` is a mapping with one entry, and a range of pairs is one mapping holding all of them, as in JSON:
+
+```cpp
+std::vector<std::pair<std::string, int>> entries{{"b", 1}, {"a", 2}};
+auto yaml = glz::write_yaml(entries);
+```
+
+```yaml
+b: 1
+a: 2
+```
+
+Reading a mapping into a range of pairs replaces what the range held, keeping the order of the entries and any repeated keys. Reading an empty mapping into a single pair leaves the pair unchanged.
+
+Set the [`concatenate`](options.md#concatenate) option to `false` to write and read a sequence of one-entry mappings instead:
+
+```yaml
+- b: 1
+- a: 2
+```
+
+> **Output change.** Glaze 10.0.1 and earlier wrote a range of pairs as this sequence. It still reads by default, but those versions cannot read the single mapping.
+
 ### Empty Collections
 
 An empty mapping or sequence has no block form, so it is written with the flow token. A bare `key:` is null, not an empty collection:
@@ -245,7 +270,7 @@ mapping: {}
 sequence: []
 ```
 
-An object writes `{}` too when nothing is left to emit for it, which includes a struct whose every member was dropped by `skip_null_members` or `meta::skip_if`.
+An object writes `{}` too when nothing is left to emit for it, which includes a struct whose every member was dropped by `skip_null_members` or `meta::skip_if`, and a map or range of pairs whose every value is a skipped null.
 
 ## Document Markers
 
@@ -298,7 +323,7 @@ The `glz::yaml::yaml_opts` struct provides YAML-specific options:
 | Option | Default | Description |
 |--------|---------|-------------|
 | `error_on_unknown_keys` | `true` | Error on unknown YAML keys |
-| `skip_null_members` | `true` | Skip null values when writing |
+| `skip_null_members` | `true` | Skip null values when writing, in objects, maps and pairs |
 | `indent_width` | `2` | Spaces per indent level when writing (minimum 2) |
 | `flow_style` | `false` | Use flow style (compact) output |
 | `max_alias_expansion_factor` | `16` | How many times over the input aliases may replay when reading; `0` = no limit. See [Alias expansion limit](#alias-expansion-limit) |

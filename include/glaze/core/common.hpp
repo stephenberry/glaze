@@ -401,6 +401,11 @@ namespace glz
    concept writable_array_t = (range<T> && !custom_write<T> && !meta_value_t<T> && !str_t<T> && !writable_map_t<T> &&
                                !filesystem_path<T> && !has_value_method<T>);
 
+   // A range of pairs that is not itself a map, such as std::vector<std::pair<K, V>>. While the `concatenate`
+   // option is on, it is the object that a map with the same entries would be.
+   template <class T>
+   concept pair_range_t = (readable_array_t<T> || writable_array_t<T>) && pair_t<range_value_t<T>>;
+
    template <class T>
    concept fixed_array_value_t =
       array_t<std::decay_t<decltype(std::declval<T>()[0])>> && !resizable<std::decay_t<decltype(std::declval<T>()[0])>>;

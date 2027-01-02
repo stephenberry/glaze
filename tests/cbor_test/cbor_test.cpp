@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "glaze/base64/base64.hpp"
+#include "glaze/containers/inplace_vector.hpp"
 #include "glaze/glaze_exceptions.hpp"
 #include "glaze/json/generic.hpp"
 #include "speculation_guard.hpp"
@@ -1130,6 +1131,256 @@ void pair_tests()
       expect(not glz::write_cbor(pair, buffer));
       expect(not glz::read_cbor(pair2, buffer));
       expect(pair == pair2);
+   };
+}
+
+struct cbor_separate_pairs_opts : glz::opts
+{
+   bool concatenate = false;
+};
+
+// As in JSON, a range of pairs is one map unless `concatenate` is off
+void pair_range_tests()
+{
+   using entry = std::pair<std::string, int>;
+   using nullable_entry = std::pair<std::string, std::optional<int>>;
+   using entries = std::vector<entry>;
+
+   static constexpr glz::opts cbor_opts{.format = glz::CBOR};
+   static constexpr cbor_separate_pairs_opts separate{{.format = glz::CBOR}};
+
+   "pair_range_is_one_map"_test = [] {
+      const entries original{{"b", 1}, {"a", 2}, {"b", 3}};
+      std::string buffer;
+      expect(not glz::write_cbor(original, buffer));
+      expect(buffer ==
+             "\xA3\x61"
+             "b\x01\x61"
+             "a\x02\x61"
+             "b\x03");
+
+      // The order and the repeated key are kept, and what was there before is not
+      entries decoded{{"old", 9}, {"old", 9}, {"old", 9}, {"old", 9}};
+      expect(not glz::read_cbor(decoded, buffer));
+      expect(decoded == original);
+
+      expect(not glz::write_cbor(entries{}, buffer));
+      expect(buffer == "\xA0");
+      expect(not glz::read_cbor(decoded, buffer));
+      expect(decoded.empty());
+   };
+
+   "pair_range_containers"_test = [] {
+      const auto round_trip = []<class T>(const T& original) {
+         std::string buffer;
+         expect(not glz::write_cbor(original, buffer));
+         expect(glz::cbor_to_json(buffer).value() == R"({"a":1,"b":2})");
+         T decoded{};
+         expect(not glz::read_cbor(decoded, buffer));
+         expect(decoded == original);
+
+         // The list of one-entry maps that earlier versions wrote still reads
+         expect(not glz::write<separate>(original, buffer));
+         expect(glz::cbor_to_json(buffer).value() == R"([{"a":1},{"b":2}])");
+         decoded = T{};
+         expect(not glz::read_cbor(decoded, buffer));
+         expect(decoded == original);
+      };
+      round_trip(entries{{"a", 1}, {"b", 2}});
+      round_trip(std::deque<entry>{{"a", 1}, {"b", 2}});
+      round_trip(std::list<entry>{{"a", 1}, {"b", 2}});
+      round_trip(std::set<entry>{{"a", 1}, {"b", 2}});
+      round_trip(std::array<entry, 2>{{{"a", 1}, {"b", 2}}});
+      round_trip(glz::inplace_vector<entry, 2>{{"a", 1}, {"b", 2}});
+   };
+
+   "pair_range_nested"_test = [] {
+      const std::vector<std::pair<int, entries>> original{{2, {{"b", 1}, {"a", 2}}}, {1, {}}};
+      std::string buffer;
+      expect(not glz::write_cbor(original, buffer));
+      expect(buffer ==
+             "\xA2\x02\xA2\x61"
+             "b\x01\x61"
+             "a\x02\x01\xA0");
+      auto decoded = original;
+      decoded.clear();
+      expect(not glz::read_cbor(decoded, buffer));
+      expect(decoded == original);
+
+      expect(not glz::write<separate>(original, buffer));
+      decoded.clear();
+      expect(not glz::read_cbor(decoded, buffer));
+      expect(decoded == original);
+   };
+
+   "pair_range_fixed_size"_test = [] {
+      std::string buffer;
+      expect(not glz::write_cbor(entries{{"a", 1}, {"b", 2}}, buffer));
+
+      std::array<entry, 3> larger{};
+      larger.fill({"old", 9});
+      expect(not glz::read_cbor(larger, buffer));
+      expect(larger == std::array<entry, 3>{{{"a", 1}, {"b", 2}, {}}});
+
+      std::array<entry, 1> smaller{};
+      expect(glz::read_cbor(smaller, buffer) == glz::error_code::exceeded_static_array_size);
+      glz::inplace_vector<entry, 1> bounded{};
+      expect(glz::read_cbor(bounded, buffer) == glz::error_code::exceeded_static_array_size);
+
+      const std::string indefinite{
+         "\xBF\x61"
+         "a\x01\x61"
+         "b\x02\xFF"};
+      expect(glz::read_cbor(smaller, indefinite) == glz::error_code::exceeded_static_array_size);
+      expect(glz::read_cbor(bounded, indefinite) == glz::error_code::exceeded_static_array_size);
+   };
+
+   "pair_range_indefinite_length"_test = [] {
+      const std::string buffer{
+         "\xBF\x61"
+         "b\x01\x61"
+         "a\x02\xFF"};
+      entries decoded{{"old", 9}};
+      expect(not glz::read_cbor(decoded, buffer));
+      expect(decoded == entries{{"b", 1}, {"a", 2}});
+
+      expect(not glz::read_cbor(decoded, std::string{"\xBF\xFF"}));
+      expect(decoded.empty());
+   };
+
+   "pair_range_without_concatenate"_test = [] {
+      const entries original{{"a", 1}, {"b", 2}};
+      std::string buffer;
+      expect(not glz::write<separate>(original, buffer));
+      expect(buffer ==
+             "\x82\xA1\x61"
+             "a\x01\xA1\x61"
+             "b\x02");
+      entries decoded;
+      expect(not glz::read<separate>(decoded, buffer));
+      expect(decoded == original);
+
+      expect(not glz::write_cbor(original, buffer));
+      expect(glz::read<separate>(decoded, buffer) == glz::error_code::syntax_error);
+   };
+
+   "pair_skipped_null"_test = [] {
+      const std::vector<nullable_entry> original{{"a", 1}, {"b", std::nullopt}};
+      std::string buffer;
+      expect(not glz::write_cbor(original, buffer));
+      expect(buffer ==
+             "\xA1\x61"
+             "a\x01");
+
+      expect(not glz::write_cbor(original[1], buffer));
+      expect(buffer == "\xA0");
+      nullable_entry pair{"unchanged", 7};
+      expect(not glz::read_cbor(pair, buffer));
+      expect(pair == nullable_entry{"unchanged", 7});
+      constexpr glz::opts all_keys{.format = glz::CBOR, .error_on_missing_keys = true};
+      expect(glz::read<all_keys>(pair, buffer) == glz::error_code::missing_key);
+
+      expect(not glz::write<separate>(original, buffer));
+      expect(buffer ==
+             "\x82\xA1\x61"
+             "a\x01\xA0");
+
+      constexpr glz::opts keep_nulls{.format = glz::CBOR, .skip_null_members = false};
+      expect(not glz::write<keep_nulls>(original, buffer));
+      expect(buffer ==
+             "\xA2\x61"
+             "a\x01\x61"
+             "b\xF6");
+      std::vector<nullable_entry> decoded;
+      expect(not glz::read_cbor(decoded, buffer));
+      expect(decoded == original);
+   };
+
+   "pair_range_limits"_test = [] {
+      const std::string definite{
+         "\xA2\x61"
+         "a\x01\x61"
+         "b\x02"};
+      const std::string indefinite{
+         "\xBF\x61"
+         "a\x01\x61"
+         "b\x02\xFF"};
+      struct one_entry : glz::opts
+      {
+         size_t max_map_size = 1;
+      };
+      struct two_entries : glz::opts
+      {
+         size_t max_map_size = 2;
+      };
+      struct limited_context : glz::context
+      {
+         size_t max_map_size = 0;
+      };
+      for (const auto& buffer : {definite, indefinite}) {
+         entries decoded;
+         expect(glz::read<one_entry{{.format = glz::CBOR}}>(decoded, buffer) == glz::error_code::invalid_length);
+         expect(not glz::read<two_entries{{.format = glz::CBOR}}>(decoded, buffer));
+
+         limited_context ctx{};
+         ctx.max_map_size = 1;
+         expect(glz::read<cbor_opts>(decoded, buffer, ctx) == glz::error_code::invalid_length);
+         ctx = {};
+         ctx.max_map_size = 2;
+         expect(not glz::read<cbor_opts>(decoded, buffer, ctx));
+      }
+
+      // A count that the input cannot hold is rejected before anything is allocated for it
+      entries decoded;
+      expect(glz::read_cbor(decoded, std::string{"\xBB\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\x61"
+                                                 "a\x01"}) == glz::error_code::unexpected_end);
+
+      // A range of pairs takes one level of nesting, as a map does
+      for (const size_t depth :
+           {glz::max_recursive_depth_limit - 1, glz::max_recursive_depth_limit, glz::max_recursive_depth_limit + 1}) {
+         std::string nested;
+         for (size_t i = 0; i < depth; ++i) {
+            nested +=
+               "\xA1\x61"
+               "a";
+         }
+         nested += '\x01';
+         std::map<std::string, glz::generic> map;
+         std::vector<std::pair<std::string, glz::generic>> range;
+         const auto ec = glz::read_cbor(range, nested);
+         expect(ec == glz::read_cbor(map, nested).ec);
+         expect(bool(ec) == (depth > glz::max_recursive_depth_limit));
+      }
+   };
+
+   "pair_range_truncated"_test = [] {
+      for (const std::string& whole : {std::string{"\xA2\x61"
+                                                   "a\x01\x61"
+                                                   "b\x18\x64"},
+                                       std::string{"\xBF\x61"
+                                                   "a\x01\x61"
+                                                   "b\x18\x64\xFF"}}) {
+         entries decoded;
+         expect(not glz::read_cbor(decoded, whole));
+         expect(decoded == entries{{"a", 1}, {"b", 100}});
+         for (size_t n = 0; n < whole.size(); ++n) {
+            // Sized to its contents, so that reading past the end is caught by the sanitizer
+            const std::vector<char> truncated(whole.begin(), whole.begin() + n);
+            expect(bool(glz::read_cbor(decoded, truncated))) << n;
+         }
+      }
+   };
+
+   "pair_range_variant"_test = [] {
+      using V = std::variant<int, std::vector<std::string>, entries>;
+      for (const V& original : {V{5}, V{std::vector<std::string>{"x"}}, V{std::vector<std::string>{}},
+                                V{entries{{"a", 1}, {"b", 2}}}, V{entries{}}}) {
+         std::string buffer;
+         expect(not glz::write_cbor(original, buffer));
+         V decoded;
+         expect(not glz::read_cbor(decoded, buffer));
+         expect(decoded == original);
+      }
    };
 }
 
@@ -5639,6 +5890,7 @@ int main()
    enum_tests();
    variant_tests();
    pair_tests();
+   pair_range_tests();
    tuple_tests();
    half_precision_tests();
    byte_buffer_tests();

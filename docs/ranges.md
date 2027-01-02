@@ -12,6 +12,8 @@ auto str_view = std::views::iota(-2, 3) |
 expect(glz::write_json(str_view) == glz::sv{R"({"-2":"4","-1":"1","0":"0","1":"1","2":"4"})"});
 ```
 
+To write an array of one-entry objects instead, set the [`concatenate`](options.md#concatenate) option to `false`.
+
 ## Arrays of Arrays
 
 If you want to write out a JSON array of two-element arrays, don't use `std::pair` as the value type. Instead, use `std::array`, `std::tuple`, or `glz::array`.

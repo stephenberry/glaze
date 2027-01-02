@@ -420,6 +420,28 @@ namespace glz
    template <writable_array_t T>
    struct from<JSONB, T> final
    {
+      // Reads the payload `[it, stop)` of the one object that a range of pairs is written as
+      template <auto Opts>
+      static void read_entries(auto& value, is_context auto& ctx, auto& it, auto stop)
+      {
+         pair_range_reader entries{value};
+         while (it < stop) {
+            entries.next(ctx, [&](auto& entry) {
+               parse<JSONB>::op<Opts>(entry.first, ctx, it, stop);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+               if (it >= stop) [[unlikely]] {
+                  ctx.error = error_code::syntax_error; // a key without a value
+                  return;
+               }
+               parse<JSONB>::op<Opts>(entry.second, ctx, it, stop);
+            });
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+         }
+         entries.finish();
+      }
+
       template <auto Opts>
       static void op(auto& value, is_context auto& ctx, auto& it, auto end)
       {
@@ -428,7 +450,10 @@ namespace glz
          uint8_t tc{};
          uint64_t sz{};
          if (!jsonb::read_header(ctx, it, end, tc, sz)) return;
-         if (tc != jsonb::type::array) [[unlikely]] {
+         // A range of pairs is one object. A list of one-entry objects is also accepted, and is read as the
+         // array it is: `concatenate` off writes it, as did Glaze before v10.1.0.
+         constexpr bool may_be_object = pair_range_t<T> && check_concatenate(Opts);
+         if (tc != jsonb::type::array && !(may_be_object && tc == jsonb::type::object)) [[unlikely]] {
             ctx.error = error_code::syntax_error;
             return;
          }
@@ -438,11 +463,21 @@ namespace glz
          }
          const auto stop = it + sz;
 
+         if constexpr (may_be_object) {
+            if (tc == jsonb::type::object) {
+               read_entries<Opts>(value, ctx, it, stop);
+               return;
+            }
+         }
+
          using V = range_value_t<std::remove_cvref_t<T>>;
 
          if constexpr (resizable<T>) {
             value.clear();
             while (it < stop) {
+               if (exceeds_capacity(value, size_t(value.size()) + 1, ctx)) [[unlikely]] {
+                  return;
+               }
                if constexpr (emplace_backable<T>) {
                   value.emplace_back();
                   parse<JSONB>::op<Opts>(value.back(), ctx, it, end);
@@ -454,6 +489,17 @@ namespace glz
                }
                if (bool(ctx.error)) [[unlikely]]
                   return;
+            }
+         }
+         else if constexpr (emplaceable<T>) {
+            // Set-like container (std::set). Each element is parsed on its own and then inserted.
+            value.clear();
+            while (it < stop) {
+               V element{};
+               parse<JSONB>::op<Opts>(element, ctx, it, end);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+               value.emplace(std::move(element));
             }
          }
          else {
@@ -535,7 +581,8 @@ namespace glz
       }
    };
 
-   // Pairs — encoded as a single-entry object
+   // Pairs — encoded as a single-entry object. An empty object leaves the pair unchanged, as its value was a null
+   // that the writer skipped.
    template <pair_t T>
    struct from<JSONB, T> final
    {
@@ -553,6 +600,12 @@ namespace glz
          }
          if (static_cast<uint64_t>(end - it) < sz) [[unlikely]] {
             ctx.error = error_code::unexpected_end;
+            return;
+         }
+         if (sz == 0) {
+            if constexpr (Opts.error_on_missing_keys) {
+               ctx.error = error_code::missing_key;
+            }
             return;
          }
          const auto stop = it + sz;
@@ -1031,9 +1084,14 @@ namespace glz
       template <class T>
       struct is_jsonb_variant_str : std::bool_constant<str_t<T>>
       {};
+      // A range of pairs is a category of its own: it is an object, or an array when `concatenate` is off
       template <class T>
-      struct is_jsonb_variant_array : std::bool_constant<writable_array_t<T> || readable_array_t<T> || tuple_t<T> ||
-                                                         is_std_tuple<T> || glaze_array_t<T>>
+      struct is_jsonb_variant_pair_range : std::bool_constant<pair_range_t<T>>
+      {};
+      template <class T>
+      struct is_jsonb_variant_array : std::bool_constant<(writable_array_t<T> || readable_array_t<T> || tuple_t<T> ||
+                                                          is_std_tuple<T> || glaze_array_t<T>) &&
+                                                         not pair_range_t<T>>
       {};
       template <class T>
       struct is_jsonb_variant_object : std::bool_constant<writable_map_t<T> || readable_map_t<T> || pair_t<T> ||
@@ -1064,8 +1122,9 @@ namespace glz
       // True if the variant can be deduced from the JSONB type code byte. Each scalar
       // category (bool, int, float, string, array, null) may have at most one
       // alternative. Multiple object alternatives are allowed only when `tag_v<T>` is
-      // non-empty — the tag picks among them on read.
-      template <is_variant T>
+      // non-empty — the tag picks among them on read. A range of pairs carries no tag, so only
+      // one is allowed even then. It is an object if Concatenate, and an array otherwise.
+      template <is_variant T, bool Concatenate>
       consteval bool variant_jsonb_auto_deducible()
       {
          // Adjacent tagging names the alternative outright, so nothing has to be deduced.
@@ -1073,7 +1132,7 @@ namespace glz
             return true;
          }
          constexpr auto N = std::variant_size_v<T>;
-         size_t bools = 0, ints = 0, floats = 0, strings = 0, arrays = 0, objects = 0, nulls = 0;
+         size_t bools = 0, ints = 0, floats = 0, strings = 0, arrays = 0, objects = 0, nulls = 0, pair_ranges = 0;
          [&]<size_t... I>(std::index_sequence<I...>) {
             (([&]<size_t Idx>() {
                 using V = std::decay_t<std::variant_alternative_t<Idx, T>>;
@@ -1084,9 +1143,14 @@ namespace glz
                 arrays += is_jsonb_variant_array<V>::value;
                 objects += is_jsonb_variant_object<V>::value;
                 nulls += is_jsonb_variant_null<V>::value;
+                pair_ranges += is_jsonb_variant_pair_range<V>::value;
              }.template operator()<I>()),
              ...);
          }(std::make_index_sequence<N>{});
+         (Concatenate ? objects : arrays) += pair_ranges;
+         if (pair_ranges > 1) {
+            return false;
+         }
          const bool object_ok = objects <= 1 || not tag_v<T>.empty();
          return bools <= 1 && ints <= 1 && floats <= 1 && strings <= 1 && arrays <= 1 && nulls <= 1 && object_ok;
       }
@@ -1097,13 +1161,14 @@ namespace glz
    template <is_variant T>
    struct from<JSONB, T> final
    {
-      static_assert(jsonb_detail::variant_jsonb_auto_deducible<T>(),
-                    "JSONB variant alternatives must be unique per JSONB category "
-                    "(at most one each of: bool, int, float, string, array, object, null)");
-
       template <auto Opts>
       static void op(auto& value, is_context auto& ctx, auto& it, auto end)
       {
+         static_assert(jsonb_detail::variant_jsonb_auto_deducible<T, check_concatenate(Opts)>(),
+                       "JSONB variant alternatives must be unique per JSONB category "
+                       "(at most one each of: bool, int, float, string, array, object, null). "
+                       "A range of pairs is an object, or an array if the concatenate option is off.");
+
          depth_guard g{ctx};
          if (!g) return;
 
@@ -1226,8 +1291,15 @@ namespace glz
          constexpr size_t int_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_int>;
          constexpr size_t float_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_float>;
          constexpr size_t str_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_str>;
-         constexpr size_t array_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_array>;
-         constexpr size_t object_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_object>;
+         constexpr size_t pair_range_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_pair_range>;
+         // An array goes to a range of pairs, which also reads a list of one-entry objects, only if there is no
+         // other alternative for it.
+         constexpr size_t first_array_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_array>;
+         constexpr size_t array_idx = first_array_idx != std::variant_npos ? first_array_idx : pair_range_idx;
+         constexpr size_t first_object_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_object>;
+         // The alternative for an object without a tag
+         constexpr size_t untagged_idx = check_concatenate(Opts) ? pair_range_idx : std::variant_npos;
+         constexpr size_t object_idx = first_object_idx != std::variant_npos ? first_object_idx : untagged_idx;
          constexpr size_t null_idx = jsonb_detail::first_index_v<V, jsonb_detail::is_jsonb_variant_null>;
 
          auto dispatch = [&]<size_t Idx>() {
@@ -1284,6 +1356,8 @@ namespace glz
                // Tagged dispatch: read the OBJECT header, then the first (key, value)
                // pair which must carry the tag and resolve to a type id. The remaining
                // body is parsed into the resolved alternative with the tag key skipped.
+               // A range of pairs is written without a tag, so it takes an object that has none.
+               const auto object_start = it;
                uint8_t obj_tc{};
                uint64_t obj_sz{};
                if (!jsonb::read_header(ctx, it, end, obj_tc, obj_sz)) return;
@@ -1293,6 +1367,14 @@ namespace glz
                }
                const auto stop = it + obj_sz;
                const auto body_start = it;
+
+               if constexpr (untagged_idx != std::variant_npos) {
+                  if (obj_sz == 0) {
+                     it = object_start;
+                     dispatch.template operator()<untagged_idx>();
+                     return;
+                  }
+               }
 
                // First key — must be the tag.
                uint8_t key_tc{};
@@ -1323,7 +1405,13 @@ namespace glz
 
                if (first_key != tag_v<V>) [[unlikely]] {
                   // Tag must be the first key — Glaze's writer always puts it first.
-                  ctx.error = error_code::no_matching_variant_type;
+                  if constexpr (untagged_idx != std::variant_npos) {
+                     it = object_start;
+                     dispatch.template operator()<untagged_idx>();
+                  }
+                  else {
+                     ctx.error = error_code::no_matching_variant_type;
+                  }
                   return;
                }
 

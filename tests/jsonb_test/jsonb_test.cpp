@@ -11,14 +11,17 @@
 #include <expected>
 #include <filesystem>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <variant>
 #include <vector>
 
+#include "glaze/containers/inplace_vector.hpp"
 #include "glaze/exceptions/jsonb_exceptions.hpp"
 #include "ut/ut.hpp"
 
@@ -3281,6 +3284,255 @@ suite view_key_escape_guard = [] {
       expect(m.size() == 2);
       expect(m.at("aa") == 1);
       expect(m.at("bb") == 2);
+   };
+};
+
+namespace jsonb_pair_ranges
+{
+   using entry = std::pair<std::string, int>;
+   using nullable_entry = std::pair<std::string, std::optional<int>>;
+   using entries = std::vector<entry>;
+
+   struct separate_pairs_opts : glz::opts
+   {
+      bool concatenate = false;
+   };
+
+   constexpr separate_pairs_opts separate{{.format = glz::JSONB}};
+
+   struct point
+   {
+      int x{};
+      bool operator==(const point&) const = default;
+   };
+
+   struct size
+   {
+      int w{};
+      bool operator==(const size&) const = default;
+   };
+
+   // The tag picks among the structs, and a range of pairs is written without one
+   using tagged = std::variant<point, size, entries>;
+}
+
+template <>
+struct glz::meta<jsonb_pair_ranges::tagged>
+{
+   static constexpr std::string_view tag = "kind";
+   static constexpr auto ids = std::array{"point", "size", "entries"};
+};
+
+// As in JSON, a range of pairs is one object unless `concatenate` is off
+suite jsonb_pair_range_tests = [] {
+   using namespace jsonb_pair_ranges;
+
+   const auto json = [](const auto& blob) { return glz::jsonb_to_json(blob).value(); };
+
+   "a range of pairs is one object"_test = [&] {
+      const entries original{{"b", 1}, {"a", 2}, {"b", 3}};
+      std::string blob;
+      expect(not glz::write_jsonb(original, blob));
+      expect(json(blob) == R"({"b":1,"a":2,"b":3})");
+
+      // The order and the repeated key are kept, and what was there before is not
+      entries decoded{{"old", 9}, {"old", 9}, {"old", 9}, {"old", 9}};
+      expect(not glz::read_jsonb(decoded, blob));
+      expect(decoded == original);
+
+      expect(not glz::write_jsonb(entries{}, blob));
+      expect(json(blob) == "{}");
+      expect(not glz::read_jsonb(decoded, blob));
+      expect(decoded.empty());
+   };
+
+   "every kind of range of pairs round trips"_test = [&] {
+      const auto round_trip = [&]<class T>(const T& original) {
+         std::string blob;
+         expect(not glz::write_jsonb(original, blob));
+         expect(json(blob) == R"({"a":1,"b":2})");
+         T decoded{};
+         expect(not glz::read_jsonb(decoded, blob));
+         expect(decoded == original);
+
+         // The list of one-entry objects that earlier versions wrote still reads
+         expect(not glz::write<separate>(original, blob));
+         expect(json(blob) == R"([{"a":1},{"b":2}])");
+         decoded = T{};
+         expect(not glz::read_jsonb(decoded, blob));
+         expect(decoded == original);
+      };
+      round_trip(entries{{"a", 1}, {"b", 2}});
+      round_trip(std::deque<entry>{{"a", 1}, {"b", 2}});
+      round_trip(std::list<entry>{{"a", 1}, {"b", 2}});
+      round_trip(std::set<entry>{{"a", 1}, {"b", 2}});
+      round_trip(std::array<entry, 2>{{{"a", 1}, {"b", 2}}});
+      round_trip(glz::inplace_vector<entry, 2>{{"a", 1}, {"b", 2}});
+   };
+
+   "nested ranges of pairs"_test = [&] {
+      const std::vector<std::pair<std::string, entries>> original{{"y", {{"b", 1}, {"a", 2}}}, {"x", {}}};
+      std::string blob;
+      expect(not glz::write_jsonb(original, blob));
+      expect(json(blob) == R"({"y":{"b":1,"a":2},"x":{}})");
+      auto decoded = original;
+      decoded.clear();
+      expect(not glz::read_jsonb(decoded, blob));
+      expect(decoded == original);
+
+      expect(not glz::write<separate>(original, blob));
+      expect(json(blob) == R"([{"y":[{"b":1},{"a":2}]},{"x":[]}])");
+      decoded.clear();
+      expect(not glz::read_jsonb(decoded, blob));
+      expect(decoded == original);
+   };
+
+   "ranges of pairs with a fixed size or capacity"_test = [&] {
+      std::string blob;
+      expect(not glz::write_jsonb(entries{{"a", 1}, {"b", 2}}, blob));
+
+      std::array<entry, 3> larger{};
+      larger.fill({"old", 9});
+      expect(not glz::read_jsonb(larger, blob));
+      expect(larger == std::array<entry, 3>{{{"a", 1}, {"b", 2}, {}}});
+
+      std::string list;
+      expect(not glz::write<separate>(entries{{"a", 1}, {"b", 2}}, list));
+      for (const auto& input : {blob, list}) {
+         std::array<entry, 1> smaller{};
+         expect(glz::read_jsonb(smaller, input) == glz::error_code::exceeded_static_array_size);
+         glz::inplace_vector<entry, 1> bounded{};
+         expect(glz::read_jsonb(bounded, input) == glz::error_code::exceeded_static_array_size);
+      }
+   };
+
+   "ranges of pairs without concatenate"_test = [&] {
+      const entries original{{"a", 1}, {"b", 2}};
+      std::string blob;
+      expect(not glz::write<separate>(original, blob));
+      entries decoded;
+      expect(not glz::read<separate>(decoded, blob));
+      expect(decoded == original);
+
+      expect(not glz::write_jsonb(original, blob));
+      expect(glz::read<separate>(decoded, blob) == glz::error_code::syntax_error);
+   };
+
+   "pairs with null values are skipped like null members"_test = [&] {
+      const std::vector<nullable_entry> original{{"a", 1}, {"b", std::nullopt}};
+      std::string blob;
+      expect(not glz::write_jsonb(original, blob));
+      expect(json(blob) == R"({"a":1})");
+
+      expect(not glz::write_jsonb(original[1], blob));
+      expect(json(blob) == "{}");
+      nullable_entry pair{"unchanged", 7};
+      expect(not glz::read_jsonb(pair, blob));
+      expect(pair == nullable_entry{"unchanged", 7});
+      constexpr glz::opts all_keys{.format = glz::JSONB, .error_on_missing_keys = true};
+      expect(glz::read<all_keys>(pair, blob) == glz::error_code::missing_key);
+
+      expect(not glz::write<separate>(original, blob));
+      expect(json(blob) == R"([{"a":1},{}])");
+
+      constexpr glz::opts keep_nulls{.format = glz::JSONB, .skip_null_members = false};
+      expect(not glz::write<keep_nulls>(original, blob));
+      expect(json(blob) == R"({"a":1,"b":null})");
+      std::vector<nullable_entry> decoded;
+      expect(not glz::read_jsonb(decoded, blob));
+      expect(decoded == original);
+   };
+
+   "a range of pairs takes one level of nesting, as a map does"_test = [] {
+      for (const size_t depth :
+           {glz::max_recursive_depth_limit - 1, glz::max_recursive_depth_limit, glz::max_recursive_depth_limit + 1}) {
+         // Each level is an object of 4 byte size holding the key "a" and the next level
+         std::string nested{
+            "\x13"
+            "1"};
+         for (size_t i = 0; i < depth; ++i) {
+            const auto n = uint32_t(nested.size() + 2);
+            std::string level{char(0xEC)};
+            for (int shift = 24; shift >= 0; shift -= 8) {
+               level += char((n >> shift) & 0xFF);
+            }
+            nested = level +
+                     "\x17"
+                     "a" +
+                     nested;
+         }
+         std::map<std::string, glz::generic> map;
+         std::vector<std::pair<std::string, glz::generic>> range;
+         const auto ec = glz::read_jsonb(range, nested);
+         expect(ec == glz::read_jsonb(map, nested).ec) << depth;
+      }
+   };
+
+   "truncated and malformed ranges of pairs"_test = [] {
+      std::string whole;
+      expect(not glz::write_jsonb(entries{{"a", 1}, {"b", 100}}, whole));
+      entries decoded;
+      for (size_t n = 0; n < whole.size(); ++n) {
+         // Sized to its contents, so that reading past the end is caught by the sanitizer
+         const std::vector<char> truncated(whole.begin(), whole.begin() + n);
+         expect(bool(glz::read_jsonb(decoded, truncated))) << n;
+      }
+
+      // A key without a value, and a value that runs past the end of its object
+      expect(bool(glz::read_jsonb(decoded, std::string{"\x2C\x17"
+                                                       "a"})));
+      expect(bool(glz::read_jsonb(decoded, std::string{"\x3C\x17"
+                                                       "a\x13"
+                                                       "1"})));
+      // A key that is not text
+      expect(bool(glz::read_jsonb(decoded, std::string{"\x4C\x13"
+                                                       "1\x13"
+                                                       "1"})));
+   };
+
+   "a range of pairs in a variant"_test = [] {
+      const auto round_trip = []<class V>(const V& original) {
+         std::string blob;
+         expect(not glz::write_jsonb(original, blob));
+         V decoded;
+         expect(not glz::read_jsonb(decoded, blob));
+         expect(decoded == original);
+      };
+      using untagged = std::variant<int, std::vector<std::string>, entries>;
+      round_trip(untagged{5});
+      round_trip(untagged{std::vector<std::string>{}});
+      round_trip(untagged{entries{{"a", 1}, {"b", 2}}});
+      round_trip(untagged{entries{}});
+      round_trip(tagged{point{3}});
+      round_trip(tagged{size{4}});
+      round_trip(tagged{entries{{"a", 1}, {"b", 2}}});
+      round_trip(tagged{entries{}});
+
+      // The list form is read by the range of pairs if no other alternative is an array
+      std::string blob;
+      expect(not glz::write<separate>(entries{{"a", 1}}, blob));
+      std::variant<int, entries> decoded;
+      expect(not glz::read_jsonb(decoded, blob));
+      expect(decoded == std::variant<int, entries>{entries{{"a", 1}}});
+
+      // Without concatenate it is an array, so it can be told apart from a map
+      using with_map = std::variant<std::map<std::string, int>, entries>;
+      for (const with_map& original : {with_map{std::map<std::string, int>{{"a", 1}}}, with_map{entries{{"a", 1}}}}) {
+         expect(not glz::write<separate>(original, blob));
+         with_map result;
+         expect(not glz::read<separate>(result, blob));
+         expect(result == original);
+      }
+   };
+
+   "sets and bounded containers of other elements"_test = [] {
+      std::string blob;
+      expect(not glz::write_jsonb(std::set<int>{1, 2, 3}, blob));
+      std::set<int> set{9};
+      expect(not glz::read_jsonb(set, blob));
+      expect(set == std::set<int>{1, 2, 3});
+      glz::inplace_vector<int, 2> bounded{};
+      expect(glz::read_jsonb(bounded, blob) == glz::error_code::exceeded_static_array_size);
    };
 };
 

@@ -1743,6 +1743,11 @@ struct glz::meta<i2829::mimic_seq>
    static constexpr auto value = &i2829::mimic_seq::v;
 };
 
+struct yaml_separate_pairs_opts : glz::yaml::yaml_opts
+{
+   bool concatenate = false;
+};
+
 // A pair is a single-entry mapping, so in block style it nests under its key rather than
 // running onto the key's line (which produced the invalid "value: 0.5: -3.25").
 suite issue_2829_pair_block_layout = [] {
@@ -1807,7 +1812,7 @@ suite issue_2829_pair_block_layout = [] {
 
    "block sequence of pairs uses the compact dash form"_test = [] {
       const std::vector<std::pair<std::string, int>> original{{"a", 1}, {"b", 2}};
-      const auto written = glz::write_yaml(original);
+      const auto written = glz::write_yaml<yaml_separate_pairs_opts{}>(original);
       expect(written.has_value());
       expect(written.value() == "- a: 1\n- b: 2\n") << written.value();
 
@@ -1819,7 +1824,7 @@ suite issue_2829_pair_block_layout = [] {
 
    "block sequence of pairs holding sequences"_test = [] {
       const std::vector<std::pair<std::string, std::vector<int>>> original{{"a", {1, 2}}, {"b", {3}}};
-      const auto written = glz::write_yaml(original);
+      const auto written = glz::write_yaml<yaml_separate_pairs_opts{}>(original);
       expect(written.has_value());
       expect(written.value() ==
              "- a:\n"

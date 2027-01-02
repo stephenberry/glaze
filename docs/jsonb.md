@@ -53,8 +53,8 @@ JSONB encodes every value with a 1–9 byte header (type nibble + payload-size n
 | 8 | TEXTJ | (not emitted, see below) | `std::string` (with JSON escape decoding) |
 | 9 | TEXT5 | (not emitted, see below) | `std::string` (with JSON5 escape decoding) |
 | 10 | TEXTRAW | `std::string`, string literals, reflected field names *(when any byte <0x20, `"`, or `\` is present)* | `std::string`, `std::string_view` |
-| 11 | ARRAY | `std::vector`, tuples, ranges, `std::array`, reflected `glaze_array` | same |
-| 12 | OBJECT | `std::map`, `std::unordered_map`, `std::pair`, reflected structs | same |
+| 11 | ARRAY | `std::vector`, tuples, ranges, `std::array`, reflected `glaze_array` | same, and [ranges of `std::pair`](#pairs) |
+| 12 | OBJECT | `std::map`, `std::unordered_map`, `std::pair`, ranges of `std::pair`, reflected structs | same |
 
 Codes 13–15 are reserved by the spec; Glaze returns `error_code::syntax_error` on read if any appear.
 
@@ -113,6 +113,22 @@ Standard JSON has no representation for `NaN`, `Infinity`, or `-Infinity`. JSONB
 
 `9e999` is outside the representable range of IEEE-754 binary64, so a strict-JSON parser reading the output into `double` yields `±infinity`, round-tripping the value. Parsers targeting a wider float type (`long double`, or 128-bit formats on some platforms) may accept `9e999` as a finite number since `10^999` fits in those ranges, so the infinity semantic is lost. If you need exact fidelity across float widths, keep the value in JSONB rather than routing it through the JSON text form.
 
+## Pairs
+
+A `std::pair` is an object with one entry, and a range of pairs is one object holding all of them, as in JSON:
+
+```c++
+std::vector<std::pair<std::string, int>> entries{{"b", 1}, {"a", 2}};
+std::string buf;
+glz::write_jsonb(entries, buf);   // {"b":1,"a":2}
+```
+
+Reading an object into a range of pairs replaces what the range held, keeping the order of the entries and any repeated keys. An entry whose value is null is left out while `skip_null_members` is on, so a single pair with a null value is an empty object. Reading an empty object into a pair leaves the pair unchanged.
+
+Set the [`concatenate`](options.md#concatenate) option to `false` to write and read an array of one-entry objects instead.
+
+> **Format change.** Glaze 10.0.1 and earlier wrote a range of pairs as an array of one-entry objects. That form still reads, but those versions cannot read the single object.
+
 ## Variants
 
 Variants follow the same pattern as Glaze's JSON handling: the **active alternative is serialized directly**, with no wrapping array or index prefix. On read, Glaze deduces the alternative from the JSONB type code byte.
@@ -123,7 +139,7 @@ std::string buf;
 glz::write_jsonb(v, buf);   // identical bytes to writing the std::string directly
 ```
 
-Auto-deduction requires that the variant has **at most one alternative per JSONB category** (bool, int, float, string, array, object, null). Because JSONB has distinct INT and FLOAT type codes, `std::variant<int, double>` auto-deduces in JSONB even though it cannot in Glaze's JSON. The check is enforced at compile time via `static_assert` on the reader.
+Auto-deduction requires that the variant has **at most one alternative per JSONB category** (bool, int, float, string, array, object, null). Because JSONB has distinct INT and FLOAT type codes, `std::variant<int, double>` auto-deduces in JSONB even though it cannot in Glaze's JSON. The check is enforced at compile time via `static_assert` on the reader. A range of pairs counts as an object, or as an array when `concatenate` is off.
 
 ### Tagged variants
 
@@ -224,6 +240,7 @@ The following `glz::opts` fields influence JSONB read/write:
 | `error_on_unknown_keys` | `true` | Error vs silently skip unknown object keys on read |
 | `error_on_missing_keys` | `false` | Error if a required (non-nullable) reflected field is absent on read |
 | `skip_null_members` | `true` | Omit null `optional`/`unique_ptr`/`shared_ptr` fields when writing objects |
+| `concatenate` | *(custom)* | Write and read a range of pairs as one object (the default) or as an array of one-entry objects |
 | `error_on_const_read` | *(custom)* | Error vs silently skip when the target is const |
 | `skip_default_members` | *(custom)* | Omit fields equal to their zero/empty value when writing. Must be added via a custom opts struct |
 | `max_string_length` | *(custom)* | Cap string allocation size on read |
