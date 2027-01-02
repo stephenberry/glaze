@@ -87,6 +87,22 @@ ec = glz::write_cbor(value, buffer); // map(2), no per-element type information
 
 Reading into a `glz::generic` accepts every CBOR major type that has a JSON counterpart. Byte strings, semantic tags, and the simple values other than `false`, `true`, and `null` do not — so a tagged item (a date, a bignum, a COSE structure) has to be read into a type that models it rather than into a `glz::generic`.
 
+## Pairs
+
+A `std::pair` is a map with one entry, and a range of pairs is one map holding all of them, as in JSON:
+
+```c++
+std::vector<std::pair<std::string, int>> entries{{"b", 1}, {"a", 2}};
+std::string buffer{};
+auto ec = glz::write_cbor(entries, buffer); // map(2): {"b": 1, "a": 2}
+```
+
+Reading a map into a range of pairs replaces what the range held, keeping the order of the entries and any repeated keys. An entry whose value is null is left out while `skip_null_members` is on, so a single pair with a null value is an empty map. Reading an empty map into a pair leaves the pair unchanged.
+
+Set the [`concatenate`](options.md#concatenate) option to `false` to write and read an array of one-entry maps instead.
+
+> **Wire format change.** Glaze 10.0.1 and earlier wrote a range of pairs as an array of one-entry maps. That form still reads, but those versions cannot read the single map.
+
 ## CBOR to JSON Conversion
 
 `glz::cbor_to_json` converts a buffer of CBOR directly to a buffer of JSON.

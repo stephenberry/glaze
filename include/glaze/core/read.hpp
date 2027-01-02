@@ -4,7 +4,9 @@
 #pragma once
 
 #include <algorithm>
+#include <iterator>
 #include <span>
+#include <utility>
 
 #include "glaze/api/std/span.hpp"
 #include "glaze/core/buffer_traits.hpp"
@@ -35,6 +37,77 @@ namespace glz
       }
       return false;
    }
+
+   // Overwrites a range of pairs, such as std::vector<std::pair<K, V>>, with the entries of an object. No key is
+   // looked up: the entries are stored in the order they come, repeated keys included. Call `next` once for each
+   // entry and `finish` after the last one.
+   template <class T>
+   struct pair_range_reader
+   {
+      using entry_t = range_value_t<T>;
+
+      static constexpr bool set_like = !resizable<T> && !emplace_backable<T> && emplaceable<T>;
+      // Anything else has a fixed number of slots, such as std::array or std::span, and is filled in place
+      static constexpr bool growable = resizable<T> || emplace_backable<T> || set_like;
+
+      T& range;
+      size_t count{};
+      decltype(std::declval<T&>().begin()) slot{}; // the next one to fill, when not growable
+
+      explicit pair_range_reader(T& value) : range(value)
+      {
+         if constexpr (growable) {
+            range.clear();
+         }
+         else {
+            slot = range.begin();
+         }
+      }
+
+      // `read_entry` is given the pair to read into, and sets ctx.error if it fails
+      void next(is_context auto& ctx, auto&& read_entry)
+      {
+         if (exceeds_capacity(range, count + 1, ctx)) [[unlikely]] {
+            return;
+         }
+         if constexpr (emplace_backable<T>) {
+            read_entry(range.emplace_back());
+         }
+         else if constexpr (set_like) {
+            entry_t entry{};
+            read_entry(entry);
+            if (bool(ctx.error)) [[unlikely]] {
+               return;
+            }
+            range.emplace(std::move(entry));
+         }
+         else if constexpr (resizable<T>) {
+            // Growing may invalidate any iterator held across it, so the position is found again each time
+            range.resize(count + 1);
+            read_entry(*std::next(range.begin(), count));
+         }
+         else {
+            if (slot == range.end()) [[unlikely]] {
+               ctx.error = error_code::exceeded_static_array_size;
+               return;
+            }
+            *slot = entry_t{}; // an entry may leave part of its pair unread, which must not keep an old value
+            read_entry(*slot);
+            ++slot;
+         }
+         ++count;
+      }
+
+      // Resets the slots that the object had no entry for
+      void finish()
+      {
+         if constexpr (!growable) {
+            for (; slot != range.end(); ++slot) {
+               *slot = entry_t{};
+            }
+         }
+      }
+   };
 
    template <auto Opts>
    auto read_iterators(contiguous auto&& buffer) noexcept

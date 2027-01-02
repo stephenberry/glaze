@@ -428,7 +428,9 @@ Reads/writes boolean values as `1` and `0` instead of `true` and `false`.
 When `true` (default), includes type discriminator information for variant types.
 
 #### `concatenate`
-When `true` (default), ranges of `std::pair` are written as a single object with pairs as key-value entries.
+When `true` (default), ranges of `std::pair` are written as a single object with pairs as key-value entries, and read from one. When `false`, they are an array of one-entry objects.
+
+CBOR, JSONB and YAML wrote the array whatever this option said in Glaze 10.0.1 and earlier, so they still read it when the option is `true`.
 
 #### `allow_conversions`
 When `true` (default), BEVE allows implicit type conversions (e.g., reading a `double` into a `float`).

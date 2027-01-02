@@ -1098,6 +1098,93 @@ namespace glz
          (void)take(length);
       }
 
+      // Reads the one map that a range of pairs is written as. The initial byte has already been consumed.
+      template <auto Opts>
+      static void read_entries(auto& value, is_context auto& ctx, auto& it, auto end, const uint8_t additional_info)
+      {
+         using namespace cbor;
+
+         depth_guard guard{ctx};
+         if (!guard) [[unlikely]] {
+            return;
+         }
+
+         const auto exceeds_max_map_size = [&](const uint64_t count) {
+            if constexpr (check_max_map_size(Opts) > 0) {
+               if (count > check_max_map_size(Opts)) [[unlikely]] {
+                  ctx.error = error_code::invalid_length;
+                  return true;
+               }
+            }
+            if constexpr (has_runtime_max_map_size<std::decay_t<decltype(ctx)>>) {
+               if (ctx.max_map_size > 0 && count > ctx.max_map_size) [[unlikely]] {
+                  ctx.error = error_code::invalid_length;
+                  return true;
+               }
+            }
+            return false;
+         };
+
+         const auto read_entry = [&](auto& entry) {
+            parse<CBOR>::op<Opts>(entry.first, ctx, it, end);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            parse<CBOR>::op<Opts>(entry.second, ctx, it, end);
+         };
+
+         pair_range_reader entries{value};
+
+         if (additional_info == info::indefinite) {
+            while (true) {
+               if (it >= end) [[unlikely]] {
+                  ctx.error = error_code::unexpected_end;
+                  return;
+               }
+
+               uint8_t peek;
+               std::memcpy(&peek, it, 1);
+               if (peek == initial_byte(major::simple, simple::break_code)) {
+                  ++it;
+                  break;
+               }
+
+               // A break code rather than a count ends this map, so the limit is enforced as it grows
+               if (exceeds_max_map_size(entries.count + 1)) [[unlikely]]
+                  return;
+               entries.next(ctx, read_entry);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+            }
+         }
+         else {
+            const uint64_t count = cbor_detail::decode_arg(ctx, it, end, additional_info);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+
+            // An entry takes at least two bytes, which bounds the count before anything is allocated for it.
+            // Tested as a division, as in the map reader, so that an untrusted count cannot overflow.
+            if (count > static_cast<uint64_t>(end - it) / 2) [[unlikely]] {
+               ctx.error = error_code::unexpected_end;
+               return;
+            }
+            if (exceeds_max_map_size(count)) [[unlikely]]
+               return;
+            if (exceeds_capacity(value, static_cast<size_t>(count), ctx)) [[unlikely]]
+               return;
+
+            if constexpr (has_reserve<T>) {
+               value.reserve(static_cast<size_t>(count));
+            }
+            for (uint64_t i = 0; i < count; ++i) {
+               entries.next(ctx, read_entry);
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+            }
+         }
+
+         entries.finish();
+      }
+
       template <auto Opts>
       static void op(auto& value, is_context auto& ctx, auto& it, auto end)
       {
@@ -1122,6 +1209,16 @@ namespace glz
 
          const uint8_t major_type = get_major_type(initial);
          const uint8_t additional_info = get_additional_info(initial);
+
+         // A range of pairs is one map. A list of one-entry maps is also accepted, and is read as the array it
+         // is below: `concatenate` off writes it, as did Glaze before v10.1.0.
+         if constexpr (pair_range_t<T> && check_concatenate(Opts)) {
+            if (major_type == major::map) {
+               ++it; // consume the initial byte
+               read_entries<Opts>(value, ctx, it, end, additional_info);
+               return;
+            }
+         }
 
          // A byte-like range also accepts a CBOR byte string, which is what the contiguous byte
          // ranges write for the same bytes.
@@ -1783,7 +1880,8 @@ namespace glz
       }
    };
 
-   // Pairs
+   // Pairs: a map with one entry. An empty map leaves the pair unchanged, as its value was a null that the writer
+   // skipped.
    template <pair_t T>
    struct from<CBOR, T> final
    {
@@ -1818,6 +1916,12 @@ namespace glz
          if (bool(ctx.error)) [[unlikely]]
             return;
 
+         if (count == 0) {
+            if constexpr (Opts.error_on_missing_keys) {
+               ctx.error = error_code::missing_key;
+            }
+            return;
+         }
          if (count != 1) [[unlikely]] {
             ctx.error = error_code::syntax_error;
             return;

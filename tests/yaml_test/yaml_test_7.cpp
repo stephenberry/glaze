@@ -1,6 +1,7 @@
 // Glaze Library
 // For the license information refer to glaze.hpp
 
+#include "glaze/containers/inplace_vector.hpp"
 #include "yaml_test_common.hpp"
 
 // GitHub issue #2878: a string must round trip exactly whatever its line breaks and whitespace.
@@ -470,5 +471,280 @@ suite issue_3160_tests = [] {
    "a comment touching a comma in a flow mapping is rejected"_test = [] {
       std::map<std::string, int> m{};
       expect(bool(glz::read_yaml(m, std::string_view{"{a: 1,# c\n b: 2}"})));
+   };
+};
+
+namespace yaml_pair_ranges
+{
+   using entry = std::pair<std::string, int>;
+   using nullable_entry = std::pair<std::string, std::optional<int>>;
+   using entries = std::vector<entry>;
+
+   struct separate_pairs_opts : glz::yaml::yaml_opts
+   {
+      bool concatenate = false;
+   };
+
+   constexpr glz::yaml::yaml_opts block{};
+   constexpr glz::yaml::yaml_opts flow{.flow_style = true};
+   constexpr separate_pairs_opts separate{};
+   constexpr separate_pairs_opts separate_flow{{.flow_style = true}};
+
+   struct inner
+   {
+      entries m{};
+      int x{};
+      bool operator==(const inner&) const = default;
+   };
+
+   // A range of pairs in every position, each followed by something that it must not swallow
+   struct outer
+   {
+      entries empty{};
+      entries m{};
+      inner in{};
+      std::vector<inner> list{};
+      std::map<std::string, entries> map{};
+      std::optional<entries> opt{};
+      std::array<entry, 2> fixed{};
+      std::vector<entries> nested{};
+      std::vector<std::pair<std::string, entries>> pairs{};
+      int last{};
+      bool operator==(const outer&) const = default;
+   };
+
+   template <auto WriteOpts, auto ReadOpts>
+   void round_trip(const auto& original)
+   {
+      const auto written = glz::write_yaml<WriteOpts>(original);
+      expect(written.has_value());
+      std::remove_cvref_t<decltype(original)> decoded{};
+      const auto ec = glz::read_yaml<ReadOpts>(decoded, written.value());
+      expect(!ec) << glz::format_error(ec, written.value());
+      expect(decoded == original) << written.value();
+   }
+
+   // In both styles, and from the list of one-entry mappings that earlier versions wrote
+   void round_trip_all(const auto& original)
+   {
+      round_trip<block, block>(original);
+      round_trip<flow, block>(original);
+      round_trip<separate, block>(original);
+      round_trip<separate_flow, block>(original);
+      round_trip<separate, separate>(original);
+      round_trip<separate_flow, separate>(original);
+   }
+}
+
+// As in JSON, a range of pairs is one mapping unless `concatenate` is off
+suite yaml_pair_range_tests = [] {
+   using namespace yaml_pair_ranges;
+
+   "a range of pairs is one mapping"_test = [] {
+      const entries original{{"b", 1}, {"a", 2}, {"b", 3}};
+      expect(glz::write_yaml(original).value() == "b: 1\na: 2\nb: 3\n");
+      expect(glz::write_yaml<flow>(original).value() == "{b: 1, a: 2, b: 3}");
+      expect(glz::write_yaml(entries{}).value() == "{}");
+
+      // The order and the repeated key are kept, and what was there before is not
+      entries decoded{{"old", 9}, {"old", 9}, {"old", 9}, {"old", 9}};
+      expect(!glz::read_yaml(decoded, std::string{"b: 1\na: 2\nb: 3\n"}));
+      expect(decoded == original);
+      expect(!glz::read_yaml(decoded, std::string{"{}"}));
+      expect(decoded.empty());
+   };
+
+   "every kind of range of pairs round trips"_test = [] {
+      round_trip_all(entries{{"a", 1}, {"b", 2}});
+      round_trip_all(entries{});
+      round_trip_all(std::deque<entry>{{"a", 1}, {"b", 2}});
+      round_trip_all(std::list<entry>{{"a", 1}, {"b", 2}});
+      round_trip_all(std::set<entry>{{"a", 1}, {"b", 2}});
+      round_trip_all(std::array<entry, 2>{{{"a", 1}, {"b", 2}}});
+      round_trip_all(glz::inplace_vector<entry, 2>{{"a", 1}, {"b", 2}});
+      round_trip_all(std::vector<std::pair<int, std::string>>{{2, "x"}, {-1, "y"}, {2, "z"}});
+      // Keys that could be taken for something else
+      round_trip_all(
+         entries{{"-", 1}, {"- a", 2}, {"[x]", 3}, {"", 4}, {"a: b", 5}, {"-a", 6}, {"{}", 7}, {"x\ny", 8}});
+   };
+
+   "a range of pairs in every position"_test = [] {
+      const entries two{{"b", 1}, {"a", 2}};
+      outer value{{},
+                  two,
+                  {two, 5},
+                  {{two, 6}, {{}, 7}, {two, 8}},
+                  {{"k", two}, {"l", {}}},
+                  two,
+                  {{{"b", 1}, {"a", 2}}},
+                  {two, {}, two},
+                  {{"p", two}, {"q", {}}},
+                  9};
+      round_trip_all(value);
+      value.opt.reset();
+      round_trip_all(value);
+
+      expect(glz::write_yaml(inner{two, 5}).value() == "m:\n  b: 1\n  a: 2\nx: 5\n");
+      expect(glz::write_yaml(inner{{}, 5}).value() == "m: {}\nx: 5\n");
+   };
+
+   "ranges of pairs with a fixed size or capacity"_test = [] {
+      const std::string yaml = "a: 1\nb: 2\n";
+      std::array<entry, 3> larger{};
+      larger.fill({"old", 9});
+      expect(!glz::read_yaml(larger, yaml));
+      expect(larger == std::array<entry, 3>{{{"a", 1}, {"b", 2}, {}}});
+
+      for (const std::string& input : {yaml, std::string{"{a: 1, b: 2}"}}) {
+         std::array<entry, 1> smaller{};
+         expect(glz::read_yaml(smaller, input) == glz::error_code::exceeded_static_array_size);
+         glz::inplace_vector<entry, 1> bounded{};
+         expect(glz::read_yaml(bounded, input) == glz::error_code::exceeded_static_array_size);
+      }
+   };
+
+   "ranges of pairs without concatenate"_test = [] {
+      const entries original{{"a", 1}, {"b", 2}};
+      expect(glz::write_yaml<separate>(original).value() == "- a: 1\n- b: 2\n");
+      expect(glz::write_yaml<separate_flow>(original).value() == "[{a: 1}, {b: 2}]");
+      entries decoded;
+      expect(bool(glz::read_yaml<separate>(decoded, std::string{"a: 1\nb: 2\n"})));
+      expect(bool(glz::read_yaml<separate>(decoded, std::string{"{a: 1, b: 2}"})));
+   };
+
+   // Maps as well, which used to write a null entry whatever skip_null_members said
+   "null entries are skipped like null members"_test = [] {
+      const std::vector<nullable_entry> range{{"a", 1}, {"b", std::nullopt}};
+      const std::map<std::string, std::optional<int>> map{range.begin(), range.end()};
+      constexpr glz::yaml::yaml_opts keep_nulls{.skip_null_members = false};
+
+      expect(glz::write_yaml(range).value() == "a: 1\n");
+      expect(glz::write_yaml(map).value() == "a: 1\n");
+      expect(glz::write_yaml<flow>(range).value() == "{a: 1}");
+      expect(glz::write_yaml<flow>(map).value() == "{a: 1}");
+      expect(glz::write_yaml<keep_nulls>(range).value() == "a: 1\nb: null\n");
+      expect(glz::write_yaml<keep_nulls>(map).value() == "a: 1\nb: null\n");
+      expect(glz::write_yaml<separate>(range).value() == "- a: 1\n- {}\n");
+
+      // Nothing is left to write, which is the empty mapping wherever it appears
+      const std::vector<nullable_entry> nulls{range[1]};
+      expect(glz::write_yaml(nulls).value() == "{}");
+      expect(glz::write_yaml(std::vector{nulls, range}).value() == "- {}\n-\n  a: 1\n");
+      expect(glz::write_yaml(std::map<std::string, std::vector<nullable_entry>>{{"k", nulls}}).value() == "k: {}\n");
+
+      // A single pair is then empty too, and reading it leaves the pair unchanged
+      expect(glz::write_yaml(range[1]).value() == "{}");
+      expect(glz::write_yaml<flow>(range[1]).value() == "{}");
+      expect(glz::write_yaml(std::map<std::string, nullable_entry>{{"k", range[1]}}).value() == "k: {}\n");
+      nullable_entry pair{"unchanged", 7};
+      expect(!glz::read_yaml(pair, std::string{"{}"}));
+      expect(pair == nullable_entry{"unchanged", 7});
+
+      std::vector<nullable_entry> decoded;
+      expect(!glz::read_yaml(decoded, std::string{"a: 1\nb: null\n"}));
+      expect(decoded == range);
+
+      // A null that a dynamic value holds is a value of its own, as in JSON
+      glz::generic dynamic{};
+      expect(!glz::read_json(dynamic, R"({"a":null})"));
+      expect(glz::write_yaml(dynamic).value() == "a: null\n");
+   };
+
+   // Whatever a map reads, a range of pairs reads as the same entries
+   "a range of pairs reads what a map reads"_test = [] {
+      for (const std::string yaml :
+           {"# c\na: 1\nb: 2\n", "---\na: 1\n...\n", "  a: 1\n  b: 2\n", "!!map\na: 1\n", "!!map {a: 1}", "&x\na: 1\n",
+            "&x {a: 1, b: 2}", "{ # c\n a: 1,\n b: 2\n}", "? a\n: 1\n", "[x]: 1\ny: 2\n", "-a: 1\n-b: 2\n", "-5: 1\n",
+            // and rejects what a map rejects
+            "!!seq {a: 1}", "!!map [{a: 1}]", "{a: 1}x", "a", "a: 1\nb", "a: 1\n b: 2\n", "null"}) {
+         std::map<std::string, int> map;
+         entries range;
+         const auto ec = glz::read_yaml(map, yaml);
+         expect(glz::read_yaml(range, yaml) == ec.ec) << yaml;
+         if (!ec) {
+            expect(range == entries(map.begin(), map.end())) << yaml;
+         }
+      }
+   };
+
+   "a range of pairs reads the lists it read before"_test = [] {
+      for (const std::string yaml : {"# c\n- a: 1\n- b: 2\n", "---\n- a: 1\n", "  - a: 1\n  - b: 2\n", "!!seq [{a: 1}]",
+                                     "&x [{a: 1}]", "-\n  a: 1\n", "[a: 1, b: 2]", "- {}\n- a: 1\n",
+                                     // and rejects the ones that it rejected
+                                     "&x\n- a: 1\n", "- a: 1\n  b: 2\n", "[{a: 1}] x", "[{a: 1}"}) {
+         entries before;
+         entries after;
+         const auto ec = glz::read_yaml<separate>(before, yaml);
+         expect(glz::read_yaml(after, yaml) == ec.ec) << yaml;
+         if (!ec) {
+            expect(after == before) << yaml;
+         }
+      }
+
+      // As a member, where the sequence may share its key's column
+      for (const std::string yaml :
+           {"m:\n- a: 1\n- b: 2\nx: 3\n", "m:\n  - a: 1\n  - b: 2\nx: 3\n", "m:\n  # c\n  - a: 1\n\n  - b: 2\nx: 3\n",
+            "m: [{a: 1}]\nx: 3\n", "m:\n  - a: 1\n - b: 2\nx: 3\n", "m: &q\n  - a: 1\nx: 3\n"}) {
+         inner before;
+         inner after;
+         const auto ec = glz::read_yaml<separate>(before, yaml);
+         expect(glz::read_yaml(after, yaml) == ec.ec) << yaml;
+         if (!ec) {
+            expect(after == before) << yaml;
+         }
+      }
+   };
+
+   "aliases to a range of pairs"_test = [] {
+      for (const std::string yaml : {"m: &x {a: 1, b: 2}\nn: *x\n", "m: &x\n  a: 1\n  b: 2\nn: *x\n"}) {
+         std::map<std::string, entries> decoded;
+         const auto ec = glz::read_yaml(decoded, yaml);
+         expect(!ec) << glz::format_error(ec, yaml);
+         expect(decoded["m"] == entries{{"a", 1}, {"b", 2}});
+         expect(decoded["n"] == decoded["m"]);
+      }
+   };
+
+   // The map reader shares this, and used to accept a flow mapping that ends after its '{' or a comma
+   "truncated flow mappings are rejected"_test = [] {
+      const std::string whole = "{a: 1, b: 2}";
+      for (size_t n = 1; n < whole.size(); ++n) {
+         // Sized to its contents, so that reading past the end is caught by the sanitizer
+         const std::vector<char> truncated(whole.begin(), whole.begin() + n);
+         entries range;
+         expect(bool(glz::read_yaml(range, truncated))) << n;
+         std::map<std::string, int> map;
+         expect(bool(glz::read_yaml(map, truncated))) << n;
+      }
+   };
+
+   "a range of pairs takes one level of nesting, as a map does"_test = [] {
+      const size_t limit = glz::yaml::max_yaml_recursive_depth;
+      for (const size_t depth : {limit - 1, limit, limit + 1}) {
+         std::string nested;
+         for (size_t i = 0; i < depth; ++i) {
+            nested += "{a: ";
+         }
+         nested += '1' + std::string(depth, '}');
+         std::map<std::string, glz::generic> map;
+         std::vector<std::pair<std::string, glz::generic>> range;
+         const auto ec = glz::read_yaml(range, nested);
+         expect(ec == glz::read_yaml(map, nested).ec) << depth;
+         expect(bool(ec) == (depth > limit)) << depth;
+      }
+   };
+
+   "a range of pairs in a variant"_test = [] {
+      using V = std::variant<int, std::string, std::vector<int>, entries>;
+      for (const V& original : {V{5}, V{"text"}, V{std::vector<int>{1, 2}}, V{std::vector<int>{}},
+                                V{entries{{"a", 1}, {"b", 2}}}, V{entries{}}}) {
+         round_trip<block, block>(original);
+         round_trip<flow, block>(original);
+         round_trip<block, block>(std::map<std::string, V>{{"k", original}, {"l", 1}});
+         round_trip<block, block>(std::vector<V>{original, 1});
+      }
+      using with_list = std::variant<int, entries>;
+      round_trip<separate, block>(with_list{entries{{"a", 1}, {"b", 2}}});
+      round_trip<separate_flow, block>(with_list{entries{{"a", 1}, {"b", 2}}});
    };
 };

@@ -2626,23 +2626,23 @@ namespace glz
       // treat wrappers as transparent: glaze_value_t and nullable types (std::optional,
       // smart/raw pointers) delegate the block parse to what they hold, unchanged.
 
-      // Maps -- and variants, which may resolve to one -- run parse_block_mapping_loop in
-      // discover mode: they find their own key column and judge dedent against the pushed
-      // indent as a strict parent. The parent must therefore push the column *outside* the
-      // value (nested_indent - 1).
-      template <class T>
+      // Maps -- and variants, which may resolve to one, and ranges of pairs, which are read as
+      // one unless `concatenate` is off -- run parse_block_mapping_loop in discover mode: they
+      // find their own key column and judge dedent against the pushed indent as a strict parent.
+      // The parent must therefore push the column *outside* the value (nested_indent - 1).
+      template <auto Opts, class T>
       constexpr bool discovers_own_block_mapping_indent()
       {
          using V = std::remove_cvref_t<T>;
-         if constexpr (readable_map_t<V> || is_variant<V>) {
+         if constexpr (readable_map_t<V> || is_variant<V> || (pair_range_t<V> && check_concatenate(Opts))) {
             return true;
          }
          else if constexpr (glaze_value_t<V>) {
             return discovers_own_block_mapping_indent<
-               std::decay_t<decltype(get_member(std::declval<V&>(), meta_wrapper_v<V>))>>();
+               Opts, std::decay_t<decltype(get_member(std::declval<V&>(), meta_wrapper_v<V>))>>();
          }
          else if constexpr (nullable_like<V>) {
-            return discovers_own_block_mapping_indent<std::remove_cvref_t<decltype(*std::declval<V&>())>>();
+            return discovers_own_block_mapping_indent<Opts, std::remove_cvref_t<decltype(*std::declval<V&>())>>();
          }
          else {
             return false;
@@ -3519,6 +3519,35 @@ namespace glz
          return ctx.current_indent() + 1;
       }
 
+      // Parse a sequence in either style. The node's preamble has been read from `it` up to `peek`, where the
+      // sequence begins.
+      template <auto Opts, class T, class Ctx, class It, class Peek, class End>
+      inline void parse_sequence_node(T& value, Ctx& ctx, It& it, const Peek& peek, End end,
+                                      const node_preamble_state& preamble)
+      {
+         if (*peek == '[') {
+            // Flow sequence - consume whitespace and parse
+            it = peek;
+            parse_flow_sequence<Opts>(value, ctx, it, end);
+         }
+         else if (*peek == '-') {
+            // Block sequence - don't consume leading whitespace, let parse_block_sequence handle it
+            // But if there was a tag, we need to advance past it
+            if (preamble.tag != yaml_tag::none || preamble.node_props.has_anchor) {
+               it = peek;
+            }
+            const int32_t seq_indent = *it == '-' ? block_sequence_indent(ctx) : ctx.current_indent();
+            parse_block_sequence<Opts>(value, ctx, it, end, seq_indent);
+         }
+         else {
+            ctx.error = error_code::syntax_error;
+         }
+      }
+
+      // Parse a range of pairs, which is one mapping or a sequence of one-entry mappings (defined with the maps)
+      template <auto Opts, class T, class Ctx, class It, class End>
+      inline void parse_pair_range(T& value, Ctx& ctx, It& it, End end);
+
       // Detect whether there is nested block content after a `key:` with no same-line value.
       // Called with `it` positioned after the colon and any trailing inline whitespace.
       // Peeks ahead past blank lines and comment-only lines to find the first content line.
@@ -4098,7 +4127,7 @@ namespace glz
                                  int32_t nested_indent = detect_nested_value_indent(ctx, it, end, line_indent);
                                  if (nested_indent >= 0) {
                                     skip_to_content(it, end);
-                                    if constexpr (discovers_own_block_mapping_indent<member_type>()) {
+                                    if constexpr (discovers_own_block_mapping_indent<Opts, member_type>()) {
                                        if (!ctx.push_indent(nested_indent - 1)) [[unlikely]]
                                           return false;
                                     }
@@ -4167,6 +4196,16 @@ namespace glz
       requires(readable_array_t<T> && !emplace_backable<T> && emplaceable<T>)
    struct from<YAML, T>
    {
+      // A range of pairs is one mapping, unless `concatenate` is off
+      template <auto Opts, class It>
+         requires(pair_range_t<T> && check_concatenate(Opts) == true)
+      static void op(auto&& value, is_context auto&& ctx, It&& it, auto end)
+      {
+         if (bool(ctx.error)) [[unlikely]]
+            return;
+         yaml::parse_pair_range<Opts>(value, ctx, it, end);
+      }
+
       template <auto Opts, class It>
       static void op(auto&& value, is_context auto&& ctx, It&& it, auto end)
       {
@@ -4188,22 +4227,7 @@ namespace glz
          if (!guard) [[unlikely]]
             return;
 
-         if (*peek == '[') {
-            // Flow sequence
-            it = peek;
-            yaml::parse_flow_sequence<Opts>(value, ctx, it, end);
-         }
-         else if (*peek == '-') {
-            // Block sequence
-            if (preamble.tag != yaml::yaml_tag::none || preamble.node_props.has_anchor) {
-               it = peek;
-            }
-            const int32_t seq_indent = *it == '-' ? yaml::block_sequence_indent(ctx) : ctx.current_indent();
-            yaml::parse_block_sequence<Opts>(value, ctx, it, end, seq_indent);
-         }
-         else {
-            ctx.error = error_code::syntax_error;
-         }
+         yaml::parse_sequence_node<Opts>(value, ctx, it, peek, end, preamble);
 
          yaml::finalize_node_anchor(preamble.node_props, ctx, it);
       }
@@ -4214,6 +4238,16 @@ namespace glz
       requires(readable_array_t<T> && (emplace_backable<T> || !resizable<T>) && !emplaceable<T>)
    struct from<YAML, T>
    {
+      // A range of pairs is one mapping, unless `concatenate` is off
+      template <auto Opts, class It>
+         requires(pair_range_t<T> && check_concatenate(Opts) == true)
+      static void op(auto&& value, is_context auto&& ctx, It&& it, auto end)
+      {
+         if (bool(ctx.error)) [[unlikely]]
+            return;
+         yaml::parse_pair_range<Opts>(value, ctx, it, end);
+      }
+
       template <auto Opts, class It>
       static void op(auto&& value, is_context auto&& ctx, It&& it, auto end)
       {
@@ -4234,23 +4268,7 @@ namespace glz
          if (!guard) [[unlikely]]
             return;
 
-         if (*peek == '[') {
-            // Flow sequence - consume whitespace and parse
-            it = peek;
-            yaml::parse_flow_sequence<Opts>(value, ctx, it, end);
-         }
-         else if (*peek == '-') {
-            // Block sequence - don't consume leading whitespace, let parse_block_sequence handle it
-            // But if there was a tag, we need to advance past it
-            if (preamble.tag != yaml::yaml_tag::none || preamble.node_props.has_anchor) {
-               it = peek;
-            }
-            const int32_t seq_indent = *it == '-' ? yaml::block_sequence_indent(ctx) : ctx.current_indent();
-            yaml::parse_block_sequence<Opts>(value, ctx, it, end, seq_indent);
-         }
-         else {
-            ctx.error = error_code::syntax_error;
-         }
+         yaml::parse_sequence_node<Opts>(value, ctx, it, peek, end, preamble);
 
          yaml::finalize_node_anchor(preamble.node_props, ctx, it);
       }
@@ -4615,57 +4633,14 @@ namespace glz
       }
    };
 
-   // Maps (std::map, std::unordered_map, etc.)
-   template <readable_map_t T>
-   struct from<YAML, T>
+   namespace yaml
    {
-      template <auto Opts, class It>
-      static void op(auto&& value, is_context auto&& ctx, It&& it, auto end)
+      // Parse the entries of a mapping in either style, `{key: value, ...}` or one `key: value` per line,
+      // positioned at the first of them. Each is passed to `add_entry(Key&&, Val&&)`, which stores it or sets
+      // ctx.error.
+      template <auto Opts, class key_t, class val_t, class Ctx, class It, class End, class AddEntry>
+      inline void parse_mapping_entries(Ctx& ctx, It& it, End end, AddEntry&& add_entry)
       {
-         if (bool(ctx.error)) [[unlikely]]
-            return;
-
-         yaml::node_preamble_state preamble{};
-         if (yaml::parse_node_preamble<Opts, yaml::node_property_policy{true, true, false, false}>(
-                value, ctx, it, end, preamble, [](yaml::yaml_tag tag) { return yaml::tag_valid_for_map(tag); }))
-            return;
-
-         depth_guard guard{ctx, yaml::max_yaml_recursive_depth};
-         if (!guard) [[unlikely]]
-            return;
-
-         using key_t = typename std::remove_cvref_t<T>::key_type;
-         using val_t = typename std::remove_cvref_t<T>::mapped_type;
-
-         // Reading a YAML mapping MERGES into the target: an entry overwrites the
-         // value of a key that existed before the read and adds new keys, while
-         // pre-existing keys the document does not mention are preserved (like a
-         // struct/object read, and like json/read.hpp's per-key value[key]).
-         // Within a single document a repeated key keeps its FIRST value -- YAML
-         // mappings disallow duplicate keys and the conformance suite expects
-         // first-wins, which falls out of emplace into an empty map. Any
-         // pre-existing entry the document leaves untouched is restored on scope
-         // exit (including error paths). When the target starts empty (the common
-         // case) this is a no-op with negligible cost.
-         std::remove_cvref_t<T> preexisting_entries;
-         if (!value.empty()) {
-            preexisting_entries = std::move(value);
-            value.clear();
-         }
-         struct merge_restore_guard
-         {
-            std::remove_cvref_t<T>& target;
-            std::remove_cvref_t<T>& saved;
-            ~merge_restore_guard()
-            {
-               // emplace is a no-op for keys the document already wrote, so only
-               // untouched pre-existing entries are put back.
-               for (auto& entry : saved) {
-                  target.emplace(entry.first, std::move(entry.second));
-               }
-            }
-         } merge_restore{value, preexisting_entries};
-
          const bool treat_as_block_mapping =
             !yaml::check_flow_context(Opts) && *it == '{' && yaml::inline_value_has_plain_mapping_indicator(it, end);
 
@@ -4679,19 +4654,21 @@ namespace glz
             if (it != end && *it == '}') {
                ++it;
                yaml::validate_flow_node_adjacent_tail(ctx, it, end);
-               if (bool(ctx.error)) [[unlikely]]
-                  return;
-               yaml::finalize_node_anchor(preamble.node_props, ctx, it);
                return;
             }
 
-            while (it != end) {
+            while (true) {
                // Whitespace, line breaks and comments may precede an entry or the closing brace.
                yaml::skip_flow_ws_and_newlines(ctx, it, end);
                if (bool(ctx.error)) [[unlikely]]
                   return;
 
-               if (it != end && *it == '}') {
+               if (it == end) [[unlikely]] {
+                  ctx.error = error_code::unexpected_end; // the closing brace is missing
+                  return;
+               }
+
+               if (*it == '}') {
                   ++it;
                   yaml::validate_flow_node_adjacent_tail(ctx, it, end);
                   if (bool(ctx.error)) [[unlikely]]
@@ -4795,7 +4772,9 @@ namespace glz
                   if (!parse_implicit_null(val)) [[unlikely]]
                      return;
 
-                  value.emplace(std::move(key), std::move(val));
+                  add_entry(std::move(key), std::move(val));
+                  if (bool(ctx.error)) [[unlikely]]
+                     return;
 
                   if (*it == '}') {
                      ++it;
@@ -4825,7 +4804,9 @@ namespace glz
                   if (!parse_implicit_null(val)) [[unlikely]]
                      return;
 
-                  value.emplace(std::move(key), std::move(val));
+                  add_entry(std::move(key), std::move(val));
+                  if (bool(ctx.error)) [[unlikely]]
+                     return;
 
                   if (*it == '}') {
                      ++it;
@@ -4845,7 +4826,9 @@ namespace glz
                if (bool(ctx.error)) [[unlikely]]
                   return;
 
-               value.emplace(std::move(key), std::move(val));
+               add_entry(std::move(key), std::move(val));
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
 
                // Whitespace, line breaks and comments may separate the value from the comma or
                // closing brace that follows it.
@@ -5145,8 +5128,8 @@ namespace glz
                            return false;
                      }
 
-                     value.emplace(std::move(key), std::move(val));
-                     return true;
+                     add_entry(std::move(key), std::move(val));
+                     return !bool(ctx.error);
                   }
 
                   key_t key{};
@@ -5187,10 +5170,138 @@ namespace glz
                   if (!parse_map_value(val)) [[unlikely]]
                      return false;
 
-                  value.emplace(std::move(key), std::move(val));
-                  return true;
+                  add_entry(std::move(key), std::move(val));
+                  return !bool(ctx.error);
                });
          }
+      }
+
+      // Parse a range of pairs, such as std::vector<std::pair<K, V>>, which is written as one mapping. A
+      // sequence of one-entry mappings is also accepted: `concatenate` off writes it, as did Glaze before
+      // v10.1.0.
+      template <auto Opts, class T, class Ctx, class It, class End>
+      inline void parse_pair_range(T& value, Ctx& ctx, It& it, End end)
+      {
+         // Peek ahead, as the sequence readers do: a block sequence measures its own indentation
+         auto peek = it;
+         node_preamble_state preamble{};
+         if (parse_node_preamble<Opts, node_property_policy{true, true, false, false}>(
+                value, ctx, peek, end, preamble,
+                [](yaml_tag tag) { return tag_valid_for_map(tag) || tag_valid_for_seq(tag); })) {
+            it = peek;
+            return;
+         }
+
+         // A level of nesting, taken past the preamble as for sets and arrays
+         depth_guard guard{ctx, max_yaml_recursive_depth};
+         if (!guard) [[unlikely]]
+            return;
+
+         // The content may begin on a line below the node's properties. '[' and '-' may also begin a mapping key,
+         // as in `[a, b]: 1` and `-a: 1`.
+         const bool is_sequence = [&] {
+            auto first = peek;
+            skip_ws_newlines_comments(first, end);
+            if (first == end) {
+               return false;
+            }
+            if (*first == '[') {
+               return check_flow_context(Opts) || !line_could_be_block_mapping(first, end);
+            }
+            return *first == '-' && ((first + 1) == end || whitespace_or_line_end_table[uint8_t(*(first + 1))]);
+         }();
+
+         if (!(is_sequence ? tag_valid_for_seq(preamble.tag) : tag_valid_for_map(preamble.tag))) [[unlikely]] {
+            ctx.error = error_code::syntax_error;
+            return;
+         }
+
+         if (is_sequence) {
+            // On the lines below its key, this value was given the indent outside its own, which is what a mapping
+            // reads against (see discovers_own_block_mapping_indent). A sequence reads against its own.
+            const bool below_key = ctx.current_indent() >= 0 && *it == ' ';
+            if (below_key && !ctx.push_indent(ctx.current_indent() + 1)) [[unlikely]]
+               return;
+            parse_sequence_node<Opts>(value, ctx, it, peek, end, preamble);
+            if (below_key) {
+               ctx.pop_indent();
+            }
+         }
+         else {
+            using entry_t = range_value_t<T>;
+            using key_t = std::remove_cvref_t<typename entry_t::first_type>;
+            using val_t = std::remove_cvref_t<typename entry_t::second_type>;
+
+            it = peek;
+            pair_range_reader entries{value};
+            parse_mapping_entries<Opts, key_t, val_t>(ctx, it, end, [&](key_t&& key, val_t&& val) {
+               entries.next(ctx, [&](auto& entry) {
+                  entry.first = std::move(key);
+                  entry.second = std::move(val);
+               });
+            });
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            entries.finish();
+         }
+
+         finalize_node_anchor(preamble.node_props, ctx, it);
+      }
+   } // namespace yaml
+
+   // Maps (std::map, std::unordered_map, etc.)
+   template <readable_map_t T>
+   struct from<YAML, T>
+   {
+      template <auto Opts, class It>
+      static void op(auto&& value, is_context auto&& ctx, It&& it, auto end)
+      {
+         if (bool(ctx.error)) [[unlikely]]
+            return;
+
+         yaml::node_preamble_state preamble{};
+         if (yaml::parse_node_preamble<Opts, yaml::node_property_policy{true, true, false, false}>(
+                value, ctx, it, end, preamble, [](yaml::yaml_tag tag) { return yaml::tag_valid_for_map(tag); }))
+            return;
+
+         depth_guard guard{ctx, yaml::max_yaml_recursive_depth};
+         if (!guard) [[unlikely]]
+            return;
+
+         using key_t = typename std::remove_cvref_t<T>::key_type;
+         using val_t = typename std::remove_cvref_t<T>::mapped_type;
+
+         // Reading a YAML mapping MERGES into the target: an entry overwrites the
+         // value of a key that existed before the read and adds new keys, while
+         // pre-existing keys the document does not mention are preserved (like a
+         // struct/object read, and like json/read.hpp's per-key value[key]).
+         // Within a single document a repeated key keeps its FIRST value -- YAML
+         // mappings disallow duplicate keys and the conformance suite expects
+         // first-wins, which falls out of emplace into an empty map. Any
+         // pre-existing entry the document leaves untouched is restored on scope
+         // exit (including error paths). When the target starts empty (the common
+         // case) this is a no-op with negligible cost.
+         std::remove_cvref_t<T> preexisting_entries;
+         if (!value.empty()) {
+            preexisting_entries = std::move(value);
+            value.clear();
+         }
+         struct merge_restore_guard
+         {
+            std::remove_cvref_t<T>& target;
+            std::remove_cvref_t<T>& saved;
+            ~merge_restore_guard()
+            {
+               // emplace is a no-op for keys the document already wrote, so only
+               // untouched pre-existing entries are put back.
+               for (auto& entry : saved) {
+                  target.emplace(entry.first, std::move(entry.second));
+               }
+            }
+         } merge_restore{value, preexisting_entries};
+
+         yaml::parse_mapping_entries<Opts, key_t, val_t>(
+            ctx, it, end, [&](key_t&& key, val_t&& val) { value.emplace(std::move(key), std::move(val)); });
 
          yaml::finalize_node_anchor(preamble.node_props, ctx, it);
       }
@@ -5209,9 +5320,14 @@ namespace glz
    template <class T>
    concept yaml_variant_str_type = str_t<remove_meta_wrapper_t<T>>;
 
+   // A range of pairs is in both the object and the array category, as its reader takes one mapping or a sequence of
+   // one-entry mappings.
    template <class T>
-   concept yaml_variant_object_type =
-      glaze_object_t<T> || reflectable<T> || writable_map_t<T> || readable_map_t<T> || is_memory_object<T>;
+   concept yaml_variant_pair_range_type = pair_range_t<remove_meta_wrapper_t<T>>;
+
+   template <class T>
+   concept yaml_variant_object_type = glaze_object_t<T> || reflectable<T> || writable_map_t<T> || readable_map_t<T> ||
+                                      is_memory_object<T> || yaml_variant_pair_range_type<T>;
 
    template <class T>
    concept yaml_variant_array_type =
@@ -5238,6 +5354,9 @@ namespace glz
    {};
    template <class T>
    struct is_yaml_variant_null : std::bool_constant<yaml_variant_null_type<T>>
+   {};
+   template <class T>
+   struct is_yaml_variant_pair_range : std::bool_constant<yaml_variant_pair_range_type<T>>
    {};
 
    // Count types in variant matching a trait
@@ -5283,15 +5402,17 @@ namespace glz
       static constexpr auto n_object = yaml_variant_count_v<T, is_yaml_variant_object>;
       static constexpr auto n_array = yaml_variant_count_v<T, is_yaml_variant_array>;
       static constexpr auto n_null = yaml_variant_count_v<T, is_yaml_variant_null>;
+      static constexpr auto n_pair_range = yaml_variant_count_v<T, is_yaml_variant_pair_range>;
    };
 
-   // Check if variant is auto-deducible based on type composition
+   // Check if variant is auto-deducible based on type composition. A range of pairs may join one other object and
+   // one other array: the alternatives of a category are tried in order.
    template <is_variant T>
    consteval auto yaml_variant_is_auto_deducible()
    {
       using counts = yaml_variant_type_count<T>;
-      return counts::n_bool < 2 && counts::n_str < 2 && counts::n_object < 2 && counts::n_array < 2 &&
-             counts::n_null < 2;
+      return counts::n_bool < 2 && counts::n_str < 2 && counts::n_object - counts::n_pair_range < 2 &&
+             counts::n_array - counts::n_pair_range < 2 && counts::n_null < 2 && counts::n_pair_range < 2;
    }
 
    // Process YAML variant alternatives by iterating directly over variant indices

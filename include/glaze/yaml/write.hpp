@@ -581,6 +581,11 @@ namespace glz
          }
       }
 
+      // A type written as a mapping of its entries: a map, or a range of pairs unless `concatenate` is off
+      template <class T, auto Opts>
+      concept mapping_of_entries =
+         writable_map_t<T> || (writable_array_t<T> && pair_range_t<T> && check_concatenate(Opts));
+
       // Forward declarations for helpers used in block sequences
       template <auto Opts, class T, class B>
       inline void write_block_mapping_nested(T&& value, is_context auto&& ctx, B&& b, auto& ix, int32_t indent_level);
@@ -682,10 +687,10 @@ namespace glz
       // lone `-`) reads back as null rather than as an empty container, so such values must be
       // written with the flow tokens `{}` / `[]` on the key's line (issue #2827). Emptiness is
       // resolved at runtime because dynamic types (glz::generic and other variants) only reveal
-      // what they hold at runtime.
+      // what they hold at runtime. A mapping whose every entry is a skipped null counts as empty.
       enum struct block_emptiness : uint8_t { non_empty, mapping, sequence };
 
-      template <class T>
+      template <auto Opts, class T>
       inline block_emptiness block_empty_kind(const T& value)
       {
          using V = std::remove_cvref_t<T>;
@@ -697,20 +702,34 @@ namespace glz
             return block_emptiness::non_empty;
          }
          else if constexpr (is_variant<V>) {
-            return std::visit([](const auto& inner) { return block_empty_kind(inner); }, value);
+            return std::visit([](const auto& inner) { return block_empty_kind<Opts>(inner); }, value);
          }
          else if constexpr (glaze_value_t<V>) {
             // Unwrap glaze_value types (like glz::generic) to inspect what they hold
-            return block_empty_kind(get_member(value, meta_wrapper_v<V>));
+            return block_empty_kind<Opts>(get_member(value, meta_wrapper_v<V>));
          }
          else if constexpr (nullable_like<V>) {
-            return value ? block_empty_kind(*value) : block_emptiness::non_empty;
+            return value ? block_empty_kind<Opts>(*value) : block_emptiness::non_empty;
          }
          else if constexpr (is_simple_type<V>()) {
             return block_emptiness::non_empty;
          }
-         else if constexpr (writable_map_t<V> && has_empty<V>) {
-            return value.empty() ? block_emptiness::mapping : block_emptiness::non_empty;
+         else if constexpr (mapping_of_entries<V, Opts>) {
+            if constexpr (range<const V>) {
+               for (auto&& [key, val] : value) {
+                  (void)key;
+                  if (!skip_member<Opts>(val)) {
+                     return block_emptiness::non_empty;
+                  }
+               }
+               return block_emptiness::mapping;
+            }
+            else {
+               return block_emptiness::non_empty; // cannot be told from a const value; see write_nested_block
+            }
+         }
+         else if constexpr (pair_t<V>) {
+            return skip_member<Opts>(value.second) ? block_emptiness::mapping : block_emptiness::non_empty;
          }
          else if constexpr (sequence_tuple_t<V>) {
             return sequence_tuple_size<V>() == 0 ? block_emptiness::sequence : block_emptiness::non_empty;
@@ -750,10 +769,10 @@ namespace glz
       // Emit `{}` / `[]` inline after an already-written `key:` or `-`. Returns true when the
       // value was written, in which case the caller must not open a nested block for it. `pad` is
       // the separator width: one space after a key, the dash padding after a dash.
-      template <class T, class B>
+      template <auto Opts, class T, class B>
       inline bool write_empty_block_inline(const T& value, B&& b, auto& ix, int32_t pad = 1)
       {
-         const auto kind = block_empty_kind(value);
+         const auto kind = block_empty_kind<Opts>(value);
          if (kind == block_emptiness::non_empty) {
             return false;
          }
@@ -888,7 +907,7 @@ namespace glz
                write_variant_value<Opts>(element, ctx, b, ix, indent_level);
                dump('\n', b, ix);
             }
-            else if (write_empty_block_inline(element, b, ix, indent_width - 1)) {
+            else if (write_empty_block_inline<Opts>(element, b, ix, indent_width - 1)) {
                // An empty mapping/sequence alternative has no block form
             }
             else {
@@ -946,7 +965,7 @@ namespace glz
                             glaze_value_t<element_t>) {
             // Containers, tuples and glaze_value_t (which may wrap containers) - write on next line
             // with increased indent, unless empty, which has no block form
-            if (!write_empty_block_inline(element, b, ix, indent_width - 1)) {
+            if (!write_empty_block_inline<Opts>(element, b, ix, indent_width - 1)) {
                write_nested_block<Opts>(element, ctx, b, ix, indent_level + 1);
             }
          }
@@ -1054,12 +1073,65 @@ namespace glz
 
          dump(']', b, ix);
       }
+
+      // Write a map, or a range of pairs as if it were one, as a flow mapping: {key: value, ...}
+      template <auto Opts, class T, class B>
+      inline void write_flow_entries(T&& value, is_context auto&& ctx, B&& b, auto& ix)
+      {
+         if (!ensure_space(ctx, b, ix + 8)) [[unlikely]] {
+            return;
+         }
+         dump('{', b, ix);
+
+         bool first = true;
+         for (auto&& [key, val] : value) {
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            if (skip_member<Opts>(val)) {
+               continue;
+            }
+
+            if (!first) {
+               dump(", ", b, ix);
+            }
+            first = false;
+
+            using key_t = std::remove_cvref_t<decltype(key)>;
+            if constexpr (str_t<key_t>) {
+               write_yaml_string<Opts>(str_view<key_t>(key), ctx, b, ix);
+            }
+            else {
+               serialize<YAML>::op<flow_context_on<Opts>()>(key, ctx, b, ix);
+            }
+            dump(": ", b, ix);
+            serialize<YAML>::op<flow_context_on<Opts>()>(val, ctx, b, ix);
+         }
+
+         dump('}', b, ix);
+      }
    } // namespace yaml
 
    // writable_array_t (vectors, arrays, etc.)
    template <writable_array_t T>
    struct to<YAML, T>
    {
+      // A range of pairs is written as one mapping, unless `concatenate` is off
+      template <auto Opts, class B>
+         requires(pair_range_t<T> && check_concatenate(Opts) == true)
+      static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
+      {
+         if constexpr (yaml::check_flow_style(Opts) || yaml::check_flow_context(Opts)) {
+            yaml::write_flow_entries<Opts>(value, ctx, b, ix);
+         }
+         else {
+            int32_t indent_level = 0;
+            if constexpr (requires { ctx.indent_level; }) {
+               indent_level = ctx.indent_level;
+            }
+            yaml::write_block_mapping_nested<Opts>(value, ctx, b, ix, indent_level);
+         }
+      }
+
       template <auto Opts, class B>
       static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
@@ -1130,6 +1202,10 @@ namespace glz
             const auto& [key, val] = value;
 
             if (!ensure_space(ctx, b, ix + 8)) [[unlikely]] {
+               return;
+            }
+            if (skip_member<Opts>(val)) {
+               dump("{}", b, ix);
                return;
             }
             dump('{', b, ix);
@@ -1209,7 +1285,7 @@ namespace glz
                dump('\n', b, ix);
             }
          }
-         else if (write_empty_block_inline(member, b, ix)) {
+         else if (write_empty_block_inline<Opts>(member, b, ix)) {
             // An empty mapping or sequence has no block form and is written inline (issue #2827).
             // Covers dynamic values (glz::generic) as well as plain containers.
          }
@@ -1243,6 +1319,7 @@ namespace glz
       // shared with object members and map entries, so a pair whose second type is a container or
       // object nests on the following line instead of running onto the key's line (issue #2829).
       // `skip_first_indent` suppresses the leading indentation for the compact `- key: value` form.
+      // A pair whose value is a skipped null has no entry to write, which is the empty mapping `{}`.
       template <auto Opts, class T, class B>
       inline void write_block_pair(T&& value, is_context auto&& ctx, B&& b, auto& ix, int32_t indent_level,
                                    bool skip_first_indent)
@@ -1255,6 +1332,11 @@ namespace glz
             return;
 
          const auto& [key, val] = value;
+
+         if (skip_member<Opts>(val)) {
+            write_empty_block_line<Opts>("{}", ctx, b, ix, indent_level, skip_first_indent);
+            return;
+         }
 
          const int32_t spaces = skip_first_indent ? 0 : indent_level * indent_width;
          if (!ensure_space(ctx, b, ix + spaces + 8)) [[unlikely]] {
@@ -1410,6 +1492,25 @@ namespace glz
                },
                value);
          }
+         else if constexpr (mapping_of_entries<V, Opts>) {
+            bool wrote_entry = false;
+            for (auto&& entry : value) {
+               if (bool(ctx.error)) [[unlikely]]
+                  return;
+               if (skip_member<Opts>(entry.second)) {
+                  continue;
+               }
+               // Each entry is laid out exactly as a standalone pair is
+               write_block_pair<Opts>(entry, ctx, b, ix, indent_level);
+               wrote_entry = true;
+            }
+            if (!wrote_entry) {
+               // A mapping with no entries has no block form: writing nothing would read back
+               // as null (or as an empty document at the root), so emit `{}` (issue #2827).
+               // Callers that can place the token on the key's line do so before getting here.
+               write_empty_block_line<Opts>("{}", ctx, b, ix, indent_level);
+            }
+         }
          else if constexpr (writable_array_t<V>) {
             write_block_sequence<Opts>(value, ctx, b, ix, indent_level);
          }
@@ -1418,25 +1519,6 @@ namespace glz
          }
          else if constexpr (pair_t<V>) {
             write_block_pair<Opts>(value, ctx, b, ix, indent_level);
-         }
-         else if constexpr (writable_map_t<V>) {
-            // Map handling
-            if constexpr (has_empty<V>) {
-               if (value.empty()) {
-                  // A mapping with no entries has no block form: writing nothing would read back
-                  // as null (or as an empty document at the root), so emit `{}` (issue #2827).
-                  // Callers that can place the token on the key's line do so before getting here.
-                  write_empty_block_line<Opts>("{}", ctx, b, ix, indent_level);
-                  return;
-               }
-            }
-
-            for (auto&& entry : value) {
-               if (bool(ctx.error)) [[unlikely]]
-                  return;
-               // Each entry is laid out exactly as a standalone pair is
-               write_block_pair<Opts>(entry, ctx, b, ix, indent_level);
-            }
          }
          else {
             // Fallback for types not explicitly handled above.
@@ -1692,34 +1774,7 @@ namespace glz
       static void op(auto&& value, is_context auto&& ctx, B&& b, auto& ix)
       {
          if constexpr (yaml::check_flow_style(Opts) || yaml::check_flow_context(Opts)) {
-            // Flow style
-            if (!ensure_space(ctx, b, ix + 8)) [[unlikely]] {
-               return;
-            }
-            dump('{', b, ix);
-
-            bool first = true;
-            for (auto&& [k, v] : value) {
-               if (bool(ctx.error)) [[unlikely]]
-                  return;
-
-               if (!first) {
-                  dump(", ", b, ix);
-               }
-               first = false;
-
-               using key_t = std::remove_cvref_t<decltype(k)>;
-               if constexpr (str_t<key_t>) {
-                  yaml::write_yaml_string<Opts>(str_view<key_t>(k), ctx, b, ix);
-               }
-               else {
-                  serialize<YAML>::op<yaml::flow_context_on<Opts>()>(k, ctx, b, ix);
-               }
-               dump(": ", b, ix);
-               serialize<YAML>::op<yaml::flow_context_on<Opts>()>(v, ctx, b, ix);
-            }
-
-            dump('}', b, ix);
+            yaml::write_flow_entries<Opts>(value, ctx, b, ix);
          }
          else {
             // Block style

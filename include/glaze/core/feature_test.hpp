@@ -68,6 +68,18 @@ namespace glz
 
 // Glaze Feature Test Macros for breaking changes
 
+// v10.1.0 writes a range of pairs as one map in CBOR, JSONB and YAML
+//
+// This changes the output for types such as std::vector<std::pair<std::string, int>>. They were written as a
+// list of one-entry maps, [{"a":1},{"b":2}], and are now {"a":1,"b":2}, as in JSON and BEVE. The list still
+// reads, but earlier versions cannot read the map. Set the concatenate option to false to write the list.
+//
+// - A pair with a null value is an empty map while skip_null_members is on.
+// - YAML: skip_null_members now applies to the entries of maps too.
+// - YAML: a flow mapping that is cut off after its '{' or a comma is now an error.
+// - JSONB: reading a variant with both a map and a range of pairs is now a compile error, as both are objects.
+#define glaze_v10_1_0_pair_ranges
+
 // v10.0.0 rejects C strings as input to binary formats
 //
 // Reading BEVE, CBOR, MessagePack, BSON, JSONB or EETF from a const char* is now a compile error.

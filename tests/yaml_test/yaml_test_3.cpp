@@ -2487,8 +2487,9 @@ suite nullable_in_collections_tests = [] {
       std::map<std::string, std::optional<std::string>> obj{
          {"a", "line1\nline2"}, {"b", std::nullopt}, {"c", "simple"}};
 
+      constexpr glz::yaml::yaml_opts keep_nulls{.skip_null_members = false};
       std::string yaml;
-      auto wec = glz::write_yaml(obj, yaml);
+      auto wec = glz::write<keep_nulls>(obj, yaml);
       expect(!wec);
 
       std::map<std::string, std::optional<std::string>> parsed;
@@ -2498,6 +2499,15 @@ suite nullable_in_collections_tests = [] {
       expect(parsed["a"].has_value() && *parsed["a"] == "line1\nline2");
       expect(!parsed["b"].has_value());
       expect(parsed["c"].has_value() && *parsed["c"] == "simple");
+
+      // By default a null entry is left out
+      wec = glz::write_yaml(obj, yaml);
+      expect(!wec);
+      parsed.clear();
+      rec = glz::read_yaml(parsed, yaml);
+      expect(!rec) << glz::format_error(rec, yaml);
+      expect(parsed.size() == 2u);
+      expect(!parsed.contains("b"));
    };
 
    "optional empty map in struct round trip"_test = [] {

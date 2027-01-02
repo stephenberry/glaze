@@ -227,10 +227,59 @@ namespace glz
       }
    };
 
+   namespace jsonb_detail
+   {
+      // Writes a map, or a range of pairs as if it were one
+      template <auto Opts, class T>
+      void write_entries(T&& value, is_context auto&& ctx, auto&& b, auto& ix)
+      {
+         size_t header_pos{};
+         if (!reserve_container_header(ctx, b, ix, header_pos)) [[unlikely]] {
+            return;
+         }
+         const size_t payload_start = ix;
+
+         using map_t = std::remove_cvref_t<T>;
+         using val_t = std::remove_cvref_t<detail::iterator_second_type<map_t>>;
+         // A JSONB object key must be one of the text types (7-10). Serializing a non-string
+         // key through the generic value writer would emit an INT (or worse) in the key slot,
+         // producing a blob that neither `read_jsonb` nor `jsonb_to_json` will accept and that
+         // SQLite renders as unquoted nonsense like `{1:2}`. Reject it here, matching the
+         // identical assertion in `from<JSONB, T>`.
+         using key_t = std::remove_cvref_t<detail::iterator_first_type<map_t>>;
+         static_assert(str_t<key_t> || std::same_as<key_t, std::string>,
+                       "JSONB objects only support string keys (types 7-10).");
+         constexpr bool may_skip = null_t<val_t> && Opts.skip_null_members;
+
+         for (auto&& [k, v] : value) {
+            if constexpr (may_skip) {
+               if (skip_member<Opts>(v)) continue;
+            }
+            serialize<JSONB>::op<Opts>(k, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            serialize<JSONB>::op<Opts>(v, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+         }
+
+         const uint64_t payload_size = static_cast<uint64_t>(ix - payload_start);
+         jsonb::patch_header_9(b, header_pos, jsonb::type::object, payload_size);
+      }
+   }
+
    // Arrays, vectors, ranges (writable arrays)
    template <writable_array_t T>
    struct to<JSONB, T> final
    {
+      // A range of pairs is written as one object, unless `concatenate` is off
+      template <auto Opts>
+         requires(pair_range_t<T> && check_concatenate(Opts) == true)
+      static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
+      {
+         jsonb_detail::write_entries<Opts>(value, ctx, b, ix);
+      }
+
       template <auto Opts>
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
@@ -289,38 +338,7 @@ namespace glz
       template <auto Opts>
       static void op(auto&& value, is_context auto&& ctx, auto&& b, auto& ix)
       {
-         size_t header_pos{};
-         if (!jsonb_detail::reserve_container_header(ctx, b, ix, header_pos)) [[unlikely]] {
-            return;
-         }
-         const size_t payload_start = ix;
-
-         using map_t = std::remove_cvref_t<decltype(value)>;
-         using val_t = std::remove_cvref_t<detail::iterator_second_type<map_t>>;
-         // A JSONB object key must be one of the text types (7-10). Serializing a non-string
-         // key through the generic value writer would emit an INT (or worse) in the key slot,
-         // producing a blob that neither `read_jsonb` nor `jsonb_to_json` will accept and that
-         // SQLite renders as unquoted nonsense like `{1:2}`. Reject it here, matching the
-         // identical assertion in `from<JSONB, T>`.
-         using key_t = std::remove_cvref_t<detail::iterator_first_type<map_t>>;
-         static_assert(str_t<key_t> || std::same_as<key_t, std::string>,
-                       "JSONB objects only support string keys (types 7-10).");
-         constexpr bool may_skip = null_t<val_t> && Opts.skip_null_members;
-
-         for (auto&& [k, v] : value) {
-            if constexpr (may_skip) {
-               if (skip_member<Opts>(v)) continue;
-            }
-            serialize<JSONB>::op<Opts>(k, ctx, b, ix);
-            if (bool(ctx.error)) [[unlikely]]
-               return;
-            serialize<JSONB>::op<Opts>(v, ctx, b, ix);
-            if (bool(ctx.error)) [[unlikely]]
-               return;
-         }
-
-         const uint64_t payload_size = static_cast<uint64_t>(ix - payload_start);
-         jsonb::patch_header_9(b, header_pos, jsonb::type::object, payload_size);
+         jsonb_detail::write_entries<Opts>(value, ctx, b, ix);
       }
    };
 
@@ -343,13 +361,16 @@ namespace glz
          }
          const size_t payload_start = ix;
 
+         // The object is empty when the value is a null that is skipped
          const auto& [k, v] = value;
-         serialize<JSONB>::op<Opts>(k, ctx, b, ix);
-         if (bool(ctx.error)) [[unlikely]]
-            return;
-         serialize<JSONB>::op<Opts>(v, ctx, b, ix);
-         if (bool(ctx.error)) [[unlikely]]
-            return;
+         if (!skip_member<Opts>(v)) {
+            serialize<JSONB>::op<Opts>(k, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+            serialize<JSONB>::op<Opts>(v, ctx, b, ix);
+            if (bool(ctx.error)) [[unlikely]]
+               return;
+         }
 
          const uint64_t payload_size = static_cast<uint64_t>(ix - payload_start);
          jsonb::patch_header_9(b, header_pos, jsonb::type::object, payload_size);
