@@ -68,7 +68,7 @@ clang++ -DGLZ_REFLECTION26=1 -std=c++26 -freflection ...
 
 Glaze automatically enables P2996 support when either:
 - Your compiler or standard library defines `__cpp_lib_reflection` or `__cpp_impl_reflection` (for example, GCC 16+ with `-std=c++26 -freflection`), or
-- Bloomberg `clang-p2996` is invoked with `-freflection`, `-fexpansion-statements`, and a standard library providing `<meta>` (`-stdlib=libc++`).
+- Bloomberg `clang-p2996` is invoked with `-std=c++26`, `-freflection`, `-fexpansion-statements`, and a standard library providing `<meta>` (`-stdlib=libc++`).
 
 ## Feature Detection
 
